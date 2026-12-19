@@ -1,5 +1,6 @@
 use aether_core::{
-    CommandHistory, ComponentNode, DesignDocument, RemoveComponentCommand, UpdateComponentCommand,
+    CommandHistory, ComponentId, ComponentNode, DesignDocument, EventBinding, EventHandler,
+    RemoveComponentCommand, UpdateComponentCommand,
 };
 use aether_designer::{DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -19,6 +20,12 @@ struct FileDialog {
     overwrite: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CodeTab {
+    Ui,
+    Handlers,
+}
+
 struct AetherIde {
     doc: DesignDocument,
     saved_document: String,
@@ -30,6 +37,10 @@ struct AetherIde {
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
     code_window: bool,
+    code_tab: CodeTab,
+    handlers_buffer: Option<String>,
+    handlers_dirty: bool,
+    jump_fn: Option<String>,
     message: String,
 }
 
@@ -47,6 +58,10 @@ impl Default for AetherIde {
             file_dialog: None,
             confirm_new: false,
             code_window: false,
+            code_tab: CodeTab::Handlers,
+            handlers_buffer: None,
+            handlers_dirty: false,
+            jump_fn: None,
             message: "Designer de telas · layout absoluto · preview de design".into(),
         }
     }
@@ -170,6 +185,9 @@ impl AetherIde {
                                     self.history.clear();
                                     self.inspector = ObjectInspector::default();
                                     self.canvas.cancel_gesture();
+                                    self.handlers_buffer = None;
+                                    self.handlers_dirty = false;
+                                    self.jump_fn = None;
                                     self.file_path = dialog.path.clone();
                                     self.message = format!("Projeto aberto: {}", dialog.path);
                                     keep = false;
@@ -192,9 +210,119 @@ impl AetherIde {
 
     fn generate_project(&mut self) {
         self.flush_inspector();
-        match write_project(&self.doc, &project_dir(&self.file_path)) {
-            Ok(message) => self.message = message,
+        let override_handlers = self.handlers_buffer.clone();
+        match write_project(
+            &self.doc,
+            &project_dir(&self.file_path),
+            override_handlers.as_deref(),
+        ) {
+            Ok((message, merged_handlers)) => {
+                self.message = message;
+                if let Some(handlers) = merged_handlers {
+                    self.handlers_buffer = Some(handlers);
+                    self.handlers_dirty = false;
+                }
+            }
             Err(error) => self.message = format!("Não foi possível gerar o projeto: {error}"),
+        }
+    }
+
+    fn toggle_code(&mut self) {
+        if self.code_window {
+            self.code_window = false;
+            return;
+        }
+        self.flush_inspector();
+        self.code_tab = CodeTab::Handlers;
+        self.load_handlers();
+        self.code_window = true;
+    }
+
+    /// O buffer do editor é a fonte enquanto aberto; disco só quando limpo.
+    fn load_handlers(&mut self) {
+        if self.handlers_dirty {
+            return;
+        }
+        let path = project_dir(&self.file_path).join("src").join("handlers.rs");
+        self.handlers_buffer = Some(match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => aether_codegen::handlers_source(&self.doc),
+        });
+    }
+
+    /// Delphi-like: abre `handlers.rs` na função do evento, criando o vínculo
+    /// explícito quando o componente ainda não tem handler para o evento.
+    fn open_handler_for(&mut self, id: ComponentId, event: &str) {
+        let Some(name) = aether_codegen::handler_for_event(&self.doc, id, event) else {
+            self.message = "Este evento ainda não é disparado pelo runtime desktop.".into();
+            return;
+        };
+        self.bind_event(id, event, &name);
+        self.code_tab = CodeTab::Handlers;
+        self.load_handlers();
+        if let Some(buffer) = self.handlers_buffer.take() {
+            let needle = format!("fn {name}(");
+            let merged = if buffer.contains(&needle) {
+                buffer
+            } else {
+                aether_codegen::merge_handlers(&buffer, &self.doc)
+            };
+            self.handlers_buffer = Some(merged);
+        }
+        self.jump_fn = Some(name);
+        self.code_window = true;
+    }
+
+    fn open_default_handler(&mut self, id: ComponentId) {
+        if let Some((event, _)) = aether_codegen::default_event_handler(&self.doc, id) {
+            self.open_handler_for(id, &event);
+        } else {
+            self.message = "Este componente não tem eventos no runtime desktop.".into();
+        }
+    }
+
+    fn bind_event(&mut self, id: ComponentId, event: &str, name: &str) {
+        let Some(node) = self.doc.root.find(id) else {
+            return;
+        };
+        if node
+            .events
+            .iter()
+            .any(|binding| binding.event_name == event)
+        {
+            return;
+        }
+        let mut updated = node.clone();
+        updated.events.push(EventBinding {
+            source: id,
+            event_name: event.to_string(),
+            handler: EventHandler::CallFunction(name.to_string()),
+        });
+        self.history.execute(
+            Box::new(UpdateComponentCommand::new(updated)),
+            &mut self.doc,
+        );
+    }
+
+    fn save_handlers(&mut self) {
+        let Some(buffer) = self.handlers_buffer.clone() else {
+            return;
+        };
+        let dir = project_dir(&self.file_path);
+        if !dir.join("src").exists() {
+            self.message = "Gere o projeto antes (Ctrl+G) para salvar handlers.rs.".into();
+            return;
+        }
+        let merged = aether_codegen::merge_handlers(&buffer, &self.doc);
+        match std::fs::write(dir.join("src").join("handlers.rs"), &merged) {
+            Ok(()) => {
+                self.handlers_buffer = Some(merged);
+                self.handlers_dirty = false;
+                self.message = format!("handlers.rs salvo em {}", dir.display());
+            }
+            Err(error) => {
+                self.message = format!("Não foi possível salvar handlers.rs: {error}");
+            }
         }
     }
 }
@@ -223,8 +351,14 @@ fn runtime_path() -> String {
 }
 
 /// Escreve os arquivos do projeto; `handlers.rs` existente é mesclado,
-/// nunca reescrito — a lógica do usuário pertence a ele.
-fn write_project(doc: &DesignDocument, dir: &Path) -> Result<String, String> {
+/// nunca reescrito — a lógica do usuário pertence a ele. Quando o editor de
+/// código do IDE tem um buffer, ele é a base da mesclagem (não o disco).
+/// Retorna a mensagem e o conteúdo final de `handlers.rs` quando existia base.
+fn write_project(
+    doc: &DesignDocument,
+    dir: &Path,
+    handlers_override: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     let config = aether_codegen::CodegenConfig {
         project_name: aether_codegen::snake_case(&doc.name),
         runtime_path: runtime_path(),
@@ -232,30 +366,46 @@ fn write_project(doc: &DesignDocument, dir: &Path) -> Result<String, String> {
     let files = aether_codegen::generate(doc, &config)?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let mut handlers_merged = false;
+    let mut handlers_out: Option<String> = None;
     for file in &files {
         let path = dir.join(&file.path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let content = if file.path == "src/handlers.rs" && path.exists() {
-            let existing = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            let merged = aether_codegen::merge_handlers(&existing, doc);
-            handlers_merged = merged != existing;
-            merged
+        let content = if file.path == "src/handlers.rs" {
+            let base = match handlers_override {
+                Some(text) => Some(text.to_string()),
+                None if path.exists() => {
+                    Some(std::fs::read_to_string(&path).map_err(|error| error.to_string())?)
+                }
+                None => None,
+            };
+            match base {
+                Some(existing) => {
+                    let merged = aether_codegen::merge_handlers(&existing, doc);
+                    handlers_merged = merged != existing;
+                    handlers_out = Some(merged.clone());
+                    merged
+                }
+                None => file.content.clone(),
+            }
         } else {
             file.content.clone()
         };
         std::fs::write(&path, content).map_err(|error| error.to_string())?;
     }
-    Ok(format!(
-        "{} arquivos gerados em {}{}",
-        files.len(),
-        dir.display(),
-        if handlers_merged {
-            " · handlers.rs mesclado"
-        } else {
-            ""
-        }
+    Ok((
+        format!(
+            "{} arquivos gerados em {}{}",
+            files.len(),
+            dir.display(),
+            if handlers_merged {
+                " · handlers.rs mesclado"
+            } else {
+                ""
+            }
+        ),
+        handlers_out,
     ))
 }
 
@@ -308,11 +458,13 @@ impl eframe::App for AetherIde {
                                 ui.close_menu();
                             }
                             if ui
-                                .button("Ver código gerado     F12")
-                                .on_hover_text("Pré-visualiza o src/ui.rs gerado a partir do design")
+                                .button("Ver código da tela     F12")
+                                .on_hover_text(
+                                    "Abre handlers.rs (editável) e ui.rs (gerado) da tela atual",
+                                )
                                 .clicked()
                             {
-                                self.code_window = !self.code_window;
+                                self.toggle_code();
                                 ui.close_menu();
                             }
                         });
@@ -372,11 +524,13 @@ impl eframe::App for AetherIde {
                     {
                         self.request_file(FileAction::Save);
                     }
-                    if design::action(ui, Icon::Code, "Gerar código", true, false)
-                        .on_hover_text("Gerar projeto Rust · Ctrl+G · F12 mostra o ui.rs")
+                    if design::action(ui, Icon::Code, "Ver código", true, false)
+                        .on_hover_text(
+                            "Código da tela · handlers.rs editável · Ctrl+G gera o projeto",
+                        )
                         .clicked()
                     {
-                        self.generate_project();
+                        self.toggle_code();
                     }
                     ui.separator();
                     if design::action(ui, Icon::Undo, "Desfazer", self.history.can_undo(), false)
@@ -509,6 +663,9 @@ impl eframe::App for AetherIde {
                         self.history
                             .execute(Box::new(UpdateComponentCommand::new(update)), &mut self.doc);
                     }
+                    if let Some((id, event)) = self.inspector.take_pending_handler() {
+                        self.open_handler_for(id, &event);
+                    }
                 });
             });
         egui::CentralPanel::default()
@@ -553,6 +710,9 @@ impl eframe::App for AetherIde {
                 egui::ScrollArea::both().show(ui, |ui| {
                     self.canvas
                         .draw(ui, &mut self.doc, &mut self.selection, &mut self.history);
+                    if let Some(id) = self.canvas.pending_open_code.take() {
+                        self.open_default_handler(id);
+                    }
                 });
             });
 
@@ -589,7 +749,7 @@ impl eframe::App for AetherIde {
                 self.generate_project();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
-                self.code_window = !self.code_window;
+                self.toggle_code();
             }
         }
         if let Some(id) = self.selection.selected_id
@@ -600,16 +760,102 @@ impl eframe::App for AetherIde {
         self.show_file_dialog(ctx);
         if self.code_window {
             let mut open = true;
-            egui::Window::new(format!("Código gerado — src/ui.rs · {}", self.doc.name))
+            egui::Window::new(format!("Código — {}", self.doc.name))
                 .id(egui::Id::new("code_window"))
-                .default_size([620.0, 460.0])
+                .default_size([680.0, 480.0])
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::both()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.monospace(aether_codegen::ui_source(&self.doc));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.code_tab == CodeTab::Handlers,
+                                "handlers.rs · código do app",
+                            )
+                            .clicked()
+                        {
+                            self.code_tab = CodeTab::Handlers;
+                            self.load_handlers();
+                        }
+                        if ui
+                            .selectable_label(self.code_tab == CodeTab::Ui, "ui.rs · gerado")
+                            .clicked()
+                        {
+                            self.code_tab = CodeTab::Ui;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.code_tab == CodeTab::Handlers {
+                                if ui
+                                    .add_enabled(
+                                        self.handlers_dirty,
+                                        egui::Button::new("Salvar handlers.rs"),
+                                    )
+                                    .on_hover_text(
+                                        "Mescla os stubs novos e escreve no projeto gerado",
+                                    )
+                                    .clicked()
+                                {
+                                    self.save_handlers();
+                                }
+                                if self.handlers_dirty {
+                                    ui.label(
+                                        egui::RichText::new("alterado")
+                                            .size(11.0)
+                                            .color(design::ACCENT),
+                                    );
+                                }
+                            }
                         });
+                    });
+                    ui.separator();
+                    match self.code_tab {
+                        CodeTab::Ui => {
+                            egui::ScrollArea::both()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.monospace(aether_codegen::ui_source(&self.doc));
+                                });
+                        }
+                        CodeTab::Handlers => {
+                            let mut text = self.handlers_buffer.clone().unwrap_or_default();
+                            let jump = self.jump_fn.take();
+                            let mut changed_now = false;
+                            egui::ScrollArea::vertical()
+                                .id_salt("handlers_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let line_h = ui.text_style_height(&egui::TextStyle::Monospace);
+                                    let response = ui.add(
+                                        egui::TextEdit::multiline(&mut text)
+                                            .code_editor()
+                                            .interactive(true),
+                                    );
+                                    changed_now = response.changed();
+                                    if let Some(target) = jump {
+                                        response.request_focus();
+                                        let needle = format!("fn {target}(");
+                                        if let Some(index) =
+                                            text.lines().position(|line| line.contains(&needle))
+                                        {
+                                            let y = response.rect.min.y
+                                                + (index as f32 - 2.0).max(0.0) * line_h;
+                                            ui.scroll_to_rect(
+                                                egui::Rect::from_min_size(
+                                                    egui::pos2(response.rect.min.x, y),
+                                                    egui::vec2(response.rect.width(), line_h * 6.0),
+                                                ),
+                                                None,
+                                            );
+                                        }
+                                    }
+                                });
+                            if changed_now {
+                                self.handlers_buffer = Some(text);
+                                self.handlers_dirty = true;
+                            } else if self.handlers_buffer.is_none() {
+                                self.handlers_buffer = Some(text);
+                            }
+                        }
+                    }
                 });
             self.code_window = open;
         }
@@ -806,7 +1052,7 @@ mod tests {
         doc.root.children.push(button);
         let dir = std::env::temp_dir().join(format!("aether-ide-gen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let message = write_project(&doc, &dir).unwrap();
+        let (message, _) = write_project(&doc, &dir, None).unwrap();
         assert!(message.contains("arquivos gerados"));
         let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"tela_teste\""));
@@ -824,11 +1070,65 @@ mod tests {
         doc.root
             .children
             .push(ComponentNode::new(ComponentType::Switch).with_name("Alertas"));
-        let message = write_project(&doc, &dir).unwrap();
+        let (message, merged_out) = write_project(&doc, &dir, None).unwrap();
         assert!(message.contains("handlers.rs mesclado"));
         let merged = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
         assert!(merged.contains("pub fn minha_ajuda() {}"));
         assert!(merged.contains("pub fn alertas_on_change(app: &mut App)"));
+        assert_eq!(merged_out.as_deref(), Some(merged.as_str()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_project_prefers_editor_buffer_over_disk() {
+        let doc = DesignDocument::new("Tela Buffer");
+        let dir = std::env::temp_dir().join(format!("aether-ide-buf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(&doc, &dir, None).unwrap();
+        std::fs::write(
+            dir.join("src/handlers.rs"),
+            "// disco\npub fn do_disco(app: &mut App) {}\n",
+        )
+        .unwrap();
+        let buffer = "// buffer\npub fn do_buffer(app: &mut App) {}\n".to_string();
+        let (_, merged_out) = write_project(&doc, &dir, Some(&buffer)).unwrap();
+        let on_disk = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
+        assert!(on_disk.contains("pub fn do_buffer(app: &mut App)"));
+        assert!(on_disk.contains("pub fn container_on_click(app: &mut App)"));
+        assert!(!on_disk.contains("pub fn do_disco("));
+        assert_eq!(merged_out.as_deref(), Some(on_disk.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn double_click_flow_binds_event_and_prepares_editor() {
+        let scratch = std::env::temp_dir()
+            .join(format!("aether-ide-jump-{}.aether", std::process::id()))
+            .display()
+            .to_string();
+        let mut app = AetherIde {
+            file_path: scratch,
+            ..Default::default()
+        };
+        let button = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let id = button.id;
+        app.doc.root.children.push(button);
+        app.open_default_handler(id);
+        assert!(app.code_window);
+        assert_eq!(app.code_tab, CodeTab::Handlers);
+        assert_eq!(app.jump_fn.as_deref(), Some("ok_on_click"));
+        let node = app.doc.root.find(id).unwrap();
+        assert!(node.events.iter().any(|b| b.event_name == "onClick"));
+        assert!(app.history.can_undo());
+        let buffer = app.handlers_buffer.clone().unwrap();
+        assert!(buffer.contains("pub fn ok_on_click(app: &mut App)"));
+        let group = ComponentNode::new(ComponentType::GroupBox).with_name("Grupo");
+        let group_id = group.id;
+        app.doc.root.children.push(group);
+        app.open_default_handler(group_id);
+        assert_eq!(
+            app.message,
+            "Este componente não tem eventos no runtime desktop."
+        );
     }
 }

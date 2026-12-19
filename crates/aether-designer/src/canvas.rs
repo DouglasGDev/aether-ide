@@ -30,6 +30,8 @@ struct Gesture {
 pub struct DesignerCanvas {
     pub zoom: f32,
     gesture: Option<Gesture>,
+    /// Componente atingido por duplo clique — o IDE abre o handler, como no Delphi.
+    pub pending_open_code: Option<ComponentId>,
 }
 
 impl Default for DesignerCanvas {
@@ -37,6 +39,7 @@ impl Default for DesignerCanvas {
         Self {
             zoom: 0.9,
             gesture: None,
+            pending_open_code: None,
         }
     }
 }
@@ -260,6 +263,11 @@ impl DesignerCanvas {
             } else {
                 selection.deselect();
             }
+        }
+        if response.double_clicked() && self.gesture.is_none() {
+            self.pending_open_code = pointer
+                .and_then(|pos| hit_test(&placed, pos))
+                .map(|item| item.id);
         }
         if response.drag_started()
             && !egui::DragAndDrop::has_any_payload(ui.ctx())

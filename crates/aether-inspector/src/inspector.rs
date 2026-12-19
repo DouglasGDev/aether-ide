@@ -1,5 +1,6 @@
 use aether_core::{
-    Color, ComponentNode, ComponentType, Dimension, PropertyValue, supported_events_for,
+    Color, ComponentId, ComponentNode, ComponentType, Dimension, PropertyValue, RUNTIME_EVENTS,
+    supported_events_for,
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
@@ -11,6 +12,7 @@ use egui::{Response, RichText, Ui};
 pub struct ObjectInspector {
     draft: Option<ComponentNode>,
     dirty: bool,
+    pending_handler: Option<(ComponentId, String)>,
 }
 
 impl ObjectInspector {
@@ -21,6 +23,11 @@ impl ObjectInspector {
         } else {
             None
         }
+    }
+
+    /// Pedido de "abrir o handler" vindo do duplo clique numa linha de evento.
+    pub fn take_pending_handler(&mut self) -> Option<(ComponentId, String)> {
+        self.pending_handler.take()
     }
 
     pub fn draw(
@@ -55,6 +62,7 @@ impl ObjectInspector {
         };
         let mut changed = false;
         let mut commit = false;
+        let mut pending_handler: Option<(ComponentId, String)> = None;
         ui.push_id(("component_properties", draft.id.0), |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
             ui.spacing_mut().interact_size.y = 28.0;
@@ -138,12 +146,31 @@ impl ObjectInspector {
 
             section(ui, "EVENTOS DISPONÍVEIS");
             for event in supported_events_for(&format!("{:?}", draft.component_type)) {
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     ui.label(RichText::new(event_name(event)).size(12.0).color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(*event).monospace().size(11.0).color(MUTED));
                     });
                 });
+                let live = RUNTIME_EVENTS.contains(event);
+                let response = ui
+                    .interact(
+                        row.response.rect,
+                        ui.id().with(("event-row", *event)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(if live {
+                        "Duplo clique abre o handler Rust na janela de código"
+                    } else {
+                        "Este evento ainda não é disparado pelo runtime desktop"
+                    });
+                if live
+                    && response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .double_clicked()
+                {
+                    pending_handler = Some((draft.id, (*event).to_string()));
+                }
             }
             ui.add_space(4.0);
             ui.label(
@@ -152,6 +179,7 @@ impl ObjectInspector {
                     .color(MUTED),
             );
         });
+        self.pending_handler = pending_handler;
         self.dirty |= changed;
         commit |= ui.input(|i| i.key_pressed(egui::Key::Enter));
         if commit && let Some(update) = self.flush() {
@@ -462,6 +490,7 @@ mod tests {
         let mut inspector = ObjectInspector {
             draft: Some(node),
             dirty: true,
+            pending_handler: None,
         };
         inspector
             .draft

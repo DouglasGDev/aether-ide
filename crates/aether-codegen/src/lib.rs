@@ -7,5 +7,6 @@
 pub mod generator;
 
 pub use generator::{
-    CodegenConfig, GeneratedFile, generate, handler_stubs, merge_handlers, snake_case, ui_source,
+    CodegenConfig, GeneratedFile, default_event_handler, generate, handler_for_event,
+    handler_stubs, handlers_source, merge_handlers, snake_case, ui_source,
 };

@@ -1,6 +1,6 @@
 use aether_core::{
-    ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler, PropertyValue,
-    supported_events_for,
+    ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
+    PropertyValue, RUNTIME_EVENTS, supported_events_for,
 };
 use std::collections::HashSet;
 
@@ -17,10 +17,6 @@ pub struct GeneratedFile {
     pub path: String,
     pub content: String,
 }
-
-/// Eventos que o runtime desktop dispara hoje; os demais ganham stub no
-/// `handlers.rs` mas não são conectados até a Fase 3.
-const RUNTIME_EVENTS: &[&str] = &["onClick", "onChange", "onSubmit", "onFocus", "onBlur"];
 
 pub fn generate(
     doc: &DesignDocument,
@@ -271,6 +267,47 @@ pub fn handler_stubs(doc: &DesignDocument) -> Vec<(String, Vec<String>)> {
     stubs
 }
 
+/// Fonte inicial de `handlers.rs` para o editor de código do IDE.
+pub fn handlers_source(doc: &DesignDocument) -> String {
+    handlers_rs(&handler_stubs(doc))
+}
+
+/// Nome da função que atende `event` no componente: o nome vinculado via
+/// `CallFunction` ou o nome automático derivado do prefixo do componente.
+pub fn handler_for_event(doc: &DesignDocument, id: ComponentId, event: &str) -> Option<String> {
+    if !RUNTIME_EVENTS.contains(&event) {
+        return None;
+    }
+    let node = doc.root.find(id)?;
+    if !supported_events_for(&type_key(&node.component_type)).contains(&event) {
+        return None;
+    }
+    if let Some(binding) = node
+        .events
+        .iter()
+        .find(|b| b.event_name == event && matches!(b.handler, EventHandler::CallFunction(_)))
+        && let EventHandler::CallFunction(function) = &binding.handler
+    {
+        return Some(function.clone());
+    }
+    let prefix = prefix_map(doc)
+        .get(&id.0)
+        .cloned()
+        .unwrap_or_else(|| "widget".into());
+    Some(handler_name(&prefix, event))
+}
+
+/// Evento padrão do componente (o primeiro disparado pelo runtime) e o nome
+/// do seu handler — é o que o duplo clique no canvas abre, como no Delphi.
+pub fn default_event_handler(doc: &DesignDocument, id: ComponentId) -> Option<(String, String)> {
+    let node = doc.root.find(id)?;
+    let event = supported_events_for(&type_key(&node.component_type))
+        .iter()
+        .find(|e| RUNTIME_EVENTS.contains(e))?;
+    let name = handler_for_event(doc, id, event)?;
+    Some((event.to_string(), name))
+}
+
 fn collect_stubs(
     node: &ComponentNode,
     prefixes: &std::collections::BTreeMap<u64, String>,
@@ -290,10 +327,11 @@ fn collect_stubs(
             .iter()
             .find(|b| b.event_name == *event && matches!(b.handler, EventHandler::CallFunction(_)));
         match bound {
-            Some(b) => match &b.handler {
-                EventHandler::CallFunction(function) => names.push(function.clone()),
-                _ => {}
-            },
+            Some(b) => {
+                if let EventHandler::CallFunction(function) = &b.handler {
+                    names.push(function.clone());
+                }
+            }
             None => names.push(handler_name(&prefix, event)),
         }
     }
@@ -624,5 +662,46 @@ mod tests {
         assert!(merged.contains("pub fn aceite_9_on_change(app: &mut App) {"));
         let twice = merge_handlers(&merged, &grown);
         assert_eq!(twice, merged);
+    }
+
+    #[test]
+    fn handler_lookup_matches_the_names_ui_source_wires() {
+        use aether_core::EventBinding;
+        let doc = sample_doc();
+        let button = doc.root.children[0].clone();
+        assert_eq!(
+            handler_for_event(&doc, button.id, "onClick").as_deref(),
+            Some("botao_1_on_click")
+        );
+        assert_eq!(handler_for_event(&doc, button.id, "onLongPress"), None);
+        assert_eq!(
+            default_event_handler(&doc, button.id)
+                .as_ref()
+                .map(|(e, n)| (e.as_str(), n.as_str())),
+            Some(("onClick", "botao_1_on_click"))
+        );
+        let edit = doc.root.children[1].clone();
+        assert_eq!(default_event_handler(&doc, edit.id).unwrap().0, "onChange");
+        let mut bound = DesignDocument::new("Tela");
+        let mut switch = ComponentNode::new(ComponentType::Switch).with_name("Alertas");
+        switch.events.push(EventBinding {
+            source: switch.id,
+            event_name: "onChange".into(),
+            handler: EventHandler::CallFunction("avisar".into()),
+        });
+        bound.root.children.push(switch);
+        let switch_id = bound.root.children[0].id;
+        assert_eq!(
+            handler_for_event(&bound, switch_id, "onChange").as_deref(),
+            Some("avisar")
+        );
+        let mut plain = DesignDocument::new("Tela");
+        plain
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::GroupBox).with_name("Grupo"));
+        let group_id = plain.root.children[0].id;
+        assert_eq!(default_event_handler(&plain, group_id), None);
+        assert!(handlers_source(&doc).contains("pub fn botao_1_on_click(app: &mut App) {"));
     }
 }
