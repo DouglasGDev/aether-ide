@@ -110,6 +110,11 @@ impl DesignDocument {
         }
     }
 
+    pub fn with_root(mut self, root: ComponentNode) -> Self {
+        self.root = root;
+        self
+    }
+
     pub fn to_ron(&self) -> Result<String, ron::Error> {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
     }
