@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 
 use crate::events::EventBinding;
 use crate::layout::LayoutConstraints;
@@ -9,9 +12,7 @@ pub struct ComponentId(pub u64);
 
 impl ComponentId {
     fn next() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(1);
-        Self(COUNTER.fetch_add(1, Ordering::Relaxed))
+        Self(NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -79,6 +80,22 @@ impl ComponentNode {
         }
     }
 
+    pub fn find(&self, id: ComponentId) -> Option<&Self> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.find(id))
+    }
+
+    pub fn find_mut(&mut self, id: ComponentId) -> Option<&mut Self> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children
+            .iter_mut()
+            .find_map(|child| child.find_mut(id))
+    }
+
     pub fn with_name(mut self, name: &str) -> Self {
         self.name = Some(name.to_string());
         self
@@ -119,8 +136,61 @@ impl DesignDocument {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
     }
 
-    pub fn from_ron(s: &str) -> Result<Self, ron::error::SpannedError> {
-        ron::from_str(s)
+    pub fn from_ron(s: &str) -> Result<Self, crate::AetherError> {
+        let doc: Self = ron::from_str(s)?;
+        doc.validate()?;
+        let mut max_id = 0;
+        fn highest_id(node: &ComponentNode, max_id: &mut u64) {
+            *max_id = (*max_id).max(node.id.0);
+            for child in &node.children {
+                highest_id(child, max_id);
+            }
+        }
+        highest_id(&doc.root, &mut max_id);
+        NEXT_COMPONENT_ID.fetch_max(max_id + 1, Ordering::Relaxed);
+        Ok(doc)
+    }
+
+    pub fn validate(&self) -> Result<(), crate::AetherError> {
+        use crate::{AetherError, Dimension};
+        use std::collections::HashSet;
+        if self.version != 1 {
+            return Err(AetherError::InvalidDocument("unsupported version".into()));
+        }
+        for size in [self.metadata.target_width, self.metadata.target_height] {
+            if !size.is_finite() || !(1.0..=4096.0).contains(&size) {
+                return Err(AetherError::InvalidDocument("invalid viewport size".into()));
+            }
+        }
+        fn visit(node: &ComponentNode, ids: &mut HashSet<ComponentId>) -> Result<(), AetherError> {
+            if node.id.0 == 0 || node.id.0 == u64::MAX || !ids.insert(node.id) {
+                return Err(AetherError::InvalidDocument(
+                    "invalid or duplicate component ID".into(),
+                ));
+            }
+            if !node.layout.x.is_finite() || !node.layout.y.is_finite() {
+                return Err(AetherError::InvalidDocument(
+                    "invalid component position".into(),
+                ));
+            }
+            for dimension in [node.layout.width, node.layout.height] {
+                match dimension {
+                    Dimension::Px(value) | Dimension::Percent(value)
+                        if !value.is_finite() || value <= 0.0 =>
+                    {
+                        return Err(AetherError::InvalidDocument(
+                            "invalid component size".into(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            for child in &node.children {
+                visit(child, ids)?;
+            }
+            Ok(())
+        }
+        visit(&self.root, &mut HashSet::new())
     }
 }
 

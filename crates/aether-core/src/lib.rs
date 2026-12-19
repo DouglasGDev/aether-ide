@@ -1,16 +1,16 @@
-pub mod model;
-pub mod properties;
+pub mod commands;
+pub mod error;
 pub mod events;
 pub mod layout;
-pub mod error;
-pub mod commands;
+pub mod model;
+pub mod properties;
 
 #[cfg(test)]
 mod tests;
 
-pub use model::*;
-pub use properties::*;
+pub use commands::*;
+pub use error::*;
 pub use events::*;
 pub use layout::*;
-pub use error::*;
-pub use commands::*;
+pub use model::*;
+pub use properties::*;

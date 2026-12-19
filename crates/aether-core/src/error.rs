@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AetherError {
+    #[error("invalid document: {0}")]
+    InvalidDocument(String),
+
     #[error("component not found: {0}")]
     ComponentNotFound(String),
 

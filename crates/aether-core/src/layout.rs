@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::properties::Dimension;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LayoutConstraints {
+    pub x: f32,
+    pub y: f32,
     pub width: Dimension,
     pub height: Dimension,
     pub min_width: Dimension,
@@ -74,6 +76,8 @@ pub enum AlignItems {
 impl Default for LayoutConstraints {
     fn default() -> Self {
         Self {
+            x: 0.0,
+            y: 0.0,
             width: Dimension::Auto,
             height: Dimension::Auto,
             min_width: Dimension::Auto,

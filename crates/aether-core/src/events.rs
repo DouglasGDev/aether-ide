@@ -29,7 +29,12 @@ pub const EVENT_ON_SCROLL: &str = "onScroll";
 pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
     match component_type {
         "Button" => &[EVENT_ON_CLICK, EVENT_ON_LONG_PRESS],
-        "TextInput" => &[EVENT_ON_CHANGE, EVENT_ON_SUBMIT, EVENT_ON_FOCUS, EVENT_ON_BLUR],
+        "TextInput" => &[
+            EVENT_ON_CHANGE,
+            EVENT_ON_SUBMIT,
+            EVENT_ON_FOCUS,
+            EVENT_ON_BLUR,
+        ],
         "Switch" => &[EVENT_ON_CHANGE],
         "Slider" => &[EVENT_ON_CHANGE],
         "ScrollView" => &[EVENT_ON_SCROLL],

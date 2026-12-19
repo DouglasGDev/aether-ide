@@ -11,10 +11,11 @@
 1. Crie a branch a partir de `main`.
 2. Implemente a tarefa na branch.
 3. **Teste tudo** antes de fazer merge:
-   - `cargo check --workspace` — compila sem erros
-   - `cargo test --workspace` — todos os testes passam (quando houver)
-   - `cargo clippy --workspace` — sem warnings (quando aplicável)
-   - Se a feature tem UI: rode o binário e valide visualmente
+   - `cargo fmt --all -- --check` — formatação correta
+   - `cargo check --locked --workspace` — compila sem erros
+   - `cargo test --locked --workspace` — todos os testes passam
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings` — warnings falham o gate
+   - Se a feature tem UI: rode `cargo run --locked -p aether-ide` e teste os fluxos na janela nativa, incluindo casos de erro. Compilação e testes unitários não provam que a interação funciona.
 4. Se tudo passou: `commit` → `push` da branch → `merge` para `main` via PR ou fast-forward.
 5. Se algo falhou: **corrija antes de fazer merge.** Nunca mande código quebrado para `main`.
 
@@ -37,7 +38,7 @@
 ### Testes
 - Cada crate deve ter testes unitários para lógica de negócio.
 - Testes de integração quando houver interação entre crates.
-- Rode `cargo test --workspace` antes de TODO merge.
+- Execute todos os gates do workflow antes de TODO merge.
 
 ### Documentação
 - Atualize o README se a mudança afetar a estrutura do projeto.
@@ -67,7 +68,7 @@ aether-ide/
 
 | Fase | Branch | Descrição | Status |
 |------|--------|-----------|--------|
-| 1 | `fase/1-design-model` | Design Model + Designer mínimo | em andamento |
+| 1 | `fase/1-design-model` | Design Model + Designer mínimo | implementado e validado — quatro componentes, inspector, undo/redo e arquivos |
 | 2 | `fase/2-codegen` | Code Generator | pendente |
 | 3 | `fase/3-runtime-desktop` | Runtime desktop (Taffy + wgpu) | pendente |
 | 4 | `fase/4-android` | Runtime Android | pendente |
@@ -76,10 +77,11 @@ aether-ide/
 
 ## Checklist Antes do Merge
 
-- [ ] `cargo check --workspace` passou
-- [ ] `cargo test --workspace` passou
-- [ ] `cargo clippy --workspace` sem warnings novos
-- [ ] Feature testada manualmente (se aplicável)
+- [ ] `cargo fmt --all -- --check` passou
+- [ ] `cargo check --locked --workspace` passou
+- [ ] `cargo test --locked --workspace` passou
+- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` passou
+- [ ] Feature com UI testada na janela nativa, inclusive casos de erro
 - [ ] Commits com mensagens claras
 - [ ] Push da branch feito
 - [ ] Merge para `main` realizado

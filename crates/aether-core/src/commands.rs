@@ -1,9 +1,11 @@
-use crate::model::{ComponentId, ComponentNode, DesignDocument};
+use std::collections::HashSet;
+
+use crate::model::{ComponentId, ComponentNode, ComponentType, DesignDocument};
 use crate::properties::PropertyValue;
 
-pub trait Command: Send + Sync {
-    fn execute(&self, doc: &mut DesignDocument);
-    fn undo(&self, doc: &mut DesignDocument);
+pub trait Command {
+    fn execute(&mut self, doc: &mut DesignDocument);
+    fn undo(&mut self, doc: &mut DesignDocument);
     fn description(&self) -> &str;
 }
 
@@ -24,13 +26,20 @@ impl CommandHistory {
 
     pub fn with_max_size(mut self, max_size: usize) -> Self {
         self.max_size = max_size;
+        let excess = self.undo_stack.len().saturating_sub(max_size);
+        self.undo_stack.drain(..excess);
+        let excess = self.redo_stack.len().saturating_sub(max_size);
+        self.redo_stack.drain(..excess);
         self
     }
 
-    pub fn execute(&mut self, cmd: Box<dyn Command>, doc: &mut DesignDocument) {
+    pub fn execute(&mut self, mut cmd: Box<dyn Command>, doc: &mut DesignDocument) {
         cmd.execute(doc);
-        self.undo_stack.push(cmd);
         self.redo_stack.clear();
+        if self.max_size == 0 {
+            return;
+        }
+        self.undo_stack.push(cmd);
 
         if self.undo_stack.len() > self.max_size {
             self.undo_stack.remove(0);
@@ -38,7 +47,7 @@ impl CommandHistory {
     }
 
     pub fn undo(&mut self, doc: &mut DesignDocument) -> bool {
-        if let Some(cmd) = self.undo_stack.pop() {
+        if let Some(mut cmd) = self.undo_stack.pop() {
             cmd.undo(doc);
             self.redo_stack.push(cmd);
             true
@@ -48,9 +57,12 @@ impl CommandHistory {
     }
 
     pub fn redo(&mut self, doc: &mut DesignDocument) -> bool {
-        if let Some(cmd) = self.redo_stack.pop() {
+        if let Some(mut cmd) = self.redo_stack.pop() {
             cmd.execute(doc);
             self.undo_stack.push(cmd);
+            if self.undo_stack.len() > self.max_size {
+                self.undo_stack.remove(0);
+            }
             true
         } else {
             false
@@ -89,15 +101,30 @@ pub struct AddComponentCommand {
     pub parent_id: Option<ComponentId>,
     pub node: ComponentNode,
     pub index: usize,
+    applied: bool,
+}
+
+impl AddComponentCommand {
+    pub fn new(parent_id: Option<ComponentId>, node: ComponentNode, index: usize) -> Self {
+        Self {
+            parent_id,
+            node,
+            index,
+            applied: false,
+        }
+    }
 }
 
 impl Command for AddComponentCommand {
-    fn execute(&self, doc: &mut DesignDocument) {
-        insert_node(&mut doc.root, self.parent_id, &self.node, self.index);
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.applied = insert_node(&mut doc.root, self.parent_id, &self.node, self.index);
     }
 
-    fn undo(&self, doc: &mut DesignDocument) {
-        remove_node(&mut doc.root, self.node.id);
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        if self.applied {
+            extract_node(&mut doc.root, self.node.id);
+            self.applied = false;
+        }
     }
 
     fn description(&self) -> &str {
@@ -107,29 +134,33 @@ impl Command for AddComponentCommand {
 
 pub struct RemoveComponentCommand {
     pub target_id: ComponentId,
-    removed: std::sync::Mutex<Option<(ComponentNode, Option<ComponentId>, usize)>>,
+    removed: Option<(ComponentNode, ComponentId, usize)>,
 }
 
 impl RemoveComponentCommand {
     pub fn new(target_id: ComponentId) -> Self {
         Self {
             target_id,
-            removed: std::sync::Mutex::new(None),
+            removed: None,
         }
     }
 }
 
 impl Command for RemoveComponentCommand {
-    fn execute(&self, doc: &mut DesignDocument) {
-        let parent_id = find_parent_id(&doc.root, self.target_id);
-        if let Some((node, index)) = extract_node(&mut doc.root, self.target_id) {
-            *self.removed.lock().unwrap() = Some((node, parent_id, index));
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.removed = None;
+        if let Some(parent_id) = find_parent_id(&doc.root, self.target_id)
+            && let Some((node, index)) = extract_node(&mut doc.root, self.target_id)
+        {
+            self.removed = Some((node, parent_id, index));
         }
     }
 
-    fn undo(&self, doc: &mut DesignDocument) {
-        if let Some((node, parent_id, index)) = self.removed.lock().unwrap().take() {
-            insert_node(&mut doc.root, parent_id, &node, index);
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        if let Some((node, parent_id, index)) = &self.removed
+            && insert_node(&mut doc.root, Some(*parent_id), node, *index)
+        {
+            self.removed = None;
         }
     }
 
@@ -142,33 +173,39 @@ pub struct MoveComponentCommand {
     pub target_id: ComponentId,
     pub new_parent_id: Option<ComponentId>,
     pub new_index: usize,
-    original: std::sync::Mutex<Option<(ComponentNode, Option<ComponentId>, usize)>>,
+    original: Option<(ComponentId, usize)>,
 }
 
 impl MoveComponentCommand {
-    pub fn new(target_id: ComponentId, new_parent_id: Option<ComponentId>, new_index: usize) -> Self {
+    pub fn new(
+        target_id: ComponentId,
+        new_parent_id: Option<ComponentId>,
+        new_index: usize,
+    ) -> Self {
         Self {
             target_id,
             new_parent_id,
             new_index,
-            original: std::sync::Mutex::new(None),
+            original: None,
         }
     }
 }
 
 impl Command for MoveComponentCommand {
-    fn execute(&self, doc: &mut DesignDocument) {
-        let old_parent = find_parent_id(&doc.root, self.target_id);
-        if let Some((node, index)) = extract_node(&mut doc.root, self.target_id) {
-            *self.original.lock().unwrap() = Some((node.clone(), old_parent, index));
-            insert_node(&mut doc.root, self.new_parent_id, &node, self.new_index);
-        }
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.original = move_node(
+            &mut doc.root,
+            self.target_id,
+            self.new_parent_id,
+            self.new_index,
+        );
     }
 
-    fn undo(&self, doc: &mut DesignDocument) {
-        remove_node(&mut doc.root, self.target_id);
-        if let Some((node, parent_id, index)) = self.original.lock().unwrap().take() {
-            insert_node(&mut doc.root, parent_id, &node, index);
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        if let Some((parent_id, index)) = self.original
+            && move_node(&mut doc.root, self.target_id, Some(parent_id), index).is_some()
+        {
+            self.original = None;
         }
     }
 
@@ -181,7 +218,7 @@ pub struct ChangePropertyCommand {
     pub target_id: ComponentId,
     pub key: String,
     pub new_value: PropertyValue,
-    old_value: std::sync::Mutex<Option<Option<PropertyValue>>>,
+    old_value: Option<Option<PropertyValue>>,
 }
 
 impl ChangePropertyCommand {
@@ -190,22 +227,22 @@ impl ChangePropertyCommand {
             target_id,
             key,
             new_value,
-            old_value: std::sync::Mutex::new(None),
+            old_value: None,
         }
     }
 }
 
 impl Command for ChangePropertyCommand {
-    fn execute(&self, doc: &mut DesignDocument) {
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.old_value = None;
         if let Some(node) = find_node_mut(&mut doc.root, self.target_id) {
-            let old = node.properties.remove(&self.key);
+            self.old_value = Some(node.properties.remove(&self.key));
             node.properties.set(&self.key, self.new_value.clone());
-            *self.old_value.lock().unwrap() = Some(old);
         }
     }
 
-    fn undo(&self, doc: &mut DesignDocument) {
-        if let Some(old) = self.old_value.lock().unwrap().take()
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        if let Some(old) = self.old_value.take()
             && let Some(node) = find_node_mut(&mut doc.root, self.target_id)
         {
             node.properties.remove(&self.key);
@@ -218,6 +255,88 @@ impl Command for ChangePropertyCommand {
     fn description(&self) -> &str {
         "Alterar propriedade"
     }
+}
+
+pub struct UpdateComponentCommand {
+    pub node: ComponentNode,
+    previous: Option<ComponentNode>,
+}
+
+impl UpdateComponentCommand {
+    pub fn new(node: ComponentNode) -> Self {
+        Self {
+            node,
+            previous: None,
+        }
+    }
+}
+
+impl Command for UpdateComponentCommand {
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.previous = None;
+        if !valid_subtree(&doc.root, &self.node, Some(self.node.id)) {
+            return;
+        }
+        if let Some(node) = find_node_mut(&mut doc.root, self.node.id) {
+            self.previous = Some(std::mem::replace(node, self.node.clone()));
+        }
+    }
+
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        if let Some(previous) = &self.previous
+            && valid_subtree(&doc.root, previous, Some(previous.id))
+            && let Some(node) = find_node_mut(&mut doc.root, previous.id)
+        {
+            *node = previous.clone();
+            self.previous = None;
+        }
+    }
+
+    fn description(&self) -> &str {
+        "Atualizar componente"
+    }
+}
+
+fn find_node(node: &ComponentNode, id: ComponentId) -> Option<&ComponentNode> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| find_node(child, id))
+}
+
+fn accepts_children(node: &ComponentNode) -> bool {
+    matches!(
+        node.component_type,
+        ComponentType::Container | ComponentType::ScrollView | ComponentType::ListView
+    )
+}
+
+fn collect_ids(node: &ComponentNode, ids: &mut HashSet<ComponentId>) -> bool {
+    ids.insert(node.id) && node.children.iter().all(|child| collect_ids(child, ids))
+}
+
+fn ids_available(
+    node: &ComponentNode,
+    ids: &HashSet<ComponentId>,
+    replaced_id: Option<ComponentId>,
+) -> bool {
+    if Some(node.id) == replaced_id {
+        return true;
+    }
+    !ids.contains(&node.id)
+        && node
+            .children
+            .iter()
+            .all(|child| ids_available(child, ids, replaced_id))
+}
+
+fn valid_subtree(
+    root: &ComponentNode,
+    node: &ComponentNode,
+    replaced_id: Option<ComponentId>,
+) -> bool {
+    let mut ids = HashSet::new();
+    collect_ids(node, &mut ids) && ids_available(root, &ids, replaced_id)
 }
 
 fn find_node_mut(node: &mut ComponentNode, id: ComponentId) -> Option<&mut ComponentNode> {
@@ -259,33 +378,55 @@ fn extract_node(root: &mut ComponentNode, target: ComponentId) -> Option<(Compon
     None
 }
 
-fn remove_node(root: &mut ComponentNode, target: ComponentId) -> bool {
-    if let Some(pos) = root.children.iter().position(|c| c.id == target) {
-        root.children.remove(pos);
-        return true;
-    }
-    for child in &mut root.children {
-        if remove_node(child, target) {
-            return true;
-        }
-    }
-    false
-}
-
 fn insert_node(
     root: &mut ComponentNode,
     parent_id: Option<ComponentId>,
     node: &ComponentNode,
     index: usize,
-) {
+) -> bool {
+    if !valid_subtree(root, node, None) {
+        return false;
+    }
     let target = match parent_id {
         Some(id) => find_node_mut(root, id),
         None => Some(root),
     };
-    if let Some(parent) = target {
+    if let Some(parent) = target
+        && accepts_children(parent)
+    {
         let idx = index.min(parent.children.len());
         parent.children.insert(idx, node.clone());
+        return true;
     }
+    false
+}
+
+fn move_node(
+    root: &mut ComponentNode,
+    target_id: ComponentId,
+    parent_id: Option<ComponentId>,
+    index: usize,
+) -> Option<(ComponentId, usize)> {
+    // Finding the old parent also rules out moving the root.
+    let old_parent_id = find_parent_id(root, target_id)?;
+    let node = find_node(root, target_id)?;
+    let parent = match parent_id {
+        Some(id) => find_node(root, id)?,
+        None => &*root,
+    };
+    if !accepts_children(parent)
+        || find_node(node, parent.id).is_some()
+        || !valid_subtree(root, node, Some(target_id))
+    {
+        return None;
+    }
+    let destination_id = parent.id;
+    let (node, old_index) = extract_node(root, target_id)?;
+    // The validated destination is outside the extracted subtree, so it still exists.
+    let parent = find_node_mut(root, destination_id).expect("validated move destination");
+    let index = index.min(parent.children.len());
+    parent.children.insert(index, node);
+    Some((old_parent_id, old_index))
 }
 
 #[cfg(test)]
@@ -297,17 +438,27 @@ mod tests {
         DesignDocument::new("Test")
     }
 
+    fn assert_redo_undo_cycles(
+        history: &mut CommandHistory,
+        doc: &mut DesignDocument,
+        before: &str,
+        after: &str,
+    ) {
+        for _ in 0..4 {
+            assert!(history.redo(doc));
+            assert_eq!(doc.to_ron().unwrap(), after);
+            assert!(history.undo(doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+        }
+    }
+
     #[test]
     fn add_component_and_undo() {
         let mut doc = make_doc();
         let mut history = CommandHistory::new();
 
         let btn = ComponentNode::new(ComponentType::Button).with_name("btn");
-        let cmd = Box::new(AddComponentCommand {
-            parent_id: None,
-            node: btn,
-            index: 0,
-        });
+        let cmd = Box::new(AddComponentCommand::new(None, btn, 0));
 
         history.execute(cmd, &mut doc);
         assert_eq!(doc.root.children.len(), 1);
@@ -327,15 +478,19 @@ mod tests {
         let btn_id = btn.id;
         doc.root.children.push(btn);
 
+        let before = doc.to_ron().unwrap();
         let mut history = CommandHistory::new();
         let cmd = Box::new(RemoveComponentCommand::new(btn_id));
 
         history.execute(cmd, &mut doc);
         assert_eq!(doc.root.children.len(), 0);
+        let after = doc.to_ron().unwrap();
 
-        history.undo(&mut doc);
+        assert!(history.undo(&mut doc));
         assert_eq!(doc.root.children.len(), 1);
         assert_eq!(doc.root.children[0].name.as_deref(), Some("btn"));
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
     }
 
     #[test]
@@ -347,6 +502,7 @@ mod tests {
         let btn_id = btn.id;
         doc.root.children.push(btn);
 
+        let before = doc.to_ron().unwrap();
         let mut history = CommandHistory::new();
         let cmd = Box::new(ChangePropertyCommand::new(
             btn_id,
@@ -359,12 +515,15 @@ mod tests {
             doc.root.children[0].properties.get("label"),
             Some(&PropertyValue::String("New".into()))
         );
+        let after = doc.to_ron().unwrap();
 
-        history.undo(&mut doc);
+        assert!(history.undo(&mut doc));
         assert_eq!(
             doc.root.children[0].properties.get("label"),
             Some(&PropertyValue::String("Old".into()))
         );
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
     }
 
     #[test]
@@ -373,27 +532,13 @@ mod tests {
         let mut history = CommandHistory::new();
 
         let btn = ComponentNode::new(ComponentType::Button).with_name("btn1");
-        history.execute(
-            Box::new(AddComponentCommand {
-                parent_id: None,
-                node: btn,
-                index: 0,
-            }),
-            &mut doc,
-        );
+        history.execute(Box::new(AddComponentCommand::new(None, btn, 0)), &mut doc);
 
         history.undo(&mut doc);
         assert!(history.can_redo());
 
         let txt = ComponentNode::new(ComponentType::Text).with_name("txt");
-        history.execute(
-            Box::new(AddComponentCommand {
-                parent_id: None,
-                node: txt,
-                index: 0,
-            }),
-            &mut doc,
-        );
+        history.execute(Box::new(AddComponentCommand::new(None, txt, 0)), &mut doc);
 
         assert!(!history.can_redo());
     }
@@ -409,17 +554,511 @@ mod tests {
         let btn_id = btn.id;
         doc.root.children.push(btn);
 
+        let before = doc.to_ron().unwrap();
         let mut history = CommandHistory::new();
         let cmd = Box::new(MoveComponentCommand::new(btn_id, Some(container_id), 0));
 
         history.execute(cmd, &mut doc);
         assert_eq!(doc.root.children.len(), 1);
         assert_eq!(doc.root.children[0].children.len(), 1);
-        assert_eq!(doc.root.children[0].children[0].name.as_deref(), Some("btn"));
+        assert_eq!(
+            doc.root.children[0].children[0].name.as_deref(),
+            Some("btn")
+        );
+        let after = doc.to_ron().unwrap();
 
-        history.undo(&mut doc);
+        assert!(history.undo(&mut doc));
         assert_eq!(doc.root.children.len(), 2);
         assert_eq!(doc.root.children[0].children.len(), 0);
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+    }
+
+    #[test]
+    fn remove_nested_subtree_restores_order_over_repeated_cycles() {
+        let subtree = ComponentNode::new(ComponentType::Container)
+            .with_child(ComponentNode::new(ComponentType::Button).with_name("nested"));
+        let target_id = subtree.id;
+        let parent = ComponentNode::new(ComponentType::ScrollView)
+            .with_child(ComponentNode::new(ComponentType::Text).with_name("first"))
+            .with_child(subtree)
+            .with_child(ComponentNode::new(ComponentType::Text).with_name("last"));
+        let mut doc = make_doc();
+        doc.root.children.push(parent);
+        let before = doc.to_ron().unwrap();
+        let mut history = CommandHistory::new();
+        history.execute(Box::new(RemoveComponentCommand::new(target_id)), &mut doc);
+        assert_eq!(doc.root.children[0].children.len(), 2);
+        let after = doc.to_ron().unwrap();
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+    }
+
+    #[test]
+    fn change_previously_absent_property_restores_absence() {
+        let mut doc = make_doc();
+        let node = ComponentNode::new(ComponentType::Button);
+        let target_id = node.id;
+        doc.root.children.push(node);
+        let before = doc.to_ron().unwrap();
+        let mut history = CommandHistory::new();
+        history.execute(
+            Box::new(ChangePropertyCommand::new(
+                target_id,
+                "label".into(),
+                PropertyValue::String("New".into()),
+            )),
+            &mut doc,
+        );
+        assert_eq!(
+            doc.root.children[0].properties.get("label"),
+            Some(&PropertyValue::String("New".into()))
+        );
+        let after = doc.to_ron().unwrap();
+        assert!(history.undo(&mut doc));
+        assert!(doc.root.children[0].properties.get("label").is_none());
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+    }
+
+    #[test]
+    fn update_component_and_root_restore_full_snapshots() {
+        let mut original = make_doc();
+        let container = ComponentNode::new(ComponentType::Container)
+            .with_name("original")
+            .with_property("label", PropertyValue::String("Old".into()))
+            .with_child(ComponentNode::new(ComponentType::Button).with_name("child"));
+        let container_id = container.id;
+        original.root.children.push(container);
+        original
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Text).with_name("sibling"));
+
+        for target_id in [container_id, original.root.id] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut updated = find_node(&doc.root, target_id).unwrap().clone();
+            updated.name = Some("updated".into());
+            updated.component_type = ComponentType::ScrollView;
+            updated.visible = false;
+            updated.layout.x = 12.0;
+            updated.layout.y = 24.0;
+            updated.layout.width = crate::properties::Dimension::Px(200.0);
+            updated.layout.gap = 8.0;
+            updated
+                .properties
+                .set("label", PropertyValue::String("New".into()));
+            updated.children[0].visible = false;
+            updated
+                .children
+                .push(ComponentNode::new(ComponentType::Button).with_name("added"));
+            let mut expected = doc.clone();
+            *find_node_mut(&mut expected.root, target_id).unwrap() = updated.clone();
+            let after = expected.to_ron().unwrap();
+
+            let mut history = CommandHistory::new();
+            history.execute(Box::new(UpdateComponentCommand::new(updated)), &mut doc);
+            assert_eq!(find_node(&doc.root, target_id).unwrap().id, target_id);
+            assert_eq!(doc.to_ron().unwrap(), after);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+        }
+    }
+
+    #[test]
+    fn invalid_moves_and_their_undo_redo_leave_document_unchanged() {
+        let descendant = ComponentNode::new(ComponentType::ScrollView)
+            .with_child(ComponentNode::new(ComponentType::Button).with_name("nested"));
+        let descendant_id = descendant.id;
+        let container = ComponentNode::new(ComponentType::Container)
+            .with_name("target")
+            .with_child(descendant);
+        let target_id = container.id;
+        let leaf = ComponentNode::new(ComponentType::Button).with_name("leaf");
+        let leaf_id = leaf.id;
+        let mut original = make_doc();
+        original.root.children.push(container);
+        original.root.children.push(leaf);
+        let missing_id = ComponentId(u64::MAX);
+
+        for (target, parent) in [
+            (target_id, Some(target_id)),
+            (target_id, Some(descendant_id)),
+            (target_id, Some(missing_id)),
+            (target_id, Some(leaf_id)),
+            (original.root.id, Some(descendant_id)),
+            (original.root.id, None),
+            (missing_id, None),
+        ] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut history = CommandHistory::new();
+            history.execute(
+                Box::new(MoveComponentCommand::new(target, parent, 0)),
+                &mut doc,
+            );
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &before);
+        }
+    }
+
+    #[test]
+    fn moves_accept_all_container_types_and_restore_sibling_order() {
+        for component_type in [
+            ComponentType::Container,
+            ComponentType::ScrollView,
+            ComponentType::ListView,
+        ] {
+            let target = ComponentNode::new(ComponentType::Container)
+                .with_child(ComponentNode::new(ComponentType::Button).with_name("nested"));
+            let target_id = target.id;
+            let destination = ComponentNode::new(component_type)
+                .with_child(ComponentNode::new(ComponentType::Text).with_name("first"));
+            let destination_id = destination.id;
+            let mut doc = make_doc();
+            doc.root.children.push(destination);
+            doc.root.children.push(target);
+            doc.root
+                .children
+                .push(ComponentNode::new(ComponentType::Text));
+            let before = doc.to_ron().unwrap();
+            let mut history = CommandHistory::new();
+            history.execute(
+                Box::new(MoveComponentCommand::new(
+                    target_id,
+                    Some(destination_id),
+                    usize::MAX,
+                )),
+                &mut doc,
+            );
+            assert_eq!(doc.root.children[0].children[1].id, target_id);
+            assert_eq!(doc.root.children[0].children[1].children.len(), 1);
+            let after = doc.to_ron().unwrap();
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+        }
+    }
+
+    #[test]
+    fn move_within_same_parent_and_to_root_restores_index() {
+        let first = ComponentNode::new(ComponentType::Text).with_name("first");
+        let target = ComponentNode::new(ComponentType::Button).with_name("target");
+        let target_id = target.id;
+        let last = ComponentNode::new(ComponentType::Text).with_name("last");
+        let parent = ComponentNode::new(ComponentType::Container)
+            .with_child(first)
+            .with_child(target)
+            .with_child(last);
+        let parent_id = parent.id;
+        let mut original = make_doc();
+        original.root.children.push(parent);
+
+        for parent in [Some(parent_id), None] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut history = CommandHistory::new();
+            history.execute(
+                Box::new(MoveComponentCommand::new(target_id, parent, usize::MAX)),
+                &mut doc,
+            );
+            let destination = find_node(&doc.root, parent.unwrap_or(doc.root.id)).unwrap();
+            assert_eq!(destination.children.last().unwrap().id, target_id);
+            let after = doc.to_ron().unwrap();
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &after);
+        }
+    }
+
+    #[test]
+    fn duplicate_add_and_undo_leave_document_unchanged() {
+        let existing = ComponentNode::new(ComponentType::Button).with_name("existing");
+        let container = ComponentNode::new(ComponentType::Container).with_child(existing.clone());
+        let mut original = make_doc();
+        original.root.children.push(container.clone());
+        let repeated_child = ComponentNode::new(ComponentType::Text);
+        let internally_duplicated = ComponentNode::new(ComponentType::Container)
+            .with_child(repeated_child.clone())
+            .with_child(repeated_child);
+
+        for node in [
+            existing.clone(),
+            container,
+            original.root.clone(),
+            ComponentNode::new(ComponentType::Container).with_child(existing),
+            internally_duplicated,
+        ] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut command = AddComponentCommand::new(None, node.clone(), 0);
+            command.execute(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            command.undo(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+
+            let mut history = CommandHistory::new();
+            history.execute(Box::new(AddComponentCommand::new(None, node, 0)), &mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &before);
+        }
+    }
+
+    #[test]
+    fn add_to_missing_or_leaf_parent_and_undo_are_noops() {
+        let mut original = make_doc();
+        let leaf = ComponentNode::new(ComponentType::Button);
+        let leaf_id = leaf.id;
+        original.root.children.push(leaf);
+        for parent in [Some(ComponentId(u64::MAX)), Some(leaf_id)] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let node = ComponentNode::new(ComponentType::Text);
+            let mut command = AddComponentCommand::new(parent, node.clone(), 0);
+            command.execute(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            command.undo(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+
+            // A failed add must not claim a node inserted later by another operation.
+            doc.root.children.push(node);
+            let before_undo = doc.to_ron().unwrap();
+            command.undo(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before_undo);
+        }
+    }
+
+    #[test]
+    fn remove_root_or_missing_node_is_noop() {
+        let mut original = make_doc();
+        original
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button));
+        for target_id in [original.root.id, ComponentId(u64::MAX)] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut history = CommandHistory::new();
+            history.execute(Box::new(RemoveComponentCommand::new(target_id)), &mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &before);
+        }
+    }
+
+    #[test]
+    fn missing_property_and_update_targets_are_noops() {
+        let mut doc = make_doc();
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Button));
+        let before = doc.to_ron().unwrap();
+        let missing = ComponentNode::new(ComponentType::Text);
+        let commands: Vec<Box<dyn Command>> = vec![
+            Box::new(ChangePropertyCommand::new(
+                missing.id,
+                "label".into(),
+                PropertyValue::String("New".into()),
+            )),
+            Box::new(UpdateComponentCommand::new(missing)),
+        ];
+        for command in commands {
+            let mut history = CommandHistory::new();
+            history.execute(command, &mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &before);
+        }
+    }
+
+    #[test]
+    fn update_rejects_duplicate_ids_without_an_undo_snapshot() {
+        let existing = ComponentNode::new(ComponentType::Button);
+        let target = ComponentNode::new(ComponentType::Container)
+            .with_child(ComponentNode::new(ComponentType::Text));
+        let mut original = make_doc();
+        original.root.children.push(target.clone());
+        original.root.children.push(existing.clone());
+        let mut external_collision = target.clone();
+        external_collision.children.push(existing);
+        let mut internal_collision = target;
+        internal_collision.children[0].id = internal_collision.id;
+
+        for node in [external_collision, internal_collision] {
+            let mut doc = original.clone();
+            let before = doc.to_ron().unwrap();
+            let mut history = CommandHistory::new();
+            history.execute(Box::new(UpdateComponentCommand::new(node)), &mut doc);
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.to_ron().unwrap(), before);
+            assert_redo_undo_cycles(&mut history, &mut doc, &before, &before);
+        }
+    }
+
+    #[test]
+    fn failed_move_undo_does_not_extract_current_subtree() {
+        let target = ComponentNode::new(ComponentType::Container)
+            .with_child(ComponentNode::new(ComponentType::Button));
+        let target_id = target.id;
+        let source = ComponentNode::new(ComponentType::Container).with_child(target);
+        let destination = ComponentNode::new(ComponentType::ListView);
+        let destination_id = destination.id;
+        let mut doc = make_doc();
+        doc.root.children.push(source);
+        doc.root.children.push(destination);
+        let original = doc.to_ron().unwrap();
+        let mut command = MoveComponentCommand::new(target_id, Some(destination_id), 0);
+        command.execute(&mut doc);
+        let source = doc.root.children.remove(0);
+        let before = doc.to_ron().unwrap();
+        command.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert!(find_node(&doc.root, target_id).is_some());
+        doc.root.children.insert(0, source);
+        command.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), original);
+    }
+
+    #[test]
+    fn failed_remove_undo_preserves_snapshot_and_existing_data() {
+        let target = ComponentNode::new(ComponentType::Button);
+        let target_id = target.id;
+        let parent = ComponentNode::new(ComponentType::Container).with_child(target);
+        let mut doc = make_doc();
+        doc.root.children.push(parent);
+        let original = doc.to_ron().unwrap();
+        let mut command = RemoveComponentCommand::new(target_id);
+        command.execute(&mut doc);
+        let parent = doc.root.children.remove(0);
+        let before = doc.to_ron().unwrap();
+        command.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+        doc.root.children.push(parent);
+        command.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), original);
+    }
+
+    #[test]
+    fn failed_reexecution_clears_previous_undo_state() {
+        let target = ComponentNode::new(ComponentType::Button)
+            .with_property("label", PropertyValue::String("Original".into()));
+        let target_id = target.id;
+        let mut doc = make_doc();
+        doc.root.children.push(target.clone());
+        let mut property = ChangePropertyCommand::new(
+            target_id,
+            "label".into(),
+            PropertyValue::String("New".into()),
+        );
+        property.execute(&mut doc);
+        doc.root.children.clear();
+        property.execute(&mut doc);
+        doc.root.children.push(target.clone());
+        let before = doc.to_ron().unwrap();
+        property.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+
+        let mut updated = target.clone();
+        updated.name = Some("updated".into());
+        let mut update = UpdateComponentCommand::new(updated);
+        update.execute(&mut doc);
+        doc.root.children.clear();
+        update.execute(&mut doc);
+        let mut replacement = target;
+        replacement.name = Some("replacement".into());
+        doc.root.children.push(replacement);
+        let before = doc.to_ron().unwrap();
+        update.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+
+        let mut remove = RemoveComponentCommand::new(target_id);
+        remove.execute(&mut doc);
+        remove.execute(&mut doc);
+        let before = doc.to_ron().unwrap();
+        remove.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+
+        let target = ComponentNode::new(ComponentType::Button);
+        let target_id = target.id;
+        doc.root.children.push(target);
+        let destination = ComponentNode::new(ComponentType::Container);
+        let destination_id = destination.id;
+        doc.root.children.push(destination);
+        let mut movement = MoveComponentCommand::new(target_id, Some(destination_id), 0);
+        movement.execute(&mut doc);
+        movement.new_parent_id = Some(ComponentId(u64::MAX));
+        movement.execute(&mut doc);
+        let before = doc.to_ron().unwrap();
+        movement.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+
+        let node = ComponentNode::new(ComponentType::Text);
+        let mut add = AddComponentCommand::new(None, node, 0);
+        add.execute(&mut doc);
+        add.execute(&mut doc);
+        let before = doc.to_ron().unwrap();
+        add.undo(&mut doc);
+        assert_eq!(doc.to_ron().unwrap(), before);
+    }
+
+    #[test]
+    fn zero_capacity_history_executes_without_retaining_commands() {
+        let mut doc = make_doc();
+        let mut history = CommandHistory::new().with_max_size(0);
+        history.execute(
+            Box::new(AddComponentCommand::new(
+                None,
+                ComponentNode::new(ComponentType::Button),
+                0,
+            )),
+            &mut doc,
+        );
+        assert_eq!(doc.root.children.len(), 1);
+        assert_eq!(history.undo_count(), 0);
+        assert_eq!(history.redo_count(), 0);
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+        assert!(!history.undo(&mut doc));
+        assert!(!history.redo(&mut doc));
+        assert_eq!(doc.root.children.len(), 1);
+    }
+
+    #[test]
+    fn reducing_history_capacity_trims_existing_undo_and_redo() {
+        let mut doc = make_doc();
+        let mut history = CommandHistory::new();
+        for _ in 0..4 {
+            history.execute(
+                Box::new(AddComponentCommand::new(
+                    None,
+                    ComponentNode::new(ComponentType::Button),
+                    0,
+                )),
+                &mut doc,
+            );
+        }
+        assert!(history.undo(&mut doc));
+        assert!(history.undo(&mut doc));
+        history = history.with_max_size(1);
+        assert_eq!(history.undo_count(), 1);
+        assert_eq!(history.redo_count(), 1);
+        assert!(history.redo(&mut doc));
+        assert!(history.undo_count() <= 1);
+        history = history.with_max_size(0);
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+        assert!(!history.undo(&mut doc));
+        assert!(!history.redo(&mut doc));
     }
 
     #[test]
@@ -429,14 +1068,7 @@ mod tests {
 
         for i in 0..5 {
             let node = ComponentNode::new(ComponentType::Text).with_name(&format!("t{i}"));
-            history.execute(
-                Box::new(AddComponentCommand {
-                    parent_id: None,
-                    node,
-                    index: 0,
-                }),
-                &mut doc,
-            );
+            history.execute(Box::new(AddComponentCommand::new(None, node, 0)), &mut doc);
         }
 
         assert_eq!(history.undo_count(), 3);

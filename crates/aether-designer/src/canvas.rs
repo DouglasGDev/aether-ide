@@ -1,2 +1,547 @@
-// Form Designer canvas — renders the component tree and handles drag-drop.
-// Phase 1: placeholder module.
+use aether_core::{
+    AddComponentCommand, CommandHistory, ComponentId, ComponentNode, ComponentType, DesignDocument,
+    Dimension, PropertyValue, UpdateComponentCommand,
+};
+use aether_widgets::all_widget_defs;
+use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+use crate::selection::Selection;
+
+const ACCENT: Color32 = Color32::from_rgb(45, 105, 230);
+const GRID: f32 = 8.0;
+
+struct PlacedNode {
+    id: ComponentId,
+    parent: Option<ComponentId>,
+    rect: Rect,
+    clip: Rect,
+}
+
+struct Gesture {
+    original: ComponentNode,
+    preview: ComponentNode,
+    press: Pos2,
+    parent: Rect,
+    resize: bool,
+}
+
+pub struct DesignerCanvas {
+    pub zoom: f32,
+    gesture: Option<Gesture>,
+}
+
+impl Default for DesignerCanvas {
+    fn default() -> Self {
+        Self {
+            zoom: 0.9,
+            gesture: None,
+        }
+    }
+}
+
+impl DesignerCanvas {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel_gesture(&mut self) {
+        self.gesture = None;
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut DesignDocument,
+        selection: &mut Selection,
+        history: &mut CommandHistory,
+    ) {
+        let form_size =
+            Vec2::new(doc.metadata.target_width, doc.metadata.target_height) * self.zoom;
+        let available = ui.available_size();
+        let size = Vec2::new(
+            available.x.max(form_size.x + 48.0),
+            available.y.max(form_size.y + 48.0),
+        );
+        let (canvas, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let form = Rect::from_min_size(
+            canvas.min + Vec2::new(((canvas.width() - form_size.x) / 2.0).max(24.0), 24.0),
+            form_size,
+        );
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_gesture();
+        }
+        if let Some(gesture) = &mut self.gesture
+            && let Some(pos) = pointer
+        {
+            let delta = (pos - gesture.press) / self.zoom;
+            let original_size = node_size(&gesture.original, gesture.parent.size() / self.zoom);
+            if gesture.resize {
+                let parent_size = gesture.parent.size() / self.zoom;
+                gesture.preview.layout.width = Dimension::Px(
+                    snap(original_size.x + delta.x)
+                        .clamp(16.0, (parent_size.x - gesture.original.layout.x).max(16.0)),
+                );
+                gesture.preview.layout.height = Dimension::Px(
+                    snap(original_size.y + delta.y)
+                        .clamp(16.0, (parent_size.y - gesture.original.layout.y).max(16.0)),
+                );
+            } else {
+                let position = bounded_position(
+                    Vec2::new(gesture.original.layout.x, gesture.original.layout.y) + delta,
+                    original_size,
+                    gesture.parent.size() / self.zoom,
+                );
+                gesture.preview.layout.x = position.x;
+                gesture.preview.layout.y = position.y;
+            }
+        }
+
+        let mut placed = Vec::new();
+        collect_nodes(
+            &doc.root,
+            form,
+            None,
+            form,
+            self.zoom,
+            self.gesture.as_ref().map(|g| &g.preview),
+            &mut placed,
+        );
+        let painter = ui.painter_at(canvas);
+        painter.rect_filled(form, 8.0, Color32::WHITE);
+        painter.rect_stroke(
+            form,
+            8.0,
+            Stroke::new(2.0, Color32::from_gray(100)),
+            StrokeKind::Outside,
+        );
+        let grid_painter = painter.with_clip_rect(form);
+        let spacing = 16.0 * self.zoom;
+        let mut x = form.left() + spacing;
+        while x < form.right() {
+            let mut y = form.top() + spacing;
+            while y < form.bottom() {
+                grid_painter.circle_filled(Pos2::new(x, y), 0.8, Color32::from_gray(218));
+                y += spacing;
+            }
+            x += spacing;
+        }
+        for item in &placed {
+            if item.parent.is_none() {
+                continue;
+            }
+            let node = self
+                .gesture
+                .as_ref()
+                .filter(|g| g.preview.id == item.id)
+                .map(|g| &g.preview)
+                .unwrap_or_else(|| doc.root.find(item.id).unwrap());
+            draw_widget(
+                &painter.with_clip_rect(item.clip),
+                node,
+                item.rect,
+                self.zoom,
+            );
+        }
+        if let Some(selected) = selection.selected_id
+            && let Some(item) = placed.iter().find(|p| p.id == selected)
+        {
+            let painter = painter.with_clip_rect(form.expand(6.0));
+            painter.rect_stroke(
+                item.rect,
+                2.0,
+                Stroke::new(1.5, ACCENT),
+                StrokeKind::Outside,
+            );
+            if item.parent.is_some() {
+                painter.rect_filled(resize_handle(item.rect), 1.0, ACCENT);
+                if pointer.is_some_and(|pos| resize_handle(item.rect).expand(4.0).contains(pos)) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                }
+            }
+        }
+
+        if let Some(payload) = response.dnd_hover_payload::<ComponentType>()
+            && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
+            && let Some(parent) = drop_parent(doc, &placed, pos)
+        {
+            painter.rect_stroke(
+                parent.rect,
+                2.0,
+                Stroke::new(2.0, ACCENT),
+                StrokeKind::Inside,
+            );
+            if let Some(def) = all_widget_defs()
+                .into_iter()
+                .find(|d| d.component_type == *payload)
+            {
+                let size = Vec2::new(def.default_size.0, def.default_size.1)
+                    .min(parent.rect.size() / self.zoom);
+                let local = bounded_position(
+                    (pos - parent.rect.min) / self.zoom,
+                    size,
+                    parent.rect.size() / self.zoom,
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(parent.rect.min + local * self.zoom, size * self.zoom),
+                    4.0,
+                    ACCENT.linear_multiply(0.2),
+                );
+            }
+        }
+        if let Some(payload) = response.dnd_release_payload::<ComponentType>()
+            && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
+        {
+            insert_at(doc, &placed, pos, self.zoom, &payload, selection, history);
+        }
+        if response.clicked() && self.gesture.is_none() {
+            if let Some(item) = pointer.and_then(|pos| hit_test(&placed, pos)) {
+                selection.select(item.id);
+            } else {
+                selection.deselect();
+            }
+        }
+        if response.drag_started()
+            && !egui::DragAndDrop::has_any_payload(ui.ctx())
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        {
+            let handle = selection
+                .selected_id
+                .and_then(|id| placed.iter().find(|p| p.id == id))
+                .filter(|p| {
+                    p.parent.is_some() && resize_handle(p.rect).expand(4.0).contains(press)
+                });
+            if let Some(item) = handle.or_else(|| hit_test(&placed, press))
+                && let Some(parent_id) = item.parent
+            {
+                let node = doc.root.find(item.id).unwrap().clone();
+                let parent = placed.iter().find(|p| p.id == parent_id).unwrap().rect;
+                selection.select(item.id);
+                self.gesture = Some(Gesture {
+                    original: node.clone(),
+                    preview: node,
+                    press,
+                    parent,
+                    resize: handle.is_some(),
+                });
+            }
+        }
+        if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+            && let Some(gesture) = self.gesture.take()
+            && gesture.original.layout != gesture.preview.layout
+        {
+            history.execute(Box::new(UpdateComponentCommand::new(gesture.preview)), doc);
+        }
+    }
+}
+
+fn snap(value: f32) -> f32 {
+    (value / GRID).round() * GRID
+}
+
+fn bounded_position(position: Vec2, size: Vec2, parent: Vec2) -> Vec2 {
+    Vec2::new(
+        snap(position.x).clamp(0.0, (parent.x - size.x).max(0.0)),
+        snap(position.y).clamp(0.0, (parent.y - size.y).max(0.0)),
+    )
+}
+
+fn dimension(value: Dimension, parent: f32, default: f32) -> f32 {
+    match value {
+        Dimension::Px(value) => value,
+        Dimension::Percent(value) => parent * value / 100.0,
+        Dimension::Auto => default,
+    }
+}
+
+fn node_size(node: &ComponentNode, parent: Vec2) -> Vec2 {
+    Vec2::new(
+        dimension(node.layout.width, parent.x, 120.0),
+        dimension(node.layout.height, parent.y, 44.0),
+    )
+}
+
+fn collect_nodes(
+    node: &ComponentNode,
+    rect: Rect,
+    parent: Option<ComponentId>,
+    clip: Rect,
+    scale: f32,
+    preview: Option<&ComponentNode>,
+    placed: &mut Vec<PlacedNode>,
+) {
+    if !node.visible {
+        return;
+    }
+    placed.push(PlacedNode {
+        id: node.id,
+        parent,
+        rect,
+        clip: clip.intersect(rect),
+    });
+    for child in &node.children {
+        let child = preview
+            .filter(|draft| draft.id == child.id)
+            .unwrap_or(child);
+        let child_rect = Rect::from_min_size(
+            rect.min + Vec2::new(child.layout.x, child.layout.y) * scale,
+            node_size(child, rect.size() / scale) * scale,
+        );
+        collect_nodes(
+            child,
+            child_rect,
+            Some(node.id),
+            clip.intersect(rect),
+            scale,
+            preview,
+            placed,
+        );
+    }
+}
+
+fn hit_test(placed: &[PlacedNode], pointer: Pos2) -> Option<&PlacedNode> {
+    placed.iter().rev().find(|p| p.clip.contains(pointer))
+}
+
+fn drop_parent<'a>(
+    doc: &DesignDocument,
+    placed: &'a [PlacedNode],
+    pointer: Pos2,
+) -> Option<&'a PlacedNode> {
+    placed.iter().rev().find(|p| {
+        p.clip.contains(pointer)
+            && doc.root.find(p.id).unwrap().component_type == ComponentType::Container
+    })
+}
+
+fn insert_at(
+    doc: &mut DesignDocument,
+    placed: &[PlacedNode],
+    pointer: Pos2,
+    scale: f32,
+    component_type: &ComponentType,
+    selection: &mut Selection,
+    history: &mut CommandHistory,
+) {
+    let Some(parent) = drop_parent(doc, placed, pointer) else {
+        return;
+    };
+    let Some(def) = all_widget_defs()
+        .into_iter()
+        .find(|d| &d.component_type == component_type)
+    else {
+        return;
+    };
+    let mut node = def.create_node();
+    let parent_size = parent.rect.size() / scale;
+    let size = Vec2::new(def.default_size.0, def.default_size.1).min(parent_size);
+    let position = bounded_position((pointer - parent.rect.min) / scale, size, parent_size);
+    node.layout.x = position.x;
+    node.layout.y = position.y;
+    node.layout.width = Dimension::Px(size.x);
+    node.layout.height = Dimension::Px(size.y);
+    let id = node.id;
+    let index = doc.root.find(parent.id).unwrap().children.len();
+    history.execute(
+        Box::new(AddComponentCommand::new(Some(parent.id), node, index)),
+        doc,
+    );
+    selection.select(id);
+}
+
+fn resize_handle(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.right_bottom(), Vec2::splat(8.0))
+}
+
+fn property_color(node: &ComponentNode, key: &str, default: Color32) -> Color32 {
+    if let Some(PropertyValue::Color(color)) = node.properties.get(key) {
+        Color32::from_rgba_unmultiplied(
+            (color.r * 255.0) as u8,
+            (color.g * 255.0) as u8,
+            (color.b * 255.0) as u8,
+            (color.a * 255.0) as u8,
+        )
+    } else {
+        default
+    }
+}
+
+fn property_text<'a>(node: &'a ComponentNode, key: &str) -> &'a str {
+    match node.properties.get(key) {
+        Some(PropertyValue::String(text)) => text,
+        _ => "",
+    }
+}
+
+fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale: f32) {
+    let background = property_color(node, "background", Color32::WHITE);
+    let foreground = property_color(node, "foreground", Color32::from_gray(40));
+    let font_size = match node.properties.get("font_size") {
+        Some(PropertyValue::Number(value)) => (*value as f32).clamp(6.0, 96.0),
+        _ => 16.0,
+    } * scale;
+    let font = egui::FontId::proportional(font_size);
+    match node.component_type {
+        ComponentType::Container => {
+            painter.rect_filled(rect, 4.0, background);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(190)),
+                StrokeKind::Inside,
+            );
+        }
+        ComponentType::Text => {
+            painter.rect_filled(rect, 0.0, background);
+            painter.text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                property_text(node, "text"),
+                font,
+                foreground,
+            );
+        }
+        ComponentType::Button => {
+            let enabled = node.properties.get("enabled") != Some(&PropertyValue::Boolean(false));
+            painter.rect_filled(
+                rect,
+                6.0,
+                if enabled {
+                    background
+                } else {
+                    Color32::from_gray(185)
+                },
+            );
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                property_text(node, "label"),
+                font,
+                foreground,
+            );
+        }
+        ComponentType::TextInput => {
+            painter.rect_filled(rect, 4.0, background);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(170)),
+                StrokeKind::Inside,
+            );
+            let text = property_text(node, "text");
+            let (text, color) = if text.is_empty() {
+                (property_text(node, "placeholder"), Color32::from_gray(140))
+            } else {
+                (text, foreground)
+            };
+            painter.text(
+                rect.left_center() + Vec2::new(10.0 * scale, 0.0),
+                egui::Align2::LEFT_CENTER,
+                text,
+                font,
+                color,
+            );
+        }
+        _ => {
+            painter.rect_filled(rect, 0.0, Color32::from_gray(220));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Preview não disponível",
+                font,
+                foreground,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placed(doc: &DesignDocument) -> Vec<PlacedNode> {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
+        let mut placed = Vec::new();
+        collect_nodes(&doc.root, rect, None, rect, 1.0, None, &mut placed);
+        placed
+    }
+
+    #[test]
+    fn nested_hit_test_uses_absolute_bounds_and_topmost_sibling() {
+        let mut doc = DesignDocument::default();
+        let mut container = all_widget_defs()[0].create_node();
+        container.layout.x = 24.0;
+        container.layout.y = 32.0;
+        let mut button = all_widget_defs()[2].create_node();
+        button.layout.x = 16.0;
+        button.layout.y = 24.0;
+        let button_id = button.id;
+        container.children.push(button);
+        doc.root.children.push(container);
+        assert_eq!(
+            hit_test(&placed(&doc), Pos2::new(48.0, 64.0)).unwrap().id,
+            button_id
+        );
+        let mut sibling = all_widget_defs()[1].create_node();
+        sibling.layout.x = 40.0;
+        sibling.layout.y = 56.0;
+        let sibling_id = sibling.id;
+        doc.root.children.push(sibling);
+        assert_eq!(
+            hit_test(&placed(&doc), Pos2::new(48.0, 64.0)).unwrap().id,
+            sibling_id
+        );
+    }
+
+    #[test]
+    fn drop_into_container_is_bounded_and_undoable() {
+        let mut doc = DesignDocument::default();
+        doc.root.children.push(all_widget_defs()[0].create_node());
+        let mut history = CommandHistory::new();
+        let mut selection = Selection::new();
+        insert_at(
+            &mut doc,
+            &placed(&DesignDocument::default()),
+            Pos2::new(-10.0, -10.0),
+            1.0,
+            &ComponentType::Button,
+            &mut selection,
+            &mut history,
+        );
+        assert_eq!(history.undo_count(), 0);
+        let nodes = placed(&doc);
+        insert_at(
+            &mut doc,
+            &nodes,
+            Pos2::new(230.0, 150.0),
+            1.0,
+            &ComponentType::Button,
+            &mut selection,
+            &mut history,
+        );
+        let button = &doc.root.children[0].children[0];
+        assert_eq!(button.layout.x, 120.0);
+        assert_eq!(button.layout.y, 116.0);
+        assert_eq!(selection.selected_id, Some(button.id));
+        assert!(history.undo(&mut doc));
+        assert!(doc.root.children[0].children.is_empty());
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.root.children[0].children.len(), 1);
+    }
+
+    #[test]
+    fn invisible_and_clipped_children_do_not_capture_pointer() {
+        let mut doc = DesignDocument::default();
+        let mut container = all_widget_defs()[0].create_node();
+        let mut child = all_widget_defs()[2].create_node();
+        child.layout.x = 230.0;
+        container.children.push(child);
+        doc.root.children.push(container);
+        assert_eq!(
+            hit_test(&placed(&doc), Pos2::new(260.0, 20.0)).unwrap().id,
+            doc.root.id
+        );
+        doc.root.children[0].visible = false;
+        assert_eq!(placed(&doc).len(), 1);
+    }
+}

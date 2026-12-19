@@ -3,7 +3,13 @@
 **Projeto:** Aether IDE (nome provisório)
 **Objetivo:** IDE visual estilo Delphi para desenvolvimento mobile nativo, Rust puro, sem WebView.
 **Data:** 2026-12-18
-**Status:** Plano de arquitetura e processo de implementação
+**Status:** Documento de design-alvo; não é um inventário de funcionalidades entregues.
+
+## Estado da implementação
+
+A etapa desktop implementa designer com egui/eframe, quatro componentes, coordenadas absolutas, inspector, undo/redo e persistência RON. Veja o README para execução e validação. Codegen, runtime e mobile não estão implementados. Os exemplos de APIs abaixo são esboços: não são contratos compiláveis do workspace. Os prazos originais são estimativas não validadas, não compromissos.
+
+A pesquisa original abaixo precisa ser revalidada em documentação oficial antes de escolher o runtime mobile. Não confundir renderização nativa própria com controles Android/UIKit, nem maturidade de uma biblioteca com maturidade de sua integração mobile.
 
 ---
 
@@ -14,10 +20,10 @@
 | Framework | Maturidade | Mobile Nativo | Renderer | DSL Própria | Designer Visual | Licença |
 |-----------|-----------|---------------|----------|-------------|-----------------|---------|
 | **Slint** | Alta — produção, usado em embedded e automotive | Android/iOS funcionais (1.15+ com safe-area e teclado virtual) | Skia/GL/Software | `.slint` (markup declarativo) | Sim — Slint Live Designer (experimental) | GPL v3 / comercial |
-| **egui** | Alta — muito maduro para desktop/tools | **Sem suporte mobile nativo** (issue #3117 aberta desde 2023, sem resolução) | wgpu (GPU) | Nenhuma (Rust puro, immediate mode) | Não | MIT/Apache-2.0 |
+| **egui** | Alta — muito maduro para desktop/tools | Mobile não validado neste projeto; egui é usado somente na IDE desktop | wgpu (GPU) | Nenhuma (Rust puro, immediate mode) | Não | MIT/Apache-2.0 |
 | **Dioxus** | Média-Alta — fullstack, mobile em desenvolvimento ativo | Android/iOS via `dioxus-native` (renderer nativo em beta, 2026) | dioxus-native (GPU, custom) | RSX (macros Rust) | Não | MIT/Apache-2.0 |
 | **Vizia** | Média — 0.4 lançado, desktop-focused | **Desktop apenas** (sem target mobile) | Skia | Nenhuma (Rust declarativo puro) | Não | MIT |
-| **Makepad** | Média — nicho, usado pelo Zed editor | Android/iOS/Web/Desktop | GPU próprio (SDF shaders) | Rust com macros | Não (mas tem live-reload) | MIT |
+| **Makepad** | Framework independente; não é a base do Zed (que usa GPUI) | Android/iOS/Web/Desktop | GPU próprio (SDF shaders) | Rust com macros | Não (mas tem live-reload) | MIT |
 | **Iced** | Média-Alta — Elm-inspired | Android experimental (comunidade) | wgpu/native | Nenhuma (Rust) | Não | MIT |
 | **Xilem** | Baixa-Média — sucessor espiritual do Druid, ativo | Experimental | GPU próprio | Nenhuma | Não | MIT/Apache-2.0 |
 | **GPUI** | Média — extraído do Zed, open-source recente | Desktop apenas por agora | Metal/Vulkan/software | Macros Rust | Não | GPL v3 |
@@ -503,7 +509,7 @@ aether-codegen (parse + transform)
     └── Cargo.toml          (dependências: aether-runtime)
 ```
 
-O desenvolvedor edita os event handlers em Rust puro. O codegen **não sobrescreve** código do usuário — usa markers (`// --- GENERATED ---` / `// --- USER CODE ---`) para separar seções.
+O desenvolvedor editará handlers em Rust puro, em arquivos separados dos arquivos gerados. O codegen deverá substituir apenas arquivos sob sua responsabilidade e jamais sobrescrever a lógica do usuário. Esse contrato ainda precisa ser implementado e testado.
 
 ### 7.6. Como o runtime funciona no mobile
 

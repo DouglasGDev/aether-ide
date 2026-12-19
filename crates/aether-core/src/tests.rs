@@ -1,159 +1,201 @@
-#[cfg(test)]
-mod tests {
-    use crate::*;
+use crate::*;
 
-    #[test]
-    fn create_empty_document() {
-        let doc = DesignDocument::new("TestScreen");
-        assert_eq!(doc.name, "TestScreen");
-        assert_eq!(doc.version, 1);
-        assert_eq!(doc.root.component_type, ComponentType::Container);
-        assert!(doc.root.children.is_empty());
-        assert!(doc.event_bindings.is_empty());
-    }
+#[test]
+fn loaded_ids_do_not_collide_with_new_components() {
+    let mut doc = DesignDocument::default();
+    doc.root.id = ComponentId(1_000_000_000_000);
+    let loaded = DesignDocument::from_ron(&doc.to_ron().unwrap()).unwrap();
+    let node = ComponentNode::new(ComponentType::Button);
+    assert!(node.id.0 > loaded.root.id.0);
+}
 
-    #[test]
-    fn default_document_metadata() {
-        let doc = DesignDocument::default();
-        assert_eq!(doc.name, "Untitled");
-        assert_eq!(doc.metadata.target_width, 360.0);
-        assert_eq!(doc.metadata.target_height, 640.0);
-    }
+#[test]
+fn duplicate_ids_and_invalid_viewports_are_rejected_on_load() {
+    let mut doc = DesignDocument::default();
+    let mut child = ComponentNode::new(ComponentType::Button);
+    child.id = doc.root.id;
+    doc.root.children.push(child);
+    assert!(DesignDocument::from_ron(&doc.to_ron().unwrap()).is_err());
+    doc.root.children.clear();
+    doc.metadata.target_width = f32::NAN;
+    assert!(DesignDocument::from_ron(&doc.to_ron().unwrap()).is_err());
+    doc.metadata.target_width = 360.0;
+    doc.version = 99;
+    assert!(DesignDocument::from_ron(&doc.to_ron().unwrap()).is_err());
+}
 
-    #[test]
-    fn build_component_tree() {
-        let doc = DesignDocument::new("Login")
-            .with_root(
-                ComponentNode::new(ComponentType::Container)
-                    .with_name("root")
-                    .with_child(
-                        ComponentNode::new(ComponentType::Text)
-                            .with_name("title")
-                            .with_property("text", PropertyValue::String("Bem-vindo".into())),
-                    )
-                    .with_child(
-                        ComponentNode::new(ComponentType::Button)
-                            .with_name("btn_login")
-                            .with_property("label", PropertyValue::String("Entrar".into())),
-                    ),
-            );
+#[test]
+fn repeated_saves_are_deterministic() {
+    let mut first = PropertyMap::new();
+    first.set("z", PropertyValue::Number(1.0));
+    first.set("a", PropertyValue::Number(2.0));
+    let mut second = PropertyMap::new();
+    second.set("a", PropertyValue::Number(2.0));
+    second.set("z", PropertyValue::Number(1.0));
+    assert_eq!(
+        ron::to_string(&first).unwrap(),
+        ron::to_string(&second).unwrap()
+    );
+}
 
-        assert_eq!(doc.root.children.len(), 2);
-        assert_eq!(doc.root.children[0].component_type, ComponentType::Text);
-        assert_eq!(doc.root.children[1].component_type, ComponentType::Button);
-        assert_eq!(doc.root.children[0].name.as_deref(), Some("title"));
-    }
+#[test]
+fn unicode_hex_color_is_rejected_without_panicking() {
+    assert!(Color::from_hex("aébcd").is_none());
+}
 
-    #[test]
-    fn property_map_operations() {
-        let mut props = PropertyMap::new();
-        assert!(props.is_empty());
+#[test]
+fn create_empty_document() {
+    let doc = DesignDocument::new("TestScreen");
+    assert_eq!(doc.name, "TestScreen");
+    assert_eq!(doc.version, 1);
+    assert_eq!(doc.root.component_type, ComponentType::Container);
+    assert!(doc.root.children.is_empty());
+    assert!(doc.event_bindings.is_empty());
+}
 
-        props.set("text", PropertyValue::String("hello".into()));
-        props.set("size", PropertyValue::Number(16.0));
-        props.set("visible", PropertyValue::Boolean(true));
+#[test]
+fn default_document_metadata() {
+    let doc = DesignDocument::default();
+    assert_eq!(doc.name, "Untitled");
+    assert_eq!(doc.metadata.target_width, 360.0);
+    assert_eq!(doc.metadata.target_height, 640.0);
+}
 
-        assert_eq!(props.len(), 3);
-        assert_eq!(
-            props.get("text"),
-            Some(&PropertyValue::String("hello".into()))
-        );
-        assert_eq!(props.get("size"), Some(&PropertyValue::Number(16.0)));
-
-        let removed = props.remove("text");
-        assert_eq!(
-            removed,
-            Some(PropertyValue::String("hello".into()))
-        );
-        assert_eq!(props.len(), 2);
-        assert_eq!(props.get("text"), None);
-    }
-
-    #[test]
-    fn color_from_hex() {
-        let c = Color::from_hex("#FF0000").unwrap();
-        assert!((c.r - 1.0).abs() < 0.01);
-        assert!(c.g.abs() < 0.01);
-        assert!(c.b.abs() < 0.01);
-        assert!((c.a - 1.0).abs() < 0.01);
-
-        let c2 = Color::from_hex("#00FF0080").unwrap();
-        assert!(c2.r.abs() < 0.01);
-        assert!((c2.g - 1.0).abs() < 0.01);
-        assert!((c2.a - 0.502).abs() < 0.01);
-
-        assert!(Color::from_hex("invalid").is_none());
-        assert!(Color::from_hex("#GG0000").is_none());
-    }
-
-    #[test]
-    fn serialize_deserialize_roundtrip() {
-        let mut doc = DesignDocument::new("TestScreen");
-        doc.root = ComponentNode::new(ComponentType::Container)
+#[test]
+fn build_component_tree() {
+    let doc = DesignDocument::new("Login").with_root(
+        ComponentNode::new(ComponentType::Container)
             .with_name("root")
             .with_child(
                 ComponentNode::new(ComponentType::Text)
-                    .with_name("label")
-                    .with_property("text", PropertyValue::String("Hello".into()))
-                    .with_property("font_size", PropertyValue::Number(24.0)),
+                    .with_name("title")
+                    .with_property("text", PropertyValue::String("Bem-vindo".into())),
             )
             .with_child(
                 ComponentNode::new(ComponentType::Button)
-                    .with_name("btn")
-                    .with_property("label", PropertyValue::String("Click".into())),
-            );
+                    .with_name("btn_login")
+                    .with_property("label", PropertyValue::String("Entrar".into())),
+            ),
+    );
 
-        let ron_str = doc.to_ron().expect("serialize");
-        let restored = DesignDocument::from_ron(&ron_str).expect("deserialize");
+    assert_eq!(doc.root.children.len(), 2);
+    assert_eq!(doc.root.children[0].component_type, ComponentType::Text);
+    assert_eq!(doc.root.children[1].component_type, ComponentType::Button);
+    assert_eq!(doc.root.children[0].name.as_deref(), Some("title"));
+}
 
-        assert_eq!(restored.name, "TestScreen");
-        assert_eq!(restored.root.children.len(), 2);
-        assert_eq!(restored.root.children[0].component_type, ComponentType::Text);
-        assert_eq!(
-            restored.root.children[0].properties.get("text"),
-            Some(&PropertyValue::String("Hello".into()))
+#[test]
+fn property_map_operations() {
+    let mut props = PropertyMap::new();
+    assert!(props.is_empty());
+
+    props.set("text", PropertyValue::String("hello".into()));
+    props.set("size", PropertyValue::Number(16.0));
+    props.set("visible", PropertyValue::Boolean(true));
+
+    assert_eq!(props.len(), 3);
+    assert_eq!(
+        props.get("text"),
+        Some(&PropertyValue::String("hello".into()))
+    );
+    assert_eq!(props.get("size"), Some(&PropertyValue::Number(16.0)));
+
+    let removed = props.remove("text");
+    assert_eq!(removed, Some(PropertyValue::String("hello".into())));
+    assert_eq!(props.len(), 2);
+    assert_eq!(props.get("text"), None);
+}
+
+#[test]
+fn color_from_hex() {
+    let c = Color::from_hex("#FF0000").unwrap();
+    assert!((c.r - 1.0).abs() < 0.01);
+    assert!(c.g.abs() < 0.01);
+    assert!(c.b.abs() < 0.01);
+    assert!((c.a - 1.0).abs() < 0.01);
+
+    let c2 = Color::from_hex("#00FF0080").unwrap();
+    assert!(c2.r.abs() < 0.01);
+    assert!((c2.g - 1.0).abs() < 0.01);
+    assert!((c2.a - 0.502).abs() < 0.01);
+
+    assert!(Color::from_hex("invalid").is_none());
+    assert!(Color::from_hex("#GG0000").is_none());
+}
+
+#[test]
+fn serialize_deserialize_roundtrip() {
+    let mut doc = DesignDocument::new("TestScreen");
+    doc.root = ComponentNode::new(ComponentType::Container)
+        .with_name("root")
+        .with_child(
+            ComponentNode::new(ComponentType::Text)
+                .with_name("label")
+                .with_property("text", PropertyValue::String("Hello".into()))
+                .with_property("font_size", PropertyValue::Number(24.0)),
+        )
+        .with_child(
+            ComponentNode::new(ComponentType::Button)
+                .with_name("btn")
+                .with_property("label", PropertyValue::String("Click".into())),
         );
-        assert_eq!(
-            restored.root.children[1].properties.get("label"),
-            Some(&PropertyValue::String("Click".into()))
-        );
-    }
 
-    #[test]
-    fn layout_constraints_default() {
-        let layout = LayoutConstraints::default();
-        assert_eq!(layout.width, Dimension::Auto);
-        assert_eq!(layout.height, Dimension::Auto);
-        assert_eq!(layout.margin, Edges::zero());
-        assert_eq!(layout.padding, Edges::zero());
-        assert_eq!(layout.gap, 0.0);
-    }
+    let ron_str = doc.to_ron().expect("serialize");
+    let restored = DesignDocument::from_ron(&ron_str).expect("deserialize");
 
-    #[test]
-    fn supported_events_per_component() {
-        let btn_events = supported_events_for("Button");
-        assert!(btn_events.contains(&"onClick"));
-        assert!(btn_events.contains(&"onLongPress"));
+    assert_eq!(restored.name, "TestScreen");
+    assert_eq!(restored.root.children.len(), 2);
+    assert_eq!(
+        restored.root.children[0].component_type,
+        ComponentType::Text
+    );
+    assert_eq!(
+        restored.root.children[0].properties.get("text"),
+        Some(&PropertyValue::String("Hello".into()))
+    );
+    assert_eq!(
+        restored.root.children[1].properties.get("label"),
+        Some(&PropertyValue::String("Click".into()))
+    );
+}
 
-        let input_events = supported_events_for("TextInput");
-        assert!(input_events.contains(&"onChange"));
-        assert!(input_events.contains(&"onSubmit"));
+#[test]
+fn layout_constraints_default() {
+    let layout = LayoutConstraints::default();
+    assert_eq!(layout.width, Dimension::Auto);
+    assert_eq!(layout.height, Dimension::Auto);
+    assert_eq!(layout.margin, Edges::zero());
+    assert_eq!(layout.padding, Edges::zero());
+    assert_eq!(layout.gap, 0.0);
+}
 
-        let unknown_events = supported_events_for("Unknown");
-        assert!(unknown_events.contains(&"onClick"));
-    }
+#[test]
+fn supported_events_per_component() {
+    let btn_events = supported_events_for("Button");
+    assert!(btn_events.contains(&"onClick"));
+    assert!(btn_events.contains(&"onLongPress"));
 
-    #[test]
-    fn component_visibility() {
-        let mut node = ComponentNode::new(ComponentType::Text);
-        assert!(node.visible);
-        node.visible = false;
-        assert!(!node.visible);
-    }
+    let input_events = supported_events_for("TextInput");
+    assert!(input_events.contains(&"onChange"));
+    assert!(input_events.contains(&"onSubmit"));
 
-    #[test]
-    fn custom_component_type() {
-        let node = ComponentNode::new(ComponentType::Custom("MyWidget".into()));
-        assert_eq!(node.component_type, ComponentType::Custom("MyWidget".into()));
-    }
+    let unknown_events = supported_events_for("Unknown");
+    assert!(unknown_events.contains(&"onClick"));
+}
+
+#[test]
+fn component_visibility() {
+    let mut node = ComponentNode::new(ComponentType::Text);
+    assert!(node.visible);
+    node.visible = false;
+    assert!(!node.visible);
+}
+
+#[test]
+fn custom_component_type() {
+    let node = ComponentNode::new(ComponentType::Custom("MyWidget".into()));
+    assert_eq!(
+        node.component_type,
+        ComponentType::Custom("MyWidget".into())
+    );
 }
