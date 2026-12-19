@@ -3,6 +3,7 @@ use aether_core::{
 };
 use aether_designer::{DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
+use aether_widgets::ui::{self as design, ACCENT, BORDER, CANVAS, Icon, MUTED, SURFACE, TEXT};
 use eframe::egui;
 use std::path::Path;
 
@@ -65,6 +66,23 @@ impl AetherIde {
 
     fn new_document(&mut self) {
         *self = Self::default();
+    }
+
+    fn request_new(&mut self) {
+        self.flush_inspector();
+        if self.is_dirty() {
+            self.confirm_new = true;
+        } else {
+            self.new_document();
+        }
+    }
+
+    fn request_file(&mut self, action: FileAction) {
+        self.file_dialog = Some(FileDialog {
+            action,
+            path: self.file_path.clone(),
+            overwrite: false,
+        });
     }
 
     fn show_file_dialog(&mut self, ctx: &egui::Context) {
@@ -174,85 +192,218 @@ impl AetherIde {
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let text_editing = ctx.wants_keyboard_input();
-        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("AETHER").strong());
-                ui.separator();
-                if ui.button("Novo").clicked() {
-                    self.flush_inspector();
-                    if self.is_dirty() {
-                        self.confirm_new = true;
-                    } else {
-                        self.new_document();
-                    }
-                }
-                if ui.button("Abrir").clicked() {
-                    self.file_dialog = Some(FileDialog {
-                        action: FileAction::Open,
-                        path: self.file_path.clone(),
-                        overwrite: false,
-                    });
-                }
-                if ui.button("Salvar").clicked() {
-                    self.file_dialog = Some(FileDialog {
-                        action: FileAction::Save,
-                        path: self.file_path.clone(),
-                        overwrite: false,
-                    });
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(self.history.can_undo(), egui::Button::new("Desfazer"))
-                    .clicked()
-                {
-                    self.flush_inspector();
-                    self.history.undo(&mut self.doc);
-                }
-                if ui
-                    .add_enabled(self.history.can_redo(), egui::Button::new("Refazer"))
-                    .clicked()
-                {
-                    self.history.redo(&mut self.doc);
-                }
-                ui.separator();
-                ui.label("Zoom");
-                ui.add(egui::Slider::new(&mut self.canvas.zoom, 0.4..=1.4).show_value(false));
-                ui.label(format!("{}%", (self.canvas.zoom * 100.0).round()));
-            });
-        });
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.message);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(if self.is_dirty() {
-                        "Não salvo"
-                    } else {
-                        "Salvo"
-                    });
-                    ui.label(format!(
-                        "{} × {}",
-                        self.doc.metadata.target_width as u32,
-                        self.doc.metadata.target_height as u32
-                    ));
-                });
-            });
-        });
-        egui::SidePanel::left("toolbox")
-            .default_width(200.0)
-            .min_width(180.0)
+        let panel_frame = egui::Frame::new()
+            .fill(SURFACE)
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        egui::TopBottomPanel::top("menu_bar")
+            .exact_height(48.0)
+            .frame(panel_frame)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    Palette::draw(ui);
-                    ui.add_space(24.0);
-                    ui.heading("Estrutura");
-                    ui.separator();
-                    draw_tree(ui, &self.doc.root, &mut self.selection);
+                ui.horizontal_centered(|ui| {
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
+                    ui.painter().rect_filled(mark, 7.0, ACCENT);
+                    ui.painter().text(
+                        mark.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "A",
+                        egui::FontId::proportional(20.0),
+                        SURFACE,
+                    );
+                    ui.label(egui::RichText::new("Aether").size(20.0).strong());
+                    ui.add_space(16.0);
+                    egui::menu::bar(ui, |ui| {
+                        ui.menu_button("Arquivo", |ui| {
+                            if ui.button("Novo projeto").clicked() {
+                                self.request_new();
+                                ui.close_menu();
+                            }
+                            if ui.button("Abrir projeto…").clicked() {
+                                self.request_file(FileAction::Open);
+                                ui.close_menu();
+                            }
+                            if ui.button("Salvar projeto…     Ctrl+S").clicked() {
+                                self.request_file(FileAction::Save);
+                                ui.close_menu();
+                            }
+                        });
+                        ui.menu_button("Editar", |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.history.can_undo(),
+                                    egui::Button::new("Desfazer     Ctrl+Z"),
+                                )
+                                .clicked()
+                            {
+                                self.flush_inspector();
+                                self.history.undo(&mut self.doc);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.history.can_redo(),
+                                    egui::Button::new("Refazer     Ctrl+Shift+Z"),
+                                )
+                                .clicked()
+                            {
+                                self.history.redo(&mut self.doc);
+                                ui.close_menu();
+                            }
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                Path::new(&self.file_path)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy(),
+                            )
+                            .color(MUTED)
+                            .size(12.0),
+                        )
+                        .on_hover_text(&self.file_path);
+                    });
                 });
+            });
+        egui::TopBottomPanel::top("toolbar")
+            .exact_height(46.0)
+            .frame(panel_frame.stroke(egui::Stroke::new(1.0, BORDER)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if design::action(ui, Icon::New, "Novo", true, false).clicked() {
+                        self.request_new();
+                    }
+                    if design::action(ui, Icon::Open, "Abrir", true, false).clicked() {
+                        self.request_file(FileAction::Open);
+                    }
+                    if design::action(ui, Icon::Save, "Salvar", true, true)
+                        .on_hover_text("Salvar projeto · Ctrl+S")
+                        .clicked()
+                    {
+                        self.request_file(FileAction::Save);
+                    }
+                    ui.separator();
+                    if design::action(ui, Icon::Undo, "Desfazer", self.history.can_undo(), false)
+                        .on_hover_text("Ctrl+Z")
+                        .clicked()
+                    {
+                        self.flush_inspector();
+                        self.history.undo(&mut self.doc);
+                    }
+                    if design::action(ui, Icon::Redo, "Refazer", self.history.can_redo(), false)
+                        .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
+                        .clicked()
+                    {
+                        self.history.redo(&mut self.doc);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{}%", (self.canvas.zoom * 100.0).round()))
+                                .monospace(),
+                        );
+                        ui.scope(|ui| {
+                            ui.spacing_mut().slider_width = 96.0;
+                            ui.add(
+                                egui::Slider::new(&mut self.canvas.zoom, 0.4..=1.4)
+                                    .show_value(false),
+                            )
+                            .on_hover_text("Zoom da prancheta");
+                        });
+                        ui.label(egui::RichText::new("Zoom").color(MUTED));
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let message_width = (ui.available_width() - 210.0).max(0.0);
+                    ui.add_sized(
+                        [message_width, 20.0],
+                        egui::Label::new(
+                            egui::RichText::new(&self.message).size(11.0).color(MUTED),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&self.message);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(if self.is_dirty() {
+                                "Não salvo"
+                            } else {
+                                "Salvo"
+                            })
+                            .size(11.0)
+                            .color(MUTED),
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("Snap 8 px").size(11.0).color(MUTED));
+                    });
+                });
+            });
+        egui::SidePanel::left("toolbox")
+            .default_width(224.0)
+            .min_width(204.0)
+            .max_width(300.0)
+            .frame(egui::Frame::new().fill(SURFACE))
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::bottom("structure_panel")
+                    .default_height((ui.available_height() - 400.0).clamp(160.0, 280.0))
+                    .min_height(160.0)
+                    .resizable(true)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(SURFACE)
+                            .inner_margin(12)
+                            .stroke(egui::Stroke::new(1.0, BORDER)),
+                    )
+                    .show_inside(ui, |ui| {
+                        ui.label(egui::RichText::new("Estrutura").size(14.0).strong());
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("tree_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                draw_tree(ui, &self.doc.root, &mut self.selection);
+                                if self.doc.root.children.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Os componentes da tela aparecem aqui.",
+                                        )
+                                        .size(12.0)
+                                        .color(MUTED),
+                                    );
+                                }
+                            });
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
+                    .show_inside(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("palette_scroll")
+                            .show(ui, Palette::draw);
+                    });
             });
         egui::SidePanel::right("inspector")
-            .default_width(310.0)
+            .default_width(300.0)
             .min_width(280.0)
+            .max_width(380.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(12)
+                    .stroke(egui::Stroke::new(1.0, BORDER)),
+            )
             .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Propriedades").size(14.0).strong());
+                ui.add_space(12.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let node = self
                         .selection
@@ -265,17 +416,50 @@ impl eframe::App for AetherIde {
                     }
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(&self.doc.name);
-                ui.label(egui::RichText::new("Preview de design").small().weak());
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(CANVAS))
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::top("document_tab")
+                    .exact_height(40.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(SURFACE)
+                            .inner_margin(egui::Margin::symmetric(16, 8)),
+                    )
+                    .show_inside(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            let (icon, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                            design::paint_icon(ui.painter(), icon, Icon::Container, ACCENT);
+                            ui.label(egui::RichText::new(&self.doc.name).strong());
+                            if self.is_dirty() {
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(8.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 3.0, ACCENT);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} × {}",
+                                            self.doc.metadata.target_width as u32,
+                                            self.doc.metadata.target_height as u32
+                                        ))
+                                        .size(12.0)
+                                        .color(MUTED),
+                                    );
+                                },
+                            );
+                        });
+                    });
+                egui::ScrollArea::both().show(ui, |ui| {
+                    self.canvas
+                        .draw(ui, &mut self.doc, &mut self.selection, &mut self.history);
+                });
             });
-            ui.separator();
-            egui::ScrollArea::both().show(ui, |ui| {
-                self.canvas
-                    .draw(ui, &mut self.doc, &mut self.selection, &mut self.history);
-            });
-        });
 
         if self.file_dialog.is_none() && !self.confirm_new {
             if !text_editing {
@@ -338,17 +522,79 @@ fn draw_tree(ui: &mut egui::Ui, node: &ComponentNode, selection: &mut Selection)
             .name
             .clone()
             .unwrap_or_else(|| format!("{:?}", node.component_type));
-        if ui
-            .selectable_label(selection.is_selected(node.id), label)
-            .clicked()
-        {
+        let (rect, response) = ui.allocate_exact_size(
+            egui::Vec2::new(ui.available_width(), 28.0),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                selection.is_selected(node.id),
+                &label,
+            )
+        });
+        let selected = selection.is_selected(node.id);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, 4.0, design::SELECTED);
+        }
+        if selected {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.min, egui::Vec2::new(3.0, rect.height())),
+                2.0,
+                ACCENT,
+            );
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0, ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if !node.visible {
+            MUTED
+        } else if selected {
+            ACCENT
+        } else {
+            TEXT
+        };
+        design::paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 17.0, rect.center().y),
+                egui::Vec2::splat(14.0),
+            ),
+            design::component_icon(&node.component_type),
+            color,
+        );
+        let text_rect =
+            egui::Rect::from_min_max(egui::pos2(rect.left() + 30.0, rect.top()), rect.max);
+        ui.painter()
+            .with_clip_rect(text_rect.intersect(ui.clip_rect()))
+            .text(
+                text_rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                &label,
+                egui::FontId::proportional(12.0),
+                color,
+            );
+        let response = response.on_hover_text(format!(
+            "{} · {}",
+            label,
+            design::component_name(&node.component_type)
+        ));
+        if response.clicked() {
             selection.select(node.id);
         }
-        ui.indent("children", |ui| {
-            for child in &node.children {
-                draw_tree(ui, child, selection);
-            }
-        });
+        if !node.children.is_empty() {
+            ui.indent("children", |ui| {
+                for child in &node.children {
+                    draw_tree(ui, child, selection);
+                }
+            });
+        }
     });
 }
 
@@ -373,7 +619,7 @@ fn main() -> eframe::Result<()> {
         "Aether IDE",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
+            design::configure(&cc.egui_ctx);
             Ok(Box::new(AetherIde::default()))
         }),
     )

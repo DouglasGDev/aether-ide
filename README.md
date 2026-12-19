@@ -4,7 +4,9 @@ IDE visual estilo Delphi para desenvolvimento mobile em Rust, sem WebView.
 
 ## Implementado
 
-- Janela desktop nativa com egui/eframe.
+- Workspace desktop nativo com egui/eframe, menus de arquivo/edição e toolbar com ícones vetoriais.
+- Biblioteca e estrutura em painéis independentes; inspector organizado por identidade, geometria, conteúdo e aparência.
+- Prancheta com réguas, zoom, indicação de tamanho e estado vazio orientativo.
 - Form Designer com Container, Texto, Botão e Campo de texto.
 - Arrastar componentes da palette para a tela ou para containers.
 - Selecionar pelo canvas ou pela árvore; mover e redimensionar pelo canto inferior direito.
@@ -46,7 +48,7 @@ Codegen e runtime ainda são placeholders: não produzem nem executam aplicativo
 | `aether-core` | Documento, propriedades, geometria, comandos e serialização |
 | `aether-designer` | Canvas, palette, seleção e preview |
 | `aether-inspector` | Editor de propriedades |
-| `aether-widgets` | Catálogo e defaults tipados dos componentes |
+| `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
 | `aether-ide` | Janela, arquivos e integração dos painéis |
 | `aether-codegen` | Reservado para geração de código |
 | `aether-runtime` | Reservado para execução das telas geradas |

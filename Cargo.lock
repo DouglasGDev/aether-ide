@@ -153,6 +153,7 @@ dependencies = [
  "aether-core",
  "aether-designer",
  "aether-inspector",
+ "aether-widgets",
  "eframe",
  "egui",
 ]
@@ -162,6 +163,7 @@ name = "aether-inspector"
 version = "0.1.0"
 dependencies = [
  "aether-core",
+ "aether-widgets",
  "egui",
  "serde",
 ]
@@ -181,6 +183,7 @@ name = "aether-widgets"
 version = "0.1.0"
 dependencies = [
  "aether-core",
+ "egui",
  "serde",
 ]
 

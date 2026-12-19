@@ -8,5 +8,6 @@ aether-core = { path = "../aether-core" }
 aether-designer = { path = "../aether-designer" }
 aether-inspector = { path = "../aether-inspector" }
 aether-codegen = { path = "../aether-codegen" }
+aether-widgets = { path = "../aether-widgets" }
 egui = { workspace = true }
 eframe = { workspace = true }

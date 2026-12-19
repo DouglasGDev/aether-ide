@@ -1,5 +1,9 @@
-use aether_core::{ComponentNode, Dimension, PropertyValue, supported_events_for};
-use egui::Ui;
+use aether_core::{Color, ComponentNode, Dimension, PropertyValue, supported_events_for};
+use aether_widgets::ui::{
+    ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
+    paint_icon, section,
+};
+use egui::{Response, RichText, Ui};
 
 #[derive(Default)]
 pub struct ObjectInspector {
@@ -32,117 +36,113 @@ impl ObjectInspector {
         if !self.dirty {
             self.draft = node.cloned();
         }
-        ui.heading("Object Inspector");
-        ui.separator();
         let Some(draft) = &mut self.draft else {
-            ui.label("Selecione um componente.");
+            ui.label(
+                RichText::new("Selecione um componente")
+                    .size(13.0)
+                    .color(TEXT),
+            );
+            ui.label(
+                RichText::new(
+                    "Escolha um item na estrutura ou na tela para ver suas propriedades.",
+                )
+                .size(12.0)
+                .color(MUTED),
+            );
             return updates;
         };
-        ui.label(egui::RichText::new(format!("{:?}", draft.component_type)).strong());
-        ui.label(
-            egui::RichText::new(format!("ID {}", draft.id.0))
-                .small()
-                .weak(),
-        );
         let mut changed = false;
         let mut commit = false;
-        egui::Grid::new(("component_properties", draft.id.0))
-            .num_columns(2)
-            .spacing([10.0, 10.0])
-            .show(ui, |ui| {
-                ui.label("Nome");
-                let name = draft.name.get_or_insert_with(String::new);
-                let response = ui.add(egui::TextEdit::singleline(name).desired_width(155.0));
-                changed |= response.changed();
-                commit |= response.lost_focus();
-                ui.end_row();
-                ui.label("Visível");
-                let response =
-                    ui.add_enabled(!is_root, egui::Checkbox::without_text(&mut draft.visible));
-                changed |= response.changed();
-                commit |= response.changed();
-                ui.end_row();
-                if !is_root {
-                    for (label, value) in [("X", &mut draft.layout.x), ("Y", &mut draft.layout.y)] {
-                        ui.label(label);
-                        let response = ui.add(egui::DragValue::new(value).range(0.0..=4096.0));
-                        changed |= response.changed();
-                        commit |= response.drag_stopped() || response.lost_focus();
-                        ui.end_row();
-                    }
-                    for (label, value) in [
-                        ("Largura", &mut draft.layout.width),
-                        ("Altura", &mut draft.layout.height),
-                    ] {
-                        ui.label(label);
-                        if let Dimension::Px(number) = value {
-                            let response =
-                                ui.add(egui::DragValue::new(number).range(16.0..=4096.0));
-                            changed |= response.changed();
-                            commit |= response.drag_stopped() || response.lost_focus();
-                        } else {
-                            ui.label(format!("{value:?}"));
-                        }
-                        ui.end_row();
-                    }
+        ui.push_id(("component_properties", draft.id.0), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+            draw_component_header(ui, draft);
+            ui.add_space(4.0);
+            ui.separator();
+
+            section(ui, "IDENTIDADE");
+            let label = field_label(ui, "Nome");
+            let name = draft.name.get_or_insert_with(String::new);
+            let response = text_field(ui, name, "name").labelled_by(label.id);
+            changed |= response.changed();
+            commit |= response.lost_focus();
+            ui.horizontal(|ui| {
+                field_label(ui, "Identificador");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("#{}", draft.id.0))
+                            .monospace()
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                });
+            });
+            let response = compact_row(ui, "Visível", 32.0, |ui| {
+                ui.add_enabled(!is_root, egui::Checkbox::without_text(&mut draft.visible))
+            });
+            changed |= response.changed();
+            commit |= response.changed();
+
+            section(ui, "GEOMETRIA");
+            if is_root {
+                ui.label(
+                    RichText::new("A geometria da raiz é definida pela tela.")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+            } else {
+                draw_geometry(ui, draft, &mut changed, &mut commit);
+            }
+
+            let (appearance, content): (Vec<_>, Vec<_>) = draft
+                .properties
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .partition(|(key, value)| is_appearance_property(key, value));
+            for (title, properties, empty_label) in [
+                ("CONTEÚDO", content, "Sem propriedades de conteúdo."),
+                ("APARÊNCIA", appearance, "Sem propriedades de aparência."),
+            ] {
+                section(ui, title);
+                if properties.is_empty() {
+                    ui.label(RichText::new(empty_label).size(12.0).color(MUTED));
                 }
-                let properties: Vec<_> = draft
-                    .properties
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
                 for (key, mut value) in properties {
-                    ui.label(&key);
-                    let response = match &mut value {
-                        PropertyValue::String(text) => {
-                            Some(ui.add(egui::TextEdit::singleline(text).desired_width(155.0)))
-                        }
-                        PropertyValue::Number(number) => {
-                            Some(ui.add(egui::DragValue::new(number).range(6.0..=96.0)))
-                        }
-                        PropertyValue::Boolean(value) => {
-                            let response = ui.checkbox(value, "");
-                            commit |= response.changed();
-                            Some(response)
-                        }
-                        PropertyValue::Color(color) => {
-                            let mut rgba = [color.r, color.g, color.b, color.a];
-                            let response = ui.color_edit_button_rgba_unmultiplied(&mut rgba);
-                            if response.changed() {
-                                *color =
-                                    aether_core::Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-                                commit = true;
-                            }
-                            Some(response)
-                        }
-                        _ => {
-                            ui.label(format!("{value:?}"));
-                            None
-                        }
-                    };
+                    let immediate =
+                        matches!(&value, PropertyValue::Boolean(_) | PropertyValue::Color(_));
+                    let response = ui
+                        .push_id(&key, |ui| property_editor(ui, &key, &mut value))
+                        .inner;
                     if let Some(response) = response {
                         if response.changed() {
                             draft.properties.set(&key, value);
                             changed = true;
+                            commit |= immediate;
                         }
                         commit |= response.lost_focus() || response.drag_stopped();
                     }
-                    ui.end_row();
                 }
-            });
+            }
+
+            section(ui, "EVENTOS DISPONÍVEIS");
+            for event in supported_events_for(&format!("{:?}", draft.component_type)) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(event_name(event)).size(12.0).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(*event).monospace().size(11.0).color(MUTED));
+                    });
+                });
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("As funções Rust serão conectadas na geração de código.")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+        });
         self.dirty |= changed;
         commit |= ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(16.0);
-        ui.separator();
-        ui.label(egui::RichText::new("Eventos disponíveis").strong());
-        for event in supported_events_for(&format!("{:?}", draft.component_type)) {
-            ui.label(*event);
-        }
-        ui.label(
-            egui::RichText::new("Handlers Rust serão conectados na etapa de codegen.")
-                .small()
-                .weak(),
-        );
         if commit && let Some(update) = self.flush() {
             updates.push(update);
         }
@@ -150,10 +150,265 @@ impl ObjectInspector {
     }
 }
 
+fn draw_component_header(ui: &mut Ui, node: &ComponentNode) {
+    let kind = component_name(&node.component_type);
+    let name = node
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(kind);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 6.0, SELECTED);
+        paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(20.0)),
+            component_icon(&node.component_type),
+            ACCENT,
+        );
+        ui.vertical(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new(name).size(13.0).strong().color(TEXT)).truncate(),
+            )
+            .on_hover_text(name);
+            ui.label(RichText::new(kind).size(11.0).color(MUTED));
+        });
+    });
+}
+
+fn field_label(ui: &mut Ui, label: &str) -> Response {
+    ui.label(RichText::new(label).size(12.0).color(MUTED))
+}
+
+fn text_field(ui: &mut Ui, text: &mut String, id: &str) -> Response {
+    ui.add_sized(
+        [ui.available_width(), 28.0],
+        egui::TextEdit::singleline(text)
+            .id_salt(id)
+            .desired_width(f32::INFINITY)
+            .font(egui::FontId::proportional(13.0))
+            .margin(egui::vec2(8.0, 5.0))
+            .text_color(TEXT)
+            .background_color(SURFACE),
+    )
+}
+
+fn compact_row(
+    ui: &mut Ui,
+    label: &str,
+    editor_width: f32,
+    editor: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    ui.horizontal(|ui| {
+        let label_width =
+            (ui.available_width() - editor_width - ui.spacing().item_spacing.x).max(0.0);
+        let label_response = ui
+            .allocate_ui_with_layout(
+                egui::vec2(label_width, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(label_width);
+                    ui.add(
+                        egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).truncate(),
+                    )
+                    .on_hover_text(label)
+                },
+            )
+            .inner;
+        ui.allocate_ui_with_layout(
+            egui::vec2(editor_width, 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(editor_width);
+                editor(ui).labelled_by(label_response.id)
+            },
+        )
+        .inner
+    })
+    .inner
+}
+
+fn read_only_field(ui: &mut Ui, text: &str) {
+    let frame = egui::Frame::new()
+        .fill(CANVAS)
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .corner_radius(egui::CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(8, 5));
+    let width = (ui.available_width() - frame.total_margin().sum().x).max(0.0);
+    frame.show(ui, |ui| {
+        ui.set_width(width);
+        ui.add(egui::Label::new(RichText::new(text).size(13.0).color(MUTED)).wrap());
+    });
+}
+
+fn record_edit(response: &Response, changed: &mut bool, commit: &mut bool) {
+    *changed |= response.changed();
+    *commit |= response.drag_stopped() || response.lost_focus();
+}
+
+fn draw_geometry(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: &mut bool) {
+    ui.columns(2, |columns| {
+        for (ui, (label, value)) in columns
+            .iter_mut()
+            .zip([("X", &mut node.layout.x), ("Y", &mut node.layout.y)])
+        {
+            ui.push_id(label, |ui| {
+                let label_response = field_label(ui, label);
+                let response = ui
+                    .add_sized(
+                        [ui.available_width(), 28.0],
+                        egui::DragValue::new(value)
+                            .range(0.0..=4096.0)
+                            .suffix(" px"),
+                    )
+                    .labelled_by(label_response.id);
+                record_edit(&response, changed, commit);
+            });
+        }
+    });
+    ui.columns(2, |columns| {
+        for (ui, (label, value)) in columns.iter_mut().zip([
+            ("Largura", &mut node.layout.width),
+            ("Altura", &mut node.layout.height),
+        ]) {
+            ui.push_id(label, |ui| {
+                let label_response = field_label(ui, label);
+                if let Dimension::Px(number) = value {
+                    let response = ui
+                        .add_sized(
+                            [ui.available_width(), 28.0],
+                            egui::DragValue::new(number)
+                                .range(16.0..=4096.0)
+                                .suffix(" px"),
+                        )
+                        .labelled_by(label_response.id);
+                    record_edit(&response, changed, commit);
+                } else {
+                    read_only_field(ui, &dimension_text(value));
+                }
+            });
+        }
+    });
+}
+
+fn is_appearance_property(key: &str, value: &PropertyValue) -> bool {
+    matches!(key, "font_size" | "foreground" | "background" | "enabled")
+        || matches!(
+            value,
+            PropertyValue::Number(_)
+                | PropertyValue::Boolean(_)
+                | PropertyValue::Color(_)
+                | PropertyValue::Dimension(_)
+        )
+}
+
+fn property_name(key: &str) -> String {
+    match key {
+        "text" => "Texto".into(),
+        "label" => "Rótulo".into(),
+        "placeholder" => "Texto de exemplo".into(),
+        "font_size" => "Tamanho da fonte".into(),
+        "foreground" => "Cor do texto".into(),
+        "background" => "Cor de fundo".into(),
+        "enabled" => "Habilitado".into(),
+        _ => key.replace(['_', '-'], " "),
+    }
+}
+
+fn property_editor(ui: &mut Ui, key: &str, value: &mut PropertyValue) -> Option<Response> {
+    let label = property_name(key);
+    match value {
+        PropertyValue::String(text) => {
+            let label_response = field_label(ui, &label);
+            Some(text_field(ui, text, "value").labelled_by(label_response.id))
+        }
+        PropertyValue::Number(number) => Some(compact_row(ui, &label, 88.0, |ui| {
+            ui.add_sized([88.0, 28.0], egui::DragValue::new(number).range(6.0..=96.0))
+        })),
+        PropertyValue::Boolean(value) => Some(compact_row(ui, &label, 32.0, |ui| {
+            ui.add(egui::Checkbox::without_text(value))
+        })),
+        PropertyValue::Color(color) => Some(compact_row(ui, &label, 120.0, |ui| {
+            let mut rgba = color_bytes(*color);
+            let response = ui.color_edit_button_srgba_unmultiplied(&mut rgba);
+            if response.changed() {
+                *color = Color::rgba(
+                    rgba[0] as f32 / 255.0,
+                    rgba[1] as f32 / 255.0,
+                    rgba[2] as f32 / 255.0,
+                    rgba[3] as f32 / 255.0,
+                );
+            }
+            ui.label(
+                RichText::new(color_hex(*color))
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT),
+            );
+            response
+        })),
+        PropertyValue::Dimension(dimension) => {
+            field_label(ui, &label);
+            read_only_field(ui, &dimension_text(dimension));
+            None
+        }
+        PropertyValue::Enum(_, text) | PropertyValue::Expression(text) => {
+            field_label(ui, &label);
+            read_only_field(ui, text);
+            None
+        }
+    }
+}
+
+fn dimension_text(dimension: &Dimension) -> String {
+    match dimension {
+        Dimension::Px(value) => format!("{value} px"),
+        Dimension::Percent(value) => format!("{value}%"),
+        Dimension::Auto => "Automática".into(),
+    }
+}
+
+fn color_bytes(color: Color) -> [u8; 4] {
+    [color.r, color.g, color.b, color.a].map(|channel| (channel * 255.0) as u8)
+}
+
+fn color_hex(color: Color) -> String {
+    let [r, g, b, a] = color_bytes(color);
+    if a == 255 {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    }
+}
+
+fn event_name(event: &str) -> &str {
+    match event {
+        "onClick" => "Clique",
+        "onChange" => "Alteração",
+        "onSubmit" => "Envio",
+        "onFocus" => "Receber foco",
+        "onBlur" => "Perder foco",
+        "onLongPress" => "Pressão longa",
+        "onScroll" => "Rolagem",
+        _ => event,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aether_core::{CommandHistory, ComponentType, DesignDocument, UpdateComponentCommand};
+
+    #[test]
+    fn color_hex_and_picker_use_document_srgba_channels() {
+        let color = Color::from_hex("#11685F").unwrap();
+        assert_eq!(color_bytes(color), [17, 104, 95, 255]);
+        assert_eq!(color_hex(color), "#11685F");
+        assert_eq!(
+            color_hex(Color::from_hex("#11685F80").unwrap()),
+            "#11685F80"
+        );
+    }
 
     #[test]
     fn pending_property_edit_is_committed_once_and_can_be_undone() {

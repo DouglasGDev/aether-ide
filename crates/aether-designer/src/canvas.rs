@@ -2,12 +2,14 @@ use aether_core::{
     AddComponentCommand, CommandHistory, ComponentId, ComponentNode, ComponentType, DesignDocument,
     Dimension, PropertyValue, UpdateComponentCommand,
 };
-use aether_widgets::all_widget_defs;
+use aether_widgets::{
+    all_widget_defs,
+    ui::{ACCENT, BORDER, MUTED, TEXT},
+};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::selection::Selection;
 
-const ACCENT: Color32 = Color32::from_rgb(45, 105, 230);
 const GRID: f32 = 8.0;
 
 struct PlacedNode {
@@ -59,12 +61,12 @@ impl DesignerCanvas {
             Vec2::new(doc.metadata.target_width, doc.metadata.target_height) * self.zoom;
         let available = ui.available_size();
         let size = Vec2::new(
-            available.x.max(form_size.x + 48.0),
-            available.y.max(form_size.y + 48.0),
+            available.x.max(form_size.x + 112.0),
+            available.y.max(form_size.y + 104.0),
         );
         let (canvas, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let form = Rect::from_min_size(
-            canvas.min + Vec2::new(((canvas.width() - form_size.x) / 2.0).max(24.0), 24.0),
+            canvas.min + Vec2::new(((canvas.width() - form_size.x) / 2.0).max(56.0), 64.0),
             form_size,
         );
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -108,23 +110,59 @@ impl DesignerCanvas {
             &mut placed,
         );
         let painter = ui.painter_at(canvas);
-        painter.rect_filled(form, 8.0, Color32::WHITE);
-        painter.rect_stroke(
-            form,
-            8.0,
-            Stroke::new(2.0, Color32::from_gray(100)),
-            StrokeKind::Outside,
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 14,
+                spread: 0,
+                color: Color32::from_black_alpha(18),
+            }
+            .as_shape(form, 2.0),
         );
+        painter.rect_filled(form, 2.0, Color32::WHITE);
+        painter.rect_stroke(form, 2.0, Stroke::new(1.0, BORDER), StrokeKind::Outside);
+        painter.text(
+            form.min - Vec2::new(0.0, 12.0),
+            egui::Align2::LEFT_BOTTOM,
+            &doc.name,
+            egui::FontId::proportional(12.0),
+            MUTED,
+        );
+        draw_rulers(&painter, canvas, form, self.zoom);
         let grid_painter = painter.with_clip_rect(form);
         let spacing = 16.0 * self.zoom;
         let mut x = form.left() + spacing;
         while x < form.right() {
             let mut y = form.top() + spacing;
             while y < form.bottom() {
-                grid_painter.circle_filled(Pos2::new(x, y), 0.8, Color32::from_gray(218));
+                grid_painter.circle_filled(Pos2::new(x, y), 0.65, Color32::from_rgb(227, 233, 237));
                 y += spacing;
             }
             x += spacing;
+        }
+        if doc.root.children.is_empty() {
+            let icon =
+                Rect::from_center_size(form.center() - Vec2::new(0.0, 52.0), Vec2::splat(32.0));
+            aether_widgets::ui::paint_icon(
+                &painter,
+                icon,
+                aether_widgets::ui::Icon::Container,
+                ACCENT,
+            );
+            painter.text(
+                form.center() - Vec2::new(0.0, 8.0),
+                egui::Align2::CENTER_CENTER,
+                "Sua tela começa aqui",
+                egui::FontId::proportional(17.0),
+                TEXT,
+            );
+            painter.text(
+                form.center() + Vec2::new(0.0, 20.0),
+                egui::Align2::CENTER_CENTER,
+                "Arraste um componente da biblioteca",
+                egui::FontId::proportional(12.0),
+                MUTED,
+            );
         }
         for item in &placed {
             if item.parent.is_none() {
@@ -154,7 +192,29 @@ impl DesignerCanvas {
                 StrokeKind::Outside,
             );
             if item.parent.is_some() {
-                painter.rect_filled(resize_handle(item.rect), 1.0, ACCENT);
+                painter.rect_filled(resize_handle(item.rect), 1.0, Color32::WHITE);
+                painter.rect_stroke(
+                    resize_handle(item.rect),
+                    1.0,
+                    Stroke::new(1.5, ACCENT),
+                    StrokeKind::Inside,
+                );
+                let dimensions = format!(
+                    "{} × {}",
+                    (item.rect.width() / self.zoom).round(),
+                    (item.rect.height() / self.zoom).round()
+                );
+                let text = painter.layout_no_wrap(
+                    dimensions,
+                    egui::FontId::monospace(10.0),
+                    Color32::WHITE,
+                );
+                let badge = Rect::from_min_size(
+                    item.rect.left_bottom() + Vec2::new(0.0, 10.0),
+                    text.size() + Vec2::new(12.0, 8.0),
+                );
+                painter.rect_filled(badge, 3.0, ACCENT);
+                painter.galley(badge.min + Vec2::new(6.0, 4.0), text, Color32::WHITE);
                 if pointer.is_some_and(|pos| resize_handle(item.rect).expand(4.0).contains(pos)) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
                 }
@@ -231,6 +291,65 @@ impl DesignerCanvas {
             && gesture.original.layout != gesture.preview.layout
         {
             history.execute(Box::new(UpdateComponentCommand::new(gesture.preview)), doc);
+        }
+    }
+}
+
+fn draw_rulers(painter: &egui::Painter, canvas: Rect, form: Rect, scale: f32) {
+    let fill = Color32::from_rgb(246, 248, 250);
+    let top = Rect::from_min_size(canvas.min, Vec2::new(canvas.width(), 24.0));
+    let left = Rect::from_min_size(
+        canvas.min + Vec2::new(0.0, 24.0),
+        Vec2::new(28.0, canvas.height() - 24.0),
+    );
+    painter.rect_filled(top, 0.0, fill);
+    painter.rect_filled(left, 0.0, fill);
+    painter.line_segment(
+        [top.left_bottom(), top.right_bottom()],
+        Stroke::new(1.0, BORDER),
+    );
+    painter.line_segment(
+        [left.right_top(), left.right_bottom()],
+        Stroke::new(1.0, BORDER),
+    );
+    for value in (0..=(form.width() / scale) as u32).step_by(50) {
+        let x = form.left() + value as f32 * scale;
+        let major = value % 100 == 0;
+        painter.line_segment(
+            [
+                Pos2::new(x, top.bottom() - if major { 7.0 } else { 4.0 }),
+                Pos2::new(x, top.bottom()),
+            ],
+            Stroke::new(1.0, BORDER),
+        );
+        if major {
+            painter.text(
+                Pos2::new(x + 3.0, top.top() + 3.0),
+                egui::Align2::LEFT_TOP,
+                value.to_string(),
+                egui::FontId::monospace(10.0),
+                MUTED,
+            );
+        }
+    }
+    for value in (0..=(form.height() / scale) as u32).step_by(50) {
+        let y = form.top() + value as f32 * scale;
+        let major = value % 100 == 0;
+        painter.line_segment(
+            [
+                Pos2::new(left.right() - if major { 7.0 } else { 4.0 }, y),
+                Pos2::new(left.right(), y),
+            ],
+            Stroke::new(1.0, BORDER),
+        );
+        if major {
+            painter.text(
+                Pos2::new(left.left() + 2.0, y + 3.0),
+                egui::Align2::LEFT_TOP,
+                value.to_string(),
+                egui::FontId::monospace(9.0),
+                MUTED,
+            );
         }
     }
 }
