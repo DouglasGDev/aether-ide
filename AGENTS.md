@@ -74,6 +74,7 @@ aether-ide/
 | 4 | `fase/4-android` | Runtime Android | pendente |
 | 5 | `fase/5-ios` | Runtime iOS | pendente |
 | 6 | `fase/6-componentes-delphi` | Widgets avançados (catálogo Delphi) + polish | implementado; gates verdes; validação nativa completa (previews, caption/txt do GroupBox/Memo, toggle+undo, cancel-drag) |
+| 7 | `fase/7-codigo-vinculado` | Código da tela ligado ao design (estilo Delphi) | implementado e validado — gates verdes; nativo: drag coloca Texto_2, duplo clique vincula onClick e abre a aba handlers com foco, digitar marca "alterado", fechar/reabrir preserva o buffer, "Salvar handlers.rs" grava no disco, Ctrl+G regera com o edit do usuário preservado e o app gerado compila |
 
 ## Checklist Antes do Merge
 

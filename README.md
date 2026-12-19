@@ -14,7 +14,8 @@ IDE visual estilo Delphi para desenvolvimento mobile em Rust, sem WebView.
 - Undo/redo de criação, remoção, movimentação, tamanho e propriedades.
 - Salvar e reabrir projetos `.aether` em RON.
 - Geração de projeto Rust a partir do design (`Ctrl+G` ou Arquivo → Gerar projeto Rust…): `Cargo.toml`, `src/main.rs` e `src/ui.rs` são regerados; `src/handlers.rs` pertence ao usuário e recebe apenas os stubs ausentes.
-- Pré-visualização do `src/ui.rs` gerado na janela "Ver código" (`F12`).
+- Janela "Ver código" (`F12` ou botão na barra) com abas: `handlers.rs` editável (botão "Salvar handlers.rs") e `ui.rs` somente leitura. O buffer do editor tem prioridade sobre o disco na geração.
+- Duplo clique em um componente no canvas vincula e abre o handler padrão do evento na janela de código, como no Delphi; duplo clique na linha de um evento no inspector faz o mesmo para aquele evento.
 - Runtime desktop (`aether-runtime`): o projeto gerado abre a tela com eframe/egui e executa os handlers ligados aos eventos.
 
 O canvas é um **preview de design**, com coordenadas absolutas e snap de 8 unidades. A execução real dos handlers acontece no projeto gerado, não no designer. A tela de referência é 360 × 640 e pode ser visualizada com zoom.
@@ -27,7 +28,7 @@ cargo run --locked -p aether-ide
 
 Use uma instalação Rust atual com `rustfmt` e `clippy` e o linker da plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O lockfile é versionado para reproduzir as dependências do binário.
 
-Arraste um componente para o canvas, selecione-o e edite o inspector. Enter ou saída do campo confirma a edição. Delete remove o componente selecionado; Ctrl+Z desfaz; Ctrl+Y ou Ctrl+Shift+Z refaz; Ctrl+S abre o salvamento; Ctrl+G gera o projeto Rust ao lado do arquivo salvo (`<nome>_app`); F12 mostra o código gerado. Atalhos de edição não interceptam campos de texto. Os diálogos de arquivo permitem informar um caminho; sobrescrita exige confirmação.
+Arraste um componente para o canvas, selecione-o e edite o inspector. Duplo clique em um componente abre o código dele em `handlers.rs`, já posicionado na função. Enter ou saída do campo confirma a edição. Delete remove o componente selecionado; Ctrl+Z desfaz; Ctrl+Y ou Ctrl+Shift+Z refaz; Ctrl+S abre o salvamento; Ctrl+G gera o projeto Rust ao lado do arquivo salvo (`<nome>_app`); F12 abre e fecha a janela de código da tela. Atalhos de edição não interceptam campos de texto. Os diálogos de arquivo permitem informar um caminho; sobrescrita exige confirmação.
 
 ## Gerar e rodar o app
 
@@ -38,7 +39,7 @@ cd tela_app
 cargo run
 ```
 
-`src/ui.rs` é regerado a cada execução e não deve ser editado; a lógica vive em `src/handlers.rs`, que o IDE apenas completa com os stubs que faltam.
+`src/ui.rs` é regerado a cada execução e não deve ser editado; a lógica vive em `src/handlers.rs`, que o IDE apenas completa com os stubs que faltam. Dá para editar o `handlers.rs` direto na janela "Ver código" sem sair do designer: as alterações pendentes aparecem marcadas como "alterado", "Salvar handlers.rs" grava no disco, e na geração o que está aberto no editor vence o que está no arquivo.
 
 ## Validar
 
