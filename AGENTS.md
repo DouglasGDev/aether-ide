@@ -69,7 +69,7 @@ aether-ide/
 | Fase | Branch | Descrição | Status |
 |------|--------|-----------|--------|
 | 1 | `fase/1-design-model` | Design Model + Designer mínimo | implementado e validado — quatro componentes, inspector, undo/redo e arquivos |
-| 2 | `fase/2-codegen` | Code Generator | pendente |
+| 2 | `fase/2-codegen` | Code Generator | implementado e validado — geração de `Cargo.toml`/`main.rs`/`ui.rs`, mesclagem preservando `handlers.rs` do usuário, Ctrl+G e janela Ver código (F12) no IDE, runtime desktop eframe com render nativo da tela gerada; wgpu próprio segue na Fase 3 |
 | 3 | `fase/3-runtime-desktop` | Runtime desktop (Taffy + wgpu) | pendente |
 | 4 | `fase/4-android` | Runtime Android | pendente |
 | 5 | `fase/5-ios` | Runtime iOS | pendente |
