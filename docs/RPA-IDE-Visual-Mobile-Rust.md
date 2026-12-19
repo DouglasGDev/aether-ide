@@ -1,0 +1,638 @@
+# RPA — IDE Visual Mobile em Rust Puro
+
+**Projeto:** Aether IDE (nome provisório)
+**Objetivo:** IDE visual estilo Delphi para desenvolvimento mobile nativo, Rust puro, sem WebView.
+**Data:** 2026-12-18
+**Status:** Plano de arquitetura e processo de implementação
+
+---
+
+## 1. Análise das Bases Técnicas Disponíveis (Rust, Dez/2026)
+
+### 1.1. Frameworks de UI Completos
+
+| Framework | Maturidade | Mobile Nativo | Renderer | DSL Própria | Designer Visual | Licença |
+|-----------|-----------|---------------|----------|-------------|-----------------|---------|
+| **Slint** | Alta — produção, usado em embedded e automotive | Android/iOS funcionais (1.15+ com safe-area e teclado virtual) | Skia/GL/Software | `.slint` (markup declarativo) | Sim — Slint Live Designer (experimental) | GPL v3 / comercial |
+| **egui** | Alta — muito maduro para desktop/tools | **Sem suporte mobile nativo** (issue #3117 aberta desde 2023, sem resolução) | wgpu (GPU) | Nenhuma (Rust puro, immediate mode) | Não | MIT/Apache-2.0 |
+| **Dioxus** | Média-Alta — fullstack, mobile em desenvolvimento ativo | Android/iOS via `dioxus-native` (renderer nativo em beta, 2026) | dioxus-native (GPU, custom) | RSX (macros Rust) | Não | MIT/Apache-2.0 |
+| **Vizia** | Média — 0.4 lançado, desktop-focused | **Desktop apenas** (sem target mobile) | Skia | Nenhuma (Rust declarativo puro) | Não | MIT |
+| **Makepad** | Média — nicho, usado pelo Zed editor | Android/iOS/Web/Desktop | GPU próprio (SDF shaders) | Rust com macros | Não (mas tem live-reload) | MIT |
+| **Iced** | Média-Alta — Elm-inspired | Android experimental (comunidade) | wgpu/native | Nenhuma (Rust) | Não | MIT |
+| **Xilem** | Baixa-Média — sucessor espiritual do Druid, ativo | Experimental | GPU próprio | Nenhuma | Não | MIT/Apache-2.0 |
+| **GPUI** | Média — extraído do Zed, open-source recente | Desktop apenas por agora | Metal/Vulkan/software | Macros Rust | Não | GPL v3 |
+| **Rune** | Baixa — novo (2026), GPU-rendered | Desktop/Web, mobile não documentado | GPU nativo | Nenhuma | Não | — |
+
+### 1.2. Motores de Layout
+
+| Motor | O que faz | Maturidade | Usado por |
+|-------|-----------|-----------|-----------|
+| **Taffy** | Flexbox + Grid + Block + Float (CSS layout sem DOM) | Alta — produção | Dioxus, Bevy, Lapce, Vizia |
+| **Yoga** (via bindings) | Flexbox (Facebook) | Alta — produção (C++) | React Native |
+| **Stretch** | Flexbox (Rust, predecessor do Taffy) | Descontinuado → Taffy | — |
+
+### 1.3. Sistemas de Reatividade / Signals
+
+| Crate | Modelo | Maturidade |
+|-------|--------|-----------|
+| **reactive_graph** (Leptos) | Fine-grained signals + effects | Alta |
+| **floem_reactive** (Floem) | Signals próprios | Média |
+| **Slint properties** | Two-way binding via `.slint` | Alta |
+| **Dioxus signals** | Fine-grained, integrado | Alta |
+| **ouroboros / custom** | Self-referential structs | Baixa (precisa construir) |
+
+### 1.4. Renderers de Baixo Nível
+
+| Crate | O que faz |
+|-------|-----------|
+| **wgpu** | Abstração GPU cross-platform (Vulkan/Metal/DX12/WebGPU) |
+| **vello** | Renderer 2D GPU (Rust puro, pela equipe Raph Levien) |
+| **cosmic-text** | Renderização de texto com shaping (fontdue + rustybuzz) |
+| **fontdue** | Rasterização de fontes pura Rust |
+| **resvg** | Renderização SVG pura Rust |
+| **tiny-skia** | Rasterização 2D CPU (fallback) |
+
+### 1.5. Windowing e Input
+
+| Crate | O que faz |
+|-------|-----------|
+| **winit** | Criação de janelas + input (keyboard/mouse/touch) — padrão da indústria |
+| **raw-window-handle** | Trait para integrar com qualquer renderer |
+| **android-activity** | Integração com Activity lifecycle (Android) |
+| **objc2 / UIKit bindings** | Integração com iOS |
+
+### 1.6. Codegen e Serialização
+
+| Crate | O que faz |
+|-------|-----------|
+| **proc-macro2 / syn / quote** | Geração de código Rust via proc-macros |
+| **prettyplease** | Formatação de código Rust gerado |
+| **serde / serde_json** | Serialização do modelo de design |
+| **ron** | Formato legível para arquivos de design |
+| **toml** | Alternativa legível |
+
+---
+
+## 2. Veredito Técnico — O Que Usar
+
+### 2.1. Para a IDE (desktop — onde o desenvolvedor trabalha)
+
+**Recomendação: egui para a IDE desktop.**
+
+Justificativa:
+- egui é a melhor opção em Rust para construir ferramentas/IDEs desktop — immediate mode permite canvas de design com drag-and-drop sem fight contra um retained mode.
+- A IDE **não precisa rodar em mobile** — ela roda no desktop do desenvolvedor.
+- egui tem ecosystem maduro: `egui_dock` (painéis docking), `egui_commonmark` (help), `egui_extras` (tabelas).
+- Alternativa: Vizia (mais bonito, retained mode), mas egui é mais prático para um editor.
+
+### 2.2. Para o Runtime Mobile (onde o app gerado roda)
+
+**Recomendação: Arquitetura híbrida — Taffy para layout + wgpu/vello para renderização + winit para windowing.**
+
+Justificativa:
+- Slint é a opção mais madura para mobile nativo, mas impõe a DSL `.slint` — o codegen geraria `.slint` + Rust, o que adiciona complexidade e dependência de uma DSL de terceiros.
+- Dioxus com `dioxus-native` é promissor mas o renderer nativo ainda está em beta ativo — arriscado como base de codegen.
+- Construir sobre **Taffy + wgpu + winit** dá controle total, zero dependência de DSL externa, e cada peça é madura individualmente.
+- O custo é construir o renderer de widgets — mas para um conjunto inicial (Button, Text, TextInput, Image, ScrollView, Container) é factível.
+
+### 2.3. Alternativa Pragmática (Menos Trabalho, Mais Dependência)
+
+**Se quiser reduzir escopo inicial: usar Slint como runtime.**
+
+- O codegen gera arquivos `.slint` + código Rust que instancia a UI Slint.
+- Vantagem: renderer mobile pronto, widgets nativos, accessibility.
+- Desvantagem: dependência da DSL Slint, licença GPL/comercial, menos controle sobre o rendering.
+
+**Minha recomendação para o seu caso:** caminho próprio (Taffy + wgpu). Você quer controle total e "Rust puro" — Slint impõe uma DSL que não é Rust.
+
+---
+
+## 3. Arquitetura de Alto Nível
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    AETHER IDE (Desktop)                   │
+│                     egui + egui_dock                      │
+├──────────┬──────────────┬───────────────┬───────────────┤
+│ Toolbox  │  Form Design │   Object      │  Code         │
+│ Panel    │  Canvas      │   Inspector   │  Editor       │
+│          │  (drag-drop) │   (props)     │  (Rust)       │
+├──────────┴──────────────┴───────────────┴───────────────┤
+│                    Core Engine                             │
+│  ┌──────────┐ ┌──────────┐ ┌───────────┐ ┌───────────┐ │
+│  │ Design   │ │ Property │ │  Event    │ │  Code     │ │
+│  │ Model    │ │ System   │ │  System   │ │  Generator│ │
+│  │ (IR)     │ │          │ │           │ │           │ │
+│  └──────────┘ └──────────┘ └───────────┘ └───────────┘ │
+├─────────────────────────────────────────────────────────┤
+│              Serialization Layer (RON/JSON)               │
+│                    .aether files                          │
+└─────────────────────────────────────────────────────────┘
+         │                                    │
+         │  (design file)                     │  (generated code)
+         ▼                                    ▼
+┌─────────────────────────────────────────────────────────┐
+│              AETHER RUNTIME (Mobile/Desktop)              │
+│  ┌──────────┐ ┌──────────┐ ┌───────────┐ ┌───────────┐ │
+│  │ Layout   │ │ Render   │ │  Event    │ │  Widget   │ │
+│  │ Engine   │ │ Engine   │ │  Bus      │ │  Library  │ │
+│  │ (Taffy)  │ │ (wgpu/   │ │           │ │           │ │
+│  │          │ │  vello)  │ │           │ │           │ │
+│  └──────────┘ └──────────┘ └───────────┘ └───────────┘ │
+├─────────────────────────────────────────────────────────┤
+│           Platform Layer (winit + android/iOS)            │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 3.1. Módulos e Responsabilidades
+
+#### A) Design Model (IR — Intermediate Representation)
+
+O coração do sistema. Representa a árvore de UI de forma serializável.
+
+```rust
+// Crate: aether-core
+pub struct DesignDocument {
+    pub version: u32,
+    pub root: ComponentNode,
+    pub styles: StyleLibrary,
+    pub event_bindings: Vec<EventBinding>,
+    pub resources: ResourceManifest,
+}
+
+pub struct ComponentNode {
+    pub id: ComponentId,
+    pub component_type: ComponentType,  // Button, Text, Container, etc.
+    pub properties: PropertyMap,
+    pub layout: LayoutConstraints,
+    pub children: Vec<ComponentNode>,
+    pub style_ref: Option<StyleId>,
+    pub events: Vec<EventBinding>,
+    pub visibility: Visibility,
+}
+
+pub enum ComponentType {
+    // Primitivos
+    Container,
+    Text,
+    Button,
+    TextInput,
+    Image,
+    ScrollView,
+    ListView,
+    Switch,
+    Slider,
+    ProgressBar,
+    // Compostos (definidos pelo usuário ou built-in)
+    Custom(String),
+}
+
+pub struct PropertyMap {
+    entries: HashMap<String, PropertyValue>,
+}
+
+pub enum PropertyValue {
+    String(String),
+    Number(f64),
+    Boolean(bool),
+    Color(Color),
+    Dimension(Dimension),
+    Enum(String, String),
+    Expression(String),  // Rust expression para bindings
+}
+```
+
+**O que é maduro:** serde + ron para serialização. Tudo pronto.
+**O que precisa construir:** O modelo em si (straightforward, sem mistério).
+
+#### B) Form Designer (Canvas de Design)
+
+Responsável por:
+- Renderizar a árvore de componentes no canvas da IDE
+- Drag-and-drop (palette → canvas, rearranjar no canvas)
+- Seleção, resize, move com handles
+- Grid/snap guides
+- Preview em diferentes resoluções (phone, tablet)
+
+**Base:** egui com `Painter` custom para renderizar os componentes.
+**O que precisa construir:**
+- Hit-testing para seleção
+- Drag-and-drop system (egui tem suporte básico, precisa customizar)
+- Property bindings visuais
+- Undo/redo (padrão Command)
+
+#### C) Object Inspector
+
+- Lista propriedades do componente selecionado
+- Editores por tipo (text, number, color picker, enum dropdown, expression)
+- Two-way binding com o Design Model
+- Suporte a expressões Rust como valor de propriedade
+
+**Base:** egui com `Grid` e `CollapsingHeader`.
+**O que precisa construir:** Editores customizados por tipo de propriedade.
+
+#### D) Event System
+
+```rust
+pub struct EventBinding {
+    pub source: ComponentId,
+    pub event_name: String,        // "onClick", "onChange", "onSubmit"
+    pub handler: EventHandler,
+}
+
+pub enum EventHandler {
+    RustCode(String),              // Código Rust inline
+    NavigateTo(String),            // Navegação entre telas
+    SetProperty(ComponentId, String, PropertyValue),
+    CallFunction(String),          // Chama função definida pelo usuário
+}
+```
+
+**O que é maduro:** O modelo de eventos é straightforward.
+**O que precisa construir:** Integração com o codegen (gerar o handler Rust).
+
+#### E) Code Generator
+
+Transforma o Design Model em código Rust compilável.
+
+```rust
+// Input: DesignDocument
+// Output: arquivos .rs
+
+// Para cada tela (DesignDocument):
+// 1. Gera struct com campos para cada componente com ID
+// 2. Gera função build_ui() que monta a árvore
+// 3. Gera stubs de event handlers
+// 4. Gera Cargo.toml com dependências do runtime
+
+pub fn generate_screen(doc: &DesignDocument) -> GeneratedCode {
+    let struct_def = generate_component_struct(&doc.root);
+    let build_fn = generate_build_function(&doc.root);
+    let event_handlers = generate_event_stubs(&doc.event_bindings);
+    let cargo_toml = generate_cargo_toml(&doc.resources);
+
+    GeneratedCode {
+        screen_rs: format!("{struct_def}\n{build_fn}\n{event_handlers}"),
+        cargo_toml,
+    }
+}
+```
+
+**O que é maduro:** `proc-macro2` + `quote` + `prettyplease` para gerar código Rust formatado.
+**O que precisa construir:** As regras de mapeamento ComponentType → código runtime.
+
+#### F) Runtime Library (aether-runtime)
+
+Crate que o app gerado importa. Fornece:
+
+```rust
+// aether-runtime
+pub trait Widget: Send + Sync {
+    fn layout(&self, constraints: LayoutConstraints, tree: &mut TaffyTree) -> NodeId;
+    fn render(&self, ctx: &mut RenderContext, bounds: Rect);
+    fn handle_event(&mut self, event: &UiEvent) -> EventResponse;
+    fn properties(&self) -> &PropertyMap;
+    fn set_property(&mut self, name: &str, value: PropertyValue);
+}
+
+pub struct App {
+    window: Window,
+    renderer: Renderer,
+    layout_engine: LayoutEngine,  // Taffy wrapper
+    event_bus: EventBus,
+    root_widget: Box<dyn Widget>,
+}
+
+impl App {
+    pub fn run(root: impl Widget + 'static) { ... }
+}
+```
+
+**O que é maduro:**
+- Taffy para layout (produção)
+- wgpu para rendering GPU (produção)
+- winit para windowing + input (produção)
+- cosmic-text para texto (produção)
+- android-activity para lifecycle Android (produção)
+
+**O que precisa construir:**
+- Widget library (Button, Text, TextInput, etc.) — **este é o trabalho maior**
+- Render pipeline (batching, text shaping, image loading)
+- Event propagation (bubble/capture como DOM)
+- Platform abstraction (touch gestures, keyboard, safe areas)
+
+---
+
+## 4. Separação de Crates
+
+```
+aether/
+├── crates/
+│   ├── aether-core/          # Design Model, Property System, IR
+│   ├── aether-designer/      # Form Designer (egui-based)
+│   ├── aether-inspector/     # Object Inspector
+│   ├── aether-codegen/       # Code Generator
+│   ├── aether-runtime/       # Runtime library (importada pelo app gerado)
+│   │   ├── src/
+│   │   │   ├── layout/       # Taffy wrapper
+│   │   │   ├── render/       # wgpu/vello renderer
+│   │   │   ├── widgets/      # Widget implementations
+│   │   │   ├── events/       # Event bus + propagation
+│   │   │   └── platform/     # Android/iOS/Desktop abstraction
+│   ├── aether-widgets/       # Widget library (compartilhada designer/runtime)
+│   └── aether-ide/           # IDE binary (compõe tudo)
+├── templates/
+│   └── app-template/         # Template Cargo para apps gerados
+└── examples/
+```
+
+---
+
+## 5. Plano de Implementação Incremental
+
+### Fase 1 — Design Model + Designer Mínimo (2-3 semanas)
+
+**Objetivo:** Abrir a IDE, ver um canvas, arrastar um botão, mudar uma propriedade.
+
+1. **aether-core:** Implementar `DesignDocument`, `ComponentNode`, `PropertyMap`, serialização RON.
+2. **aether-designer:** Canvas egui com renderização de componentes (retângulos coloridos + texto).
+3. **Drag-and-drop básico:** Palette → Canvas (criar componente), seleção com clique.
+4. **aether-inspector:** Lista de propriedades do componente selecionado, edição de texto/número/bool.
+5. **Undo/redo:** Command pattern básico.
+
+**Entregável:** IDE desktop que permite montar uma tela simples, salvar como `.aether`.
+
+**Nível de risco:** Baixo. Tudo usa crates maduros (egui, serde, ron).
+
+### Fase 2 — Codegen Básico (1-2 semanas)
+
+**Objetivo:** Gerar código Rust a partir do design que compila e mostra a tela.
+
+1. **aether-codegen:** Mapear `ComponentType` → chamadas ao runtime.
+2. Gerar `struct ScreenName { ... }` com campos para componentes nomeados.
+3. Gerar `fn build() -> impl Widget` que monta a árvore.
+4. Gerar `Cargo.toml` com dependência ao `aether-runtime`.
+5. Template de app mínimo que carrega a tela gerada.
+
+**Entregável:** `cargo build` no projeto gerado compila e mostra a tela no desktop.
+
+**Nível de risco:** Baixo. Geração de código é problema resolvido (quote + prettyplease).
+
+### Fase 3 — Runtime Desktop (2-3 semanas)
+
+**Objetivo:** O app gerado renderiza com widgets reais (não retângulos de debug).
+
+1. **aether-runtime/layout:** Wrapper Taffy — converter `LayoutConstraints` em nodes Taffy, rodar layout.
+2. **aether-runtime/render:** Renderer wgpu — draw calls para retângulos, texto (cosmic-text), bordas.
+3. **aether-runtime/widgets:** Implementar `Container`, `Text`, `Button` (visual + hit-test).
+4. **aether-runtime/events:** Click propagation, hover, focus.
+5. **TextInput:** Input de texto com cursor, seleção, keyboard input.
+
+**Entregável:** App gerado mostra tela funcional no desktop com interação básica.
+
+**Nível de risco:** Médio. wgpu + cosmic-text são maduros, mas integrar os dois e fazer batching eficiente dá trabalho.
+
+### Fase 4 — Mobile (Android) (3-4 semanas)
+
+**Objetivo:** O mesmo app gerado roda em Android.
+
+1. **aether-runtime/platform/android:** Integração `android-activity` + `winit` Android backend.
+2. Touch input → event system (tap, swipe, long-press).
+3. Keyboard virtual (IME integration via winit/Android).
+4. Safe area / status bar / navigation bar insets.
+5. Build pipeline: `cargo apk` ou `cargo-ndk` + Gradle wrapper.
+6. Testar no emulador e dispositivo físico.
+
+**Entregável:** APK instalável que renderiza a tela gerada pelo designer.
+
+**Nível de risco:** Médio-Alto. O toolchain Android em Rust funciona mas tem arestas (NDK version, Gradle config, signing).
+
+### Fase 5 — Mobile (iOS) (2-3 semanas após Android)
+
+**Objetivo:** Mesmo app roda em iOS.
+
+1. **aether-runtime/platform/ios:** Integração via `winit` iOS backend + UIKit lifecycle.
+2. Touch gestures (iOS-specific: swipe back, pull-to-refresh).
+3. Safe area (notch, home indicator).
+4. Build pipeline: Xcode project template + `cargo build --target aarch64-apple-ios`.
+
+**Entregável:** IPA instalável no simulador e dispositivo.
+
+**Nível de risco:** Médio. Requer macOS para build. winit iOS funciona mas é menos testado que Android.
+
+### Fase 6 — Widgets Avançados + Polish (contínuo)
+
+- ListView com virtualização (lazy rendering)
+- ScrollView com momentum/inertia
+- Image loading (async, cache, resize)
+- Switch, Slider, ProgressBar, CheckBox
+- Navigation (stack, tabs, drawer)
+- Animações (property animation com easing)
+- Themes / Design tokens
+- Accessibility (TalkBack/VoiceOver via platform APIs)
+
+---
+
+## 6. Matriz de Risco e Realismo
+
+| Componente | Maturidade das deps | Esforço para construir | Risco |
+|-----------|---------------------|----------------------|-------|
+| Design Model (IR) | serde/ron prontos | Baixo — modelagem de dados | Baixo |
+| Form Designer (egui) | egui maduro | Médio — drag-drop, hit-test | Baixo |
+| Object Inspector | egui maduro | Baixo — formulários | Baixo |
+| Code Generator | quote/prettyplease prontos | Médio — mapeamento IR→Rust | Baixo |
+| Layout Engine | Taffy pronto | Baixo — wrapper | Baixo |
+| Renderer 2D | wgpu/vello prontos | **Alto** — batching, text, images | **Médio** |
+| Widget Library | Nada pronto | **Alto** — cada widget do zero | **Alto** |
+| Event System | winit pronto (input raw) | Médio — propagation, gestures | Médio |
+| Android runtime | winit + android-activity prontos | Médio — integration + build | Médio |
+| iOS runtime | winit iOS menos testado | Médio-Alto | **Médio-Alto** |
+| Text rendering | cosmic-text pronto | Médio — shaping, IME, RTL | Médio |
+
+### O que NÃO existe e precisa ser construído do zero:
+
+1. **Widget library completa** — não existe crate Rust com widgets UI prontos para mobile nativo (fora dos frameworks completos como Slint/Dioxus). Cada widget (Button, TextInput, ListView, etc.) precisa ser implementado com layout + render + interação.
+
+2. **Design-to-code pipeline** — não existe ferramenta em Rust que faça visual design → código Rust. O codegen é 100% custom.
+
+3. **Form Designer integrado** — nenhum framework Rust tem um designer visual de UI embutível (o Slint Live Designer é externo e limitado ao `.slint`).
+
+### O que é maduro e pode ser usado diretamente:
+
+- **Taffy** — layout production-ready
+- **wgpu** — rendering GPU production-ready
+- **winit** — windowing + input production-ready
+- **cosmic-text** — text shaping/rendering production-ready
+- **egui** — IDE/tools UI production-ready
+- **serde + ron** — serialização production-ready
+- **quote + prettyplease** — codegen production-ready
+- **android-activity** — Android lifecycle production-ready
+
+---
+
+## 7. Decisões de Arquitetura
+
+### 7.1. Por que egui para a IDE e não para o runtime?
+
+egui é immediate mode — cada frame redesenha tudo. Isso é ótimo para uma IDE (canvas interativo, inspetor que muda o tempo todo) mas péssimo para um app mobile (bateria, performance). O runtime precisa ser retained mode com renderização incremental.
+
+### 7.2. Por que Taffy e não layout próprio?
+
+Taffy implementa Flexbox + Grid conforme spec CSS. Reinventar isso seria meses de trabalho para um resultado inferior. Taffy é usado pelo Dioxus, Bevy e Vizia — é o standard de facto.
+
+### 7.3. Por que wgpu e não vello?
+
+wgpu é mais maduro e tem backend Android/iOS mais testado. Vello é promissor (2D nativo GPU) mas mais novo. Estratégia: começar com wgpu (retângulos + texto + imagens), migrar peças para vello quando estiver estável.
+
+### 7.4. Formato de arquivo de design
+
+**RON** (Rust Object Notation) — legível, versionável em git, nativo Rust, sem dependências pesadas. Alternativa: JSON (mais ferramentas externas) ou binário (mais rápido, menos debugável).
+
+### 7.5. Como o codegen funciona na prática
+
+```
+design.aether (RON)
+    │
+    ▼
+aether-codegen (parse + transform)
+    │
+    ├── screen_main.rs      (struct + build + handlers)
+    ├── screen_login.rs
+    ├── app.rs              (navigation, entry point)
+    ├── widgets/            (widgets customizados se houver)
+    └── Cargo.toml          (dependências: aether-runtime)
+```
+
+O desenvolvedor edita os event handlers em Rust puro. O codegen **não sobrescreve** código do usuário — usa markers (`// --- GENERATED ---` / `// --- USER CODE ---`) para separar seções.
+
+### 7.6. Como o runtime funciona no mobile
+
+```rust
+// main.rs (gerado)
+use aether_runtime::prelude::*;
+
+fn main() {
+    aether_runtime::run(app::build());
+}
+
+// screen_main.rs (gerado + código do usuário)
+use aether_runtime::prelude::*;
+
+pub struct MainScreen {
+    // Campos para componentes nomeados
+    pub btn_login: ButtonState,
+    pub txt_username: TextInputState,
+}
+
+impl Screen for MainScreen {
+    fn build(ctx: &mut BuildContext) -> ComponentNode {
+        container()
+            .flex_direction(FlexDirection::Column)
+            .padding(16.0)
+            .children([
+                text("Bem-vindo").font_size(24.0).build(),
+                text_input(&ctx.state.txt_username)
+                    .placeholder("Usuário")
+                    .build(),
+                button(&ctx.state.btn_login)
+                    .label("Entrar")
+                    .on_click(ctx.handler(Self::on_login_click))
+                    .build(),
+            ])
+            .build()
+    }
+}
+
+// --- USER CODE ---
+impl MainScreen {
+    fn on_login_click(&mut self, ctx: &mut EventContext) {
+        let username = self.txt_username.text();
+        // Lógica de negócio aqui
+    }
+}
+```
+
+---
+
+## 8. Ordem de Execução Recomendada
+
+```
+Semana 1-3:   Fase 1 — Design Model + Designer mínimo
+Semana 4-5:   Fase 2 — Codegen básico
+Semana 6-8:   Fase 3 — Runtime desktop funcional
+Semana 9-12:  Fase 4 — Android
+Semana 13-15: Fase 5 — iOS
+Semana 16+:   Fase 6 — Widgets avançados, polish, features
+```
+
+**Marco de validação mais importante:** Ao final da Fase 3, você tem uma IDE que desenha uma tela, gera código Rust, e esse código roda no desktop mostrando widgets reais. Se isso funciona, a arquitetura é válida e mobile é questão de portar o runtime.
+
+---
+
+## 9. Dependências Cargo (estimativa)
+
+```toml
+# aether-ide (desktop)
+[dependencies]
+egui = "0.30"
+eframe = "0.30"
+egui_dock = "0.14"
+serde = { version = "1", features = ["derive"] }
+ron = "0.9"
+
+# aether-core
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+ron = "0.9"
+
+# aether-codegen
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+prettyplease = "0.2"
+
+# aether-runtime
+[dependencies]
+taffy = "0.7"
+wgpu = "23"
+winit = "0.30"
+cosmic-text = "0.13"
+image = "0.25"
+
+# aether-runtime (Android)
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = "0.6"
+
+# aether-runtime (iOS)
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.5"
+objc2-ui-kit = "0.2"
+```
+
+---
+
+## 10. O Que Este Documento NÃO Resolve
+
+- **Design system / theme engine** — como definir cores, fontes, espaçamentos globais
+- **State management avançado** — como o app gerado gerencia estado complexo (MVVM, signals, etc.)
+- **Hot reload** — recarregar o design sem recompilar o app
+- **Componentes customizados** — como o usuário cria e registra widgets próprios
+- **Data binding** — conectar dados (API, banco) aos componentes visuais
+- **Debugging/inspecting** o app gerado em runtime
+- **Testes automatizados** do app gerado
+
+Esses são problemas da Fase 6+ e devem ser projetados quando a base (Fases 1-3) estiver validada.
+
+---
+
+## 11. Resumo Executivo
+
+| Pergunta | Resposta |
+|----------|----------|
+| É possível fazer em Rust puro? | **Sim.** Todas as peças individuais existem e são maduras. |
+| O que já existe pronto? | Layout (Taffy), rendering (wgpu), windowing (winit), texto (cosmic-text), IDE UI (egui), serialização (serde/ron), codegen (quote/prettyplease). |
+| O que precisa construir do zero? | Widget library para mobile, Form Designer, Codegen pipeline. |
+| Qual o maior risco? | Widget library — cada widget é um mini-projeto (layout + render + interação). |
+| Quanto tempo até um MVP funcional? | ~8 semanas para desktop, ~12 semanas para Android. |
+| Qual a alternativa mais rápida? | Usar Slint como runtime (codegen gera `.slint`), mas perde o "Rust puro" e adiciona dependência de DSL externa. |
+| Qual a primeira coisa a implementar? | Design Model + Designer mínimo (canvas egui com drag-drop de componentes). |

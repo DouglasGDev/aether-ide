@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aether-core",
+    "crates/aether-designer",
+    "crates/aether-inspector",
+    "crates/aether-codegen",
+    "crates/aether-runtime",
+    "crates/aether-widgets",
+    "crates/aether-ide",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+ron = "0.9"
+thiserror = "2"

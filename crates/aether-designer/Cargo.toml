@@ -1,0 +1,9 @@
+[package]
+name = "aether-designer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+aether-widgets = { path = "../aether-widgets" }
+serde = { workspace = true }
