@@ -73,7 +73,7 @@ aether-ide/
 | 3 | `fase/3-runtime-desktop` | Runtime desktop (Taffy + wgpu) | pendente |
 | 4 | `fase/4-android` | Runtime Android | pendente |
 | 5 | `fase/5-ios` | Runtime iOS | pendente |
-| 6 | `fase/6-widgets` | Widgets avançados + polish | pendente |
+| 6 | `fase/6-componentes-delphi` | Widgets avançados (catálogo Delphi) + polish | implementado; gates verdes; validação nativa parcial (workstation travou durante rechecque de Memo/caption) |
 
 ## Checklist Antes do Merge
 

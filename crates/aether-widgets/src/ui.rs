@@ -88,7 +88,18 @@ pub fn component_name(kind: &ComponentType) -> &str {
         ComponentType::Text => "Texto",
         ComponentType::Button => "Botão",
         ComponentType::TextInput => "Campo de texto",
-        _ => "Componente",
+        ComponentType::CheckBox => "Caixa de seleção",
+        ComponentType::RadioButton => "Botão de opção",
+        ComponentType::ComboBox => "Caixa de combinação",
+        ComponentType::Memo => "Memo",
+        ComponentType::GroupBox => "Caixa de grupo",
+        ComponentType::Image => "Imagem",
+        ComponentType::ScrollView => "Rolagem",
+        ComponentType::ListView => "Lista",
+        ComponentType::Switch => "Interruptor",
+        ComponentType::Slider => "Controle deslizante",
+        ComponentType::ProgressBar => "Barra de progresso",
+        ComponentType::Custom(_) => "Componente",
     }
 }
 

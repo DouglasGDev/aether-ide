@@ -5,9 +5,9 @@ IDE visual estilo Delphi para desenvolvimento mobile em Rust, sem WebView.
 ## Implementado
 
 - Workspace desktop nativo com egui/eframe, menus de arquivo/edição e toolbar com ícones vetoriais.
-- Biblioteca e estrutura em painéis independentes; inspector organizado por identidade, geometria, conteúdo e aparência.
+- Biblioteca e estrutura em painéis independentes; inspector organizado por identidade, geometria, conteúdo, estado e aparência.
 - Prancheta com réguas, zoom, indicação de tamanho e estado vazio orientativo.
-- Form Designer com Container, Texto, Botão e Campo de texto.
+- Form Designer com catálogo Delphi: Container, Caixa de grupo, Texto, Memo, Imagem, Lista, Botão, Campo de texto, Caixa de seleção, Botão de opção, Caixa de combinação, Barra de progresso e Controle deslizante.
 - Arrastar componentes da palette para a tela ou para containers.
 - Selecionar pelo canvas ou pela árvore; mover e redimensionar pelo canto inferior direito.
 - Object Inspector para nome, posição, tamanho e propriedades tipadas.

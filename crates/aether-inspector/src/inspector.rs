@@ -1,4 +1,6 @@
-use aether_core::{Color, ComponentNode, Dimension, PropertyValue, supported_events_for};
+use aether_core::{
+    Color, ComponentNode, ComponentType, Dimension, PropertyValue, supported_events_for,
+};
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
     paint_icon, section,
@@ -95,13 +97,20 @@ impl ObjectInspector {
                 draw_geometry(ui, draft, &mut changed, &mut commit);
             }
 
-            let (appearance, content): (Vec<_>, Vec<_>) = draft
-                .properties
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .partition(|(key, value)| is_appearance_property(key, value));
+            let mut content = Vec::new();
+            let mut appearance = Vec::new();
+            let mut state = Vec::new();
+            for (key, value) in draft.properties.iter() {
+                let entry = (key.clone(), value.clone());
+                match key.as_str() {
+                    "font_size" | "foreground" | "background" | "enabled" => appearance.push(entry),
+                    "checked" | "selected" | "min" | "max" | "position" => state.push(entry),
+                    _ => content.push(entry),
+                }
+            }
             for (title, properties, empty_label) in [
                 ("CONTEÚDO", content, "Sem propriedades de conteúdo."),
+                ("ESTADO", state, "Sem propriedades de estado."),
                 ("APARÊNCIA", appearance, "Sem propriedades de aparência."),
             ] {
                 section(ui, title);
@@ -111,8 +120,10 @@ impl ObjectInspector {
                 for (key, mut value) in properties {
                     let immediate =
                         matches!(&value, PropertyValue::Boolean(_) | PropertyValue::Color(_));
+                    let multiline = key == "items"
+                        || (key == "text" && draft.component_type == ComponentType::Memo);
                     let response = ui
-                        .push_id(&key, |ui| property_editor(ui, &key, &mut value))
+                        .push_id(&key, |ui| property_editor(ui, &key, &mut value, multiline))
                         .inner;
                     if let Some(response) = response {
                         if response.changed() {
@@ -186,6 +197,20 @@ fn text_field(ui: &mut Ui, text: &mut String, id: &str) -> Response {
         egui::TextEdit::singleline(text)
             .id_salt(id)
             .desired_width(f32::INFINITY)
+            .font(egui::FontId::proportional(13.0))
+            .margin(egui::vec2(8.0, 5.0))
+            .text_color(TEXT)
+            .background_color(SURFACE),
+    )
+}
+
+fn multiline_field(ui: &mut Ui, text: &mut String, id: &str) -> Response {
+    ui.add_sized(
+        [ui.available_width(), 64.0],
+        egui::TextEdit::multiline(text)
+            .id_salt(id)
+            .desired_width(f32::INFINITY)
+            .desired_rows(3)
             .font(egui::FontId::proportional(13.0))
             .margin(egui::vec2(8.0, 5.0))
             .text_color(TEXT)
@@ -291,22 +316,18 @@ fn draw_geometry(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, comm
     });
 }
 
-fn is_appearance_property(key: &str, value: &PropertyValue) -> bool {
-    matches!(key, "font_size" | "foreground" | "background" | "enabled")
-        || matches!(
-            value,
-            PropertyValue::Number(_)
-                | PropertyValue::Boolean(_)
-                | PropertyValue::Color(_)
-                | PropertyValue::Dimension(_)
-        )
-}
-
 fn property_name(key: &str) -> String {
     match key {
         "text" => "Texto".into(),
         "label" => "Rótulo".into(),
         "placeholder" => "Texto de exemplo".into(),
+        "items" => "Itens".into(),
+        "caption" => "Título".into(),
+        "checked" => "Marcado".into(),
+        "selected" => "Selecionado".into(),
+        "min" => "Mínimo".into(),
+        "max" => "Máximo".into(),
+        "position" => "Posição".into(),
         "font_size" => "Tamanho da fonte".into(),
         "foreground" => "Cor do texto".into(),
         "background" => "Cor de fundo".into(),
@@ -315,15 +336,36 @@ fn property_name(key: &str) -> String {
     }
 }
 
-fn property_editor(ui: &mut Ui, key: &str, value: &mut PropertyValue) -> Option<Response> {
+fn number_range(key: &str) -> std::ops::RangeInclusive<f64> {
+    match key {
+        "font_size" => 6.0..=96.0,
+        "selected" => 0.0..=99.0,
+        _ => 0.0..=100.0,
+    }
+}
+
+fn property_editor(
+    ui: &mut Ui,
+    key: &str,
+    value: &mut PropertyValue,
+    multiline: bool,
+) -> Option<Response> {
     let label = property_name(key);
     match value {
         PropertyValue::String(text) => {
             let label_response = field_label(ui, &label);
-            Some(text_field(ui, text, "value").labelled_by(label_response.id))
+            let field = if multiline {
+                multiline_field(ui, text, "value")
+            } else {
+                text_field(ui, text, "value")
+            };
+            Some(field.labelled_by(label_response.id))
         }
         PropertyValue::Number(number) => Some(compact_row(ui, &label, 88.0, |ui| {
-            ui.add_sized([88.0, 28.0], egui::DragValue::new(number).range(6.0..=96.0))
+            ui.add_sized(
+                [88.0, 28.0],
+                egui::DragValue::new(number).range(number_range(key)),
+            )
         })),
         PropertyValue::Boolean(value) => Some(compact_row(ui, &label, 32.0, |ui| {
             ui.add(egui::Checkbox::without_text(value))

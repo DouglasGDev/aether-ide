@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::model::{ComponentId, ComponentNode, ComponentType, DesignDocument};
+use crate::model::{ComponentId, ComponentNode, DesignDocument};
 use crate::properties::PropertyValue;
 
 pub trait Command {
@@ -305,10 +305,7 @@ fn find_node(node: &ComponentNode, id: ComponentId) -> Option<&ComponentNode> {
 }
 
 fn accepts_children(node: &ComponentNode) -> bool {
-    matches!(
-        node.component_type,
-        ComponentType::Container | ComponentType::ScrollView | ComponentType::ListView
-    )
+    node.component_type.accepts_children()
 }
 
 fn collect_ids(node: &ComponentNode, ids: &mut HashSet<ComponentId>) -> bool {
@@ -713,6 +710,7 @@ mod tests {
             ComponentType::Container,
             ComponentType::ScrollView,
             ComponentType::ListView,
+            ComponentType::GroupBox,
         ] {
             let target = ComponentNode::new(ComponentType::Container)
                 .with_child(ComponentNode::new(ComponentType::Button).with_name("nested"));

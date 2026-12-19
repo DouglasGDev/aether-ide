@@ -57,6 +57,11 @@ pub enum ComponentType {
     Text,
     Button,
     TextInput,
+    CheckBox,
+    RadioButton,
+    ComboBox,
+    Memo,
+    GroupBox,
     Image,
     ScrollView,
     ListView,
@@ -64,6 +69,15 @@ pub enum ComponentType {
     Slider,
     ProgressBar,
     Custom(String),
+}
+
+impl ComponentType {
+    pub fn accepts_children(&self) -> bool {
+        matches!(
+            self,
+            Self::Container | Self::ScrollView | Self::ListView | Self::GroupBox
+        )
+    }
 }
 
 impl ComponentNode {

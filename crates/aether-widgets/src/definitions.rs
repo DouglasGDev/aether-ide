@@ -45,6 +45,50 @@ impl WidgetDef {
                 node.properties
                     .set("placeholder", PropertyValue::String("Digite aqui".into()));
             }
+            ComponentType::CheckBox => {
+                node.properties
+                    .set("text", PropertyValue::String("Caixa de seleção".into()));
+                node.properties
+                    .set("checked", PropertyValue::Boolean(false));
+            }
+            ComponentType::RadioButton => {
+                node.properties
+                    .set("text", PropertyValue::String("Botão de opção".into()));
+                node.properties
+                    .set("checked", PropertyValue::Boolean(false));
+            }
+            ComponentType::ComboBox => {
+                node.properties.set(
+                    "items",
+                    PropertyValue::String("Opção um\nOpção dois\nOpção três".into()),
+                );
+                node.properties.set("selected", PropertyValue::Number(0.0));
+            }
+            ComponentType::Memo => {
+                node.properties
+                    .set("text", PropertyValue::String("Linha um\nLinha dois".into()));
+            }
+            ComponentType::GroupBox => {
+                node.properties
+                    .set("caption", PropertyValue::String("Grupo".into()));
+            }
+            ComponentType::ProgressBar => {
+                node.properties.set("min", PropertyValue::Number(0.0));
+                node.properties.set("max", PropertyValue::Number(100.0));
+                node.properties.set("position", PropertyValue::Number(40.0));
+            }
+            ComponentType::Slider => {
+                node.properties.set("min", PropertyValue::Number(0.0));
+                node.properties.set("max", PropertyValue::Number(100.0));
+                node.properties.set("position", PropertyValue::Number(30.0));
+            }
+            ComponentType::ListView => {
+                node.properties.set(
+                    "items",
+                    PropertyValue::String("Item um\nItem dois\nItem três".into()),
+                );
+                node.properties.set("selected", PropertyValue::Number(0.0));
+            }
             _ => {}
         }
         node
@@ -60,10 +104,34 @@ pub fn all_widget_defs() -> Vec<WidgetDef> {
             default_size: (240.0, 160.0),
         },
         WidgetDef {
+            component_type: ComponentType::GroupBox,
+            display_name: "Caixa de grupo",
+            category: "Layout",
+            default_size: (220.0, 140.0),
+        },
+        WidgetDef {
             component_type: ComponentType::Text,
             display_name: "Texto",
             category: "Conteúdo",
             default_size: (180.0, 32.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::Memo,
+            display_name: "Memo",
+            category: "Conteúdo",
+            default_size: (220.0, 120.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::Image,
+            display_name: "Imagem",
+            category: "Conteúdo",
+            default_size: (120.0, 90.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::ListView,
+            display_name: "Lista",
+            category: "Conteúdo",
+            default_size: (200.0, 140.0),
         },
         WidgetDef {
             component_type: ComponentType::Button,
@@ -77,6 +145,36 @@ pub fn all_widget_defs() -> Vec<WidgetDef> {
             category: "Entrada",
             default_size: (220.0, 44.0),
         },
+        WidgetDef {
+            component_type: ComponentType::CheckBox,
+            display_name: "Caixa de seleção",
+            category: "Entrada",
+            default_size: (160.0, 28.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::RadioButton,
+            display_name: "Botão de opção",
+            category: "Entrada",
+            default_size: (160.0, 28.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::ComboBox,
+            display_name: "Caixa de combinação",
+            category: "Entrada",
+            default_size: (200.0, 36.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::ProgressBar,
+            display_name: "Barra de progresso",
+            category: "Barras",
+            default_size: (200.0, 24.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::Slider,
+            display_name: "Controle deslizante",
+            category: "Barras",
+            default_size: (200.0, 32.0),
+        },
     ]
 }
 
@@ -87,7 +185,7 @@ mod tests {
     #[test]
     fn palette_creates_typed_editable_widgets() {
         let defs = all_widget_defs();
-        assert_eq!(defs.len(), 4);
+        assert_eq!(defs.len(), 13);
         for def in defs {
             let node = def.create_node();
             assert_eq!(node.component_type, def.component_type);
@@ -98,6 +196,33 @@ mod tests {
                 Some(PropertyValue::Color(_))
             ));
         }
+    }
+
+    #[test]
+    fn delphi_catalog_defaults_are_typed() {
+        let find = |kind: ComponentType| {
+            all_widget_defs()
+                .into_iter()
+                .find(|d| d.component_type == kind)
+                .unwrap()
+                .create_node()
+        };
+        let checkbox = find(ComponentType::CheckBox);
+        assert_eq!(
+            checkbox.properties.get("checked"),
+            Some(&PropertyValue::Boolean(false))
+        );
+        let combo = find(ComponentType::ComboBox);
+        assert!(matches!(
+            combo.properties.get("items"),
+            Some(PropertyValue::String(items)) if items.contains('\n')
+        ));
+        let progress = find(ComponentType::ProgressBar);
+        assert_eq!(
+            progress.properties.get("position"),
+            Some(&PropertyValue::Number(40.0))
+        );
+        assert!(ComponentType::GroupBox.accepts_children());
     }
 
     #[test]

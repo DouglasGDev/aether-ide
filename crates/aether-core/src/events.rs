@@ -35,10 +35,13 @@ pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
             EVENT_ON_FOCUS,
             EVENT_ON_BLUR,
         ],
+        "CheckBox" | "RadioButton" | "ComboBox" => &[EVENT_ON_CLICK, EVENT_ON_CHANGE],
+        "Memo" => &[EVENT_ON_CHANGE, EVENT_ON_FOCUS, EVENT_ON_BLUR],
+        "GroupBox" | "ProgressBar" => &[],
         "Switch" => &[EVENT_ON_CHANGE],
         "Slider" => &[EVENT_ON_CHANGE],
         "ScrollView" => &[EVENT_ON_SCROLL],
-        "ListView" => &[EVENT_ON_SCROLL],
+        "ListView" => &[EVENT_ON_CHANGE, EVENT_ON_SCROLL],
         _ => &[EVENT_ON_CLICK],
     }
 }

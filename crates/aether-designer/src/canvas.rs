@@ -429,7 +429,12 @@ fn drop_parent<'a>(
 ) -> Option<&'a PlacedNode> {
     placed.iter().rev().find(|p| {
         p.clip.contains(pointer)
-            && doc.root.find(p.id).unwrap().component_type == ComponentType::Container
+            && doc
+                .root
+                .find(p.id)
+                .unwrap()
+                .component_type
+                .accepts_children()
     })
 }
 
@@ -492,7 +497,22 @@ fn property_text<'a>(node: &'a ComponentNode, key: &str) -> &'a str {
     }
 }
 
+fn property_number(node: &ComponentNode, key: &str, default: f32) -> f32 {
+    match node.properties.get(key) {
+        Some(PropertyValue::Number(value)) => *value as f32,
+        _ => default,
+    }
+}
+
+fn property_items(node: &ComponentNode, key: &str) -> Vec<String> {
+    match node.properties.get(key) {
+        Some(PropertyValue::String(text)) => text.lines().map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale: f32) {
+    let painter = painter.with_clip_rect(rect);
     let background = property_color(node, "background", Color32::WHITE);
     let foreground = property_color(node, "foreground", Color32::from_gray(40));
     let font_size = match node.properties.get("font_size") {
@@ -559,6 +579,232 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
                 text,
                 font,
                 color,
+            );
+        }
+        ComponentType::CheckBox | ComponentType::RadioButton => {
+            let side = (18.0 * scale).min(rect.height());
+            let marker = Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - side / 2.0),
+                egui::vec2(side, side),
+            );
+            let checked = node.properties.get("checked") == Some(&PropertyValue::Boolean(true));
+            if matches!(node.component_type, ComponentType::CheckBox) {
+                painter.rect_filled(marker, 3.0, background);
+                painter.rect_stroke(
+                    marker,
+                    3.0,
+                    Stroke::new(1.0, Color32::from_gray(170)),
+                    StrokeKind::Inside,
+                );
+                if checked {
+                    painter.add(egui::Shape::line(
+                        vec![
+                            egui::pos2(
+                                marker.left() + side * 0.22,
+                                marker.center().y + side * 0.02,
+                            ),
+                            egui::pos2(marker.center().x, marker.center().y + side * 0.22),
+                            egui::pos2(marker.right() - side * 0.18, marker.top() + side * 0.24),
+                        ],
+                        Stroke::new(2.0 * scale.max(1.0), ACCENT),
+                    ));
+                }
+            } else {
+                painter.circle_filled(marker.center(), side / 2.0, background);
+                painter.circle_stroke(
+                    marker.center(),
+                    side / 2.0,
+                    Stroke::new(1.0, Color32::from_gray(170)),
+                );
+                if checked {
+                    painter.circle_filled(marker.center(), side * 0.22, ACCENT);
+                }
+            }
+            painter.text(
+                egui::pos2(rect.left() + side + 8.0 * scale, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                property_text(node, "text"),
+                font,
+                foreground,
+            );
+        }
+        ComponentType::ComboBox => {
+            painter.rect_filled(rect, 4.0, background);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(170)),
+                StrokeKind::Inside,
+            );
+            let items = property_items(node, "items");
+            let selected = property_number(node, "selected", 0.0)
+                .clamp(0.0, items.len().saturating_sub(1) as f32)
+                as usize;
+            painter.text(
+                rect.left_center() + Vec2::new(10.0 * scale, 0.0),
+                egui::Align2::LEFT_CENTER,
+                items.get(selected).map(String::as_str).unwrap_or(""),
+                font,
+                foreground,
+            );
+            let arrow = rect.right() - 14.0 * scale;
+            let half = 4.5 * scale;
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    egui::pos2(arrow - half, rect.center().y - half * 0.5),
+                    egui::pos2(arrow + half, rect.center().y - half * 0.5),
+                    egui::pos2(arrow, rect.center().y + half * 0.6),
+                ],
+                Stroke::new(1.5, Color32::from_gray(120)),
+            ));
+        }
+        ComponentType::Memo => {
+            painter.rect_filled(rect, 4.0, background);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(170)),
+                StrokeKind::Inside,
+            );
+            let galley = painter.layout(
+                property_text(node, "text").to_string(),
+                font.clone(),
+                Color32::WHITE,
+                (rect.size().x - 16.0 * scale).max(0.0),
+            );
+            painter.galley(
+                rect.min + Vec2::new(8.0 * scale, 6.0 * scale),
+                galley,
+                foreground,
+            );
+        }
+        ComponentType::ListView => {
+            painter.rect_filled(rect, 4.0, background);
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(170)),
+                StrokeKind::Inside,
+            );
+            let items = property_items(node, "items");
+            let selected = property_number(node, "selected", 0.0) as usize;
+            let row_height = 22.0 * scale;
+            for (index, item) in items.iter().enumerate() {
+                let row = Rect::from_min_size(
+                    rect.min + Vec2::new(0.0, index as f32 * row_height),
+                    Vec2::new(rect.width(), row_height.min(rect.height())),
+                );
+                if index == selected {
+                    painter.rect_filled(row, 0.0, Color32::from_rgb(231, 243, 241));
+                }
+                painter.text(
+                    row.left_center() + Vec2::new(8.0 * scale, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    item,
+                    font.clone(),
+                    foreground,
+                );
+            }
+        }
+        ComponentType::GroupBox => {
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(170)),
+                StrokeKind::Inside,
+            );
+            let caption = property_text(node, "caption");
+            if !caption.is_empty() {
+                let galley = painter.layout_no_wrap(caption.to_string(), font, Color32::WHITE);
+                let padding = 4.0 * scale;
+                let patch = Rect::from_min_size(
+                    egui::pos2(rect.left() + 10.0 * scale, rect.top()),
+                    egui::vec2(
+                        galley.size().x + padding * 2.0,
+                        galley.size().y + 4.0 * scale,
+                    ),
+                );
+                painter.rect_filled(patch, 0.0, background);
+                painter.galley(
+                    patch.min + Vec2::new(padding, 2.0 * scale),
+                    galley,
+                    foreground,
+                );
+            }
+        }
+        ComponentType::ProgressBar => {
+            let min = property_number(node, "min", 0.0);
+            let max = property_number(node, "max", 100.0).max(min + 1.0);
+            let position = property_number(node, "position", 0.0).clamp(min, max);
+            let fraction = (position - min) / (max - min);
+            painter.rect_filled(rect, 4.0, Color32::from_gray(232));
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0, Color32::from_gray(190)),
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, rect.min + rect.size() * fraction),
+                4.0,
+                ACCENT,
+            );
+        }
+        ComponentType::Slider => {
+            let min = property_number(node, "min", 0.0);
+            let max = property_number(node, "max", 100.0).max(min + 1.0);
+            let position = property_number(node, "position", 0.0).clamp(min, max);
+            let fraction = (position - min) / (max - min);
+            painter.line_segment(
+                [rect.left_center(), rect.right_center()],
+                Stroke::new(2.0, Color32::from_gray(180)),
+            );
+            let thumb = Pos2::new(rect.left() + rect.width() * fraction, rect.center().y);
+            painter.circle_filled(thumb, 7.0 * scale.max(1.0), Color32::WHITE);
+            painter.circle_stroke(
+                thumb,
+                7.0 * scale.max(1.0),
+                Stroke::new(1.5, Color32::from_gray(120)),
+            );
+        }
+        ComponentType::Image => {
+            painter.rect_filled(rect, 2.0, Color32::from_gray(240));
+            painter.rect_stroke(
+                rect,
+                2.0,
+                Stroke::new(1.0, Color32::from_gray(190)),
+                StrokeKind::Inside,
+            );
+            let width = rect.width() * 0.6;
+            let height = rect.height() * 0.5;
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(
+                        rect.center().x - width / 2.0,
+                        rect.center().y + height / 2.0,
+                    ),
+                    egui::pos2(
+                        rect.center().x - width * 0.1,
+                        rect.center().y - height * 0.2,
+                    ),
+                    egui::pos2(
+                        rect.center().x + width * 0.15,
+                        rect.center().y + height * 0.1,
+                    ),
+                    egui::pos2(
+                        rect.center().x + width / 2.0,
+                        rect.center().y + height / 2.0,
+                    ),
+                ],
+                Stroke::new(1.5, Color32::from_gray(150)),
+            ));
+            painter.circle_filled(
+                egui::pos2(
+                    rect.center().x + width * 0.28,
+                    rect.center().y - height * 0.3,
+                ),
+                rect.width() * 0.06,
+                Color32::from_gray(150),
             );
         }
         _ => {
