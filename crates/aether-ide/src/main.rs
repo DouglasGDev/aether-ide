@@ -5,7 +5,7 @@ use aether_designer::{DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
 use aether_widgets::ui::{self as design, ACCENT, BORDER, CANVAS, Icon, MUTED, SURFACE, TEXT};
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
 enum FileAction {
@@ -29,6 +29,7 @@ struct AetherIde {
     file_path: String,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
+    code_window: bool,
     message: String,
 }
 
@@ -45,6 +46,7 @@ impl Default for AetherIde {
             file_path: "tela.aether".into(),
             file_dialog: None,
             confirm_new: false,
+            code_window: false,
             message: "Designer de telas · layout absoluto · preview de design".into(),
         }
     }
@@ -187,6 +189,74 @@ impl AetherIde {
             self.file_dialog = Some(dialog);
         }
     }
+
+    fn generate_project(&mut self) {
+        self.flush_inspector();
+        match write_project(&self.doc, &project_dir(&self.file_path)) {
+            Ok(message) => self.message = message,
+            Err(error) => self.message = format!("Não foi possível gerar o projeto: {error}"),
+        }
+    }
+}
+
+/// Pasta do projeto gerado: ao lado do documento salvo, `<nome>_app`.
+fn project_dir(file_path: &str) -> PathBuf {
+    let path = Path::new(file_path);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "tela".into());
+    let name = if stem.to_lowercase().ends_with("_app") {
+        stem
+    } else {
+        format!("{stem}_app")
+    };
+    path.parent().unwrap_or(Path::new(".")).join(name)
+}
+
+fn runtime_path() -> String {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    dir.pop();
+    dir.push("aether-runtime");
+    dir.display().to_string().replace('\\', "/")
+}
+
+/// Escreve os arquivos do projeto; `handlers.rs` existente é mesclado,
+/// nunca reescrito — a lógica do usuário pertence a ele.
+fn write_project(doc: &DesignDocument, dir: &Path) -> Result<String, String> {
+    let config = aether_codegen::CodegenConfig {
+        project_name: aether_codegen::snake_case(&doc.name),
+        runtime_path: runtime_path(),
+    };
+    let files = aether_codegen::generate(doc, &config)?;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let mut handlers_merged = false;
+    for file in &files {
+        let path = dir.join(&file.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let content = if file.path == "src/handlers.rs" && path.exists() {
+            let existing = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let merged = aether_codegen::merge_handlers(&existing, doc);
+            handlers_merged = merged != existing;
+            merged
+        } else {
+            file.content.clone()
+        };
+        std::fs::write(&path, content).map_err(|error| error.to_string())?;
+    }
+    Ok(format!(
+        "{} arquivos gerados em {}{}",
+        files.len(),
+        dir.display(),
+        if handlers_merged {
+            " · handlers.rs mesclado"
+        } else {
+            ""
+        }
+    ))
 }
 
 impl eframe::App for AetherIde {
@@ -224,6 +294,25 @@ impl eframe::App for AetherIde {
                             }
                             if ui.button("Salvar projeto…     Ctrl+S").clicked() {
                                 self.request_file(FileAction::Save);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui
+                                .button("Gerar projeto Rust…     Ctrl+G")
+                                .on_hover_text(
+                                    "Escreve Cargo.toml, src/main.rs e src/ui.rs; src/handlers.rs é seu",
+                                )
+                                .clicked()
+                            {
+                                self.generate_project();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button("Ver código gerado     F12")
+                                .on_hover_text("Pré-visualiza o src/ui.rs gerado a partir do design")
+                                .clicked()
+                            {
+                                self.code_window = !self.code_window;
                                 ui.close_menu();
                             }
                         });
@@ -282,6 +371,12 @@ impl eframe::App for AetherIde {
                         .clicked()
                     {
                         self.request_file(FileAction::Save);
+                    }
+                    if design::action(ui, Icon::Code, "Gerar código", true, false)
+                        .on_hover_text("Gerar projeto Rust · Ctrl+G · F12 mostra o ui.rs")
+                        .clicked()
+                    {
+                        self.generate_project();
                     }
                     ui.separator();
                     if design::action(ui, Icon::Undo, "Desfazer", self.history.can_undo(), false)
@@ -490,6 +585,12 @@ impl eframe::App for AetherIde {
                     overwrite: false,
                 });
             }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::G)) {
+                self.generate_project();
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+                self.code_window = !self.code_window;
+            }
         }
         if let Some(id) = self.selection.selected_id
             && self.doc.root.find(id).is_none()
@@ -497,6 +598,21 @@ impl eframe::App for AetherIde {
             self.selection.deselect();
         }
         self.show_file_dialog(ctx);
+        if self.code_window {
+            let mut open = true;
+            egui::Window::new(format!("Código gerado — src/ui.rs · {}", self.doc.name))
+                .id(egui::Id::new("code_window"))
+                .default_size([620.0, 460.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.monospace(aether_codegen::ui_source(&self.doc));
+                        });
+                });
+            self.code_window = open;
+        }
         if self.confirm_new {
             egui::Window::new("Descartar alterações?")
                 .collapsible(false)
@@ -662,5 +778,57 @@ mod tests {
         let restored = load_document(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(restored.to_ron().unwrap(), doc.to_ron().unwrap());
+    }
+
+    #[test]
+    fn project_dir_uses_file_stem_and_is_idempotent() {
+        assert_eq!(project_dir("tela.aether").file_name().unwrap(), "tela_app");
+        assert_eq!(
+            project_dir("C:/x/meu_jogo.aether")
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "x"
+        );
+        assert_eq!(project_dir("ja_app.aether").file_name().unwrap(), "ja_app");
+    }
+
+    #[test]
+    fn write_project_generates_files_and_preserves_user_handlers() {
+        let mut doc = DesignDocument::new("Tela Teste");
+        let mut button = ComponentNode::new(ComponentType::Button).with_name("Botao_1");
+        button.events.push(aether_core::EventBinding {
+            source: button.id,
+            event_name: "onClick".into(),
+            handler: aether_core::EventHandler::CallFunction("custom_click".into()),
+        });
+        doc.root.children.push(button);
+        let dir = std::env::temp_dir().join(format!("aether-ide-gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let message = write_project(&doc, &dir).unwrap();
+        assert!(message.contains("arquivos gerados"));
+        let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("name = \"tela_teste\""));
+        let ui = std::fs::read_to_string(dir.join("src/ui.rs")).unwrap();
+        assert!(ui.contains("crate::handlers::custom_click"));
+        let handlers = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
+        assert!(handlers.contains("pub fn container_on_click(app: &mut App)"));
+        assert!(handlers.contains("pub fn custom_click(app: &mut App)"));
+        assert!(!handlers.contains("pub fn botao_1_on_click("));
+        let user_code = handlers.replace(
+            "pub fn container_on_click(app: &mut App) {",
+            "pub fn minha_ajuda() {}\n\npub fn container_on_click(app: &mut App) {",
+        );
+        std::fs::write(dir.join("src/handlers.rs"), &user_code).unwrap();
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Switch).with_name("Alertas"));
+        let message = write_project(&doc, &dir).unwrap();
+        assert!(message.contains("handlers.rs mesclado"));
+        let merged = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
+        assert!(merged.contains("pub fn minha_ajuda() {}"));
+        assert!(merged.contains("pub fn alertas_on_change(app: &mut App)"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

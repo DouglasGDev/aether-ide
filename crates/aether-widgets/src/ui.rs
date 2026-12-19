@@ -71,6 +71,7 @@ pub enum Icon {
     Undo,
     Redo,
     Pointer,
+    Code,
 }
 
 pub fn component_icon(kind: &ComponentType) -> Icon {
@@ -193,6 +194,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 ],
                 Stroke::new(1.5, color),
             ));
+        }
+        Icon::Code => {
+            line(point(0.34, 0.2), point(0.1, 0.5));
+            line(point(0.1, 0.5), point(0.34, 0.8));
+            line(point(0.66, 0.2), point(0.9, 0.5));
+            line(point(0.9, 0.5), point(0.66, 0.8));
         }
     }
 }
