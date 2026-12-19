@@ -1,17 +1,628 @@
-// Code generator — transforms DesignDocument into compilable Rust source.
-// Phase 2: will implement IR → Rust code mapping.
+use aether_core::{
+    ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler, PropertyValue,
+    supported_events_for,
+};
+use std::collections::HashSet;
 
-use aether_core::DesignDocument;
-
-pub struct GeneratedCode {
-    pub screen_rs: String,
-    pub cargo_toml: String,
+#[derive(Debug, Clone)]
+pub struct CodegenConfig {
+    /// Nome do crate gerado (snake_case).
+    pub project_name: String,
+    /// Caminho (a partir do projeto gerado) até o crate aether-runtime.
+    pub runtime_path: String,
 }
 
-pub fn generate_screen(_doc: &DesignDocument) -> GeneratedCode {
-    // Phase 2: implement full codegen
-    GeneratedCode {
-        screen_rs: String::new(),
-        cargo_toml: String::new(),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// Eventos que o runtime desktop dispara hoje; os demais ganham stub no
+/// `handlers.rs` mas não são conectados até a Fase 3.
+const RUNTIME_EVENTS: &[&str] = &["onClick", "onChange", "onSubmit", "onFocus", "onBlur"];
+
+pub fn generate(
+    doc: &DesignDocument,
+    config: &CodegenConfig,
+) -> Result<Vec<GeneratedFile>, String> {
+    doc.validate().map_err(|error| error.to_string())?;
+    let stubs = handler_stubs(doc);
+    let ui = build_ui_source(doc);
+    let files = vec![
+        GeneratedFile {
+            path: "Cargo.toml".into(),
+            content: cargo_toml(config),
+        },
+        GeneratedFile {
+            path: "src/main.rs".into(),
+            content: main_rs(&doc.name),
+        },
+        GeneratedFile {
+            path: "src/ui.rs".into(),
+            content: ui,
+        },
+        GeneratedFile {
+            path: "src/handlers.rs".into(),
+            content: handlers_rs(&stubs),
+        },
+    ];
+    Ok(files)
+}
+
+/// Fonte de `ui.rs` para o preview "Ver código" do IDE.
+pub fn ui_source(doc: &DesignDocument) -> String {
+    build_ui_source(doc)
+}
+
+fn build_ui_source(doc: &DesignDocument) -> String {
+    let mut out = String::new();
+    out.push_str("// Gerado pelo Aether IDE a partir do design — não edite este arquivo.\n");
+    out.push_str("// A lógica do app vive em src/handlers.rs.\n");
+    out.push_str("#![allow(dead_code)]\n\n");
+    out.push_str("use aether_runtime::prelude::*;\n\n");
+    out.push_str(&format!(
+        "/// Tela {} — {} × {} px.\n",
+        doc.name, doc.metadata.target_width as i64, doc.metadata.target_height as i64
+    ));
+    out.push_str("pub fn build() -> Widget {\n");
+    let prefixes = prefix_map(doc);
+    write_widget(&doc.root, 1, doc, &prefixes, &mut out);
+    out.push_str("}\n");
+    out
+}
+
+fn write_widget(
+    node: &ComponentNode,
+    depth: usize,
+    doc: &DesignDocument,
+    prefixes: &std::collections::BTreeMap<u64, String>,
+    out: &mut String,
+) {
+    let indent = "    ".repeat(depth);
+    let inner = "    ".repeat(depth + 1);
+    out.push_str(&format!(
+        "{}Widget::{}({})\n",
+        indent,
+        constructor(&node.component_type),
+        rust_string(&display_name(node))
+    ));
+    let (x, y, w, h) = rect_of(node, doc);
+    out.push_str(&format!(
+        "{inner}.rect({}, {}, {}, {})\n",
+        float(x),
+        float(y),
+        float(w),
+        float(h)
+    ));
+    write_properties(node, &inner, out);
+    if !node.visible {
+        out.push_str(&format!("{inner}.enabled(false)\n"));
+    }
+    write_events(node, prefixes, &inner, out);
+    if !node.children.is_empty() {
+        out.push_str(&format!("{inner}.children(vec![\n"));
+        for child in &node.children {
+            write_widget(child, depth + 2, doc, prefixes, out);
+            out.truncate(out.len() - 1);
+            out.push_str(",\n");
+        }
+        out.push_str(&format!("{inner}])\n"));
+    }
+}
+
+fn display_name(node: &ComponentNode) -> String {
+    node.name
+        .clone()
+        .unwrap_or_else(|| format!("{:?}", node.component_type))
+}
+
+fn rect_of(node: &ComponentNode, doc: &DesignDocument) -> (f32, f32, f32, f32) {
+    let target_w = doc.metadata.target_width;
+    let target_h = doc.metadata.target_height;
+    if node.id == doc.root.id {
+        return (0.0, 0.0, target_w, target_h);
+    }
+    let width = match node.layout.width {
+        Dimension::Px(v) => v,
+        Dimension::Percent(p) => target_w * p / 100.0,
+        Dimension::Auto => 120.0,
+    };
+    let height = match node.layout.height {
+        Dimension::Px(v) => v,
+        Dimension::Percent(p) => target_h * p / 100.0,
+        Dimension::Auto => 40.0,
+    };
+    (node.layout.x, node.layout.y, width, height)
+}
+
+fn write_properties(node: &ComponentNode, inner: &str, out: &mut String) {
+    let text_like = matches!(
+        node.component_type,
+        ComponentType::Text | ComponentType::Memo | ComponentType::TextInput
+    );
+    if let Some(PropertyValue::String(s)) = node.properties.get("text") {
+        if text_like {
+            out.push_str(&format!(
+                "{inner}.text_value({})\n",
+                rust_string(s.trim_end_matches('\n'))
+            ));
+        } else {
+            out.push_str(&format!("{inner}.label({})\n", rust_string(s)));
+        }
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("label") {
+        out.push_str(&format!("{inner}.label({})\n", rust_string(s)));
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("placeholder") {
+        out.push_str(&format!("{inner}.placeholder({})\n", rust_string(s)));
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("caption") {
+        out.push_str(&format!("{inner}.caption({})\n", rust_string(s)));
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("items") {
+        let parts: Vec<String> = s
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| rust_string(line.trim()))
+            .collect();
+        out.push_str(&format!("{inner}.items(&[{}])\n", parts.join(", ")));
+    }
+    if let Some(PropertyValue::Boolean(b)) = node.properties.get("checked") {
+        out.push_str(&format!("{inner}.checked({b})\n"));
+    }
+    if let Some(PropertyValue::Boolean(b)) = node.properties.get("enabled") {
+        out.push_str(&format!("{inner}.enabled({b})\n"));
+    }
+    if let Some(PropertyValue::Number(n)) = node.properties.get("font_size") {
+        out.push_str(&format!("{inner}.font_size({})\n", float(*n as f32)));
+    }
+    if let Some(PropertyValue::Color(c)) = node.properties.get("foreground") {
+        out.push_str(&format!(
+            "{inner}.color(Color::rgb({}, {}, {}))\n",
+            float(c.r),
+            float(c.g),
+            float(c.b)
+        ));
+    }
+    if let Some(PropertyValue::Color(c)) = node.properties.get("background") {
+        out.push_str(&format!(
+            "{inner}.background(Color::rgb({}, {}, {}))\n",
+            float(c.r),
+            float(c.g),
+            float(c.b)
+        ));
+    }
+    let min = number(node, "min");
+    let max = number(node, "max");
+    if let (Some(min), Some(max)) = (min, max) {
+        out.push_str(&format!("{inner}.range({min}, {max})\n"));
+    }
+    if let Some(position) = number(node, "position") {
+        out.push_str(&format!("{inner}.value({position})\n"));
+    }
+    if let Some(selected) = number(node, "selected") {
+        out.push_str(&format!("{inner}.selected({selected})\n"));
+    }
+}
+
+fn number(node: &ComponentNode, key: &str) -> Option<String> {
+    node.properties.get(key).and_then(|value| match value {
+        PropertyValue::Number(n) => Some(float(*n as f32)),
+        _ => None,
+    })
+}
+
+fn write_events(
+    node: &ComponentNode,
+    prefixes: &std::collections::BTreeMap<u64, String>,
+    inner: &str,
+    out: &mut String,
+) {
+    let prefix = prefixes
+        .get(&node.id.0)
+        .cloned()
+        .unwrap_or_else(|| "widget".into());
+    for event in supported_events_for(&type_key(&node.component_type)) {
+        if !RUNTIME_EVENTS.contains(event) {
+            continue;
+        }
+        let bound = node.events.iter().find(|binding| {
+            binding.event_name == *event && matches!(binding.handler, EventHandler::CallFunction(_))
+        });
+        let handler = match bound {
+            Some(binding) => match &binding.handler {
+                EventHandler::CallFunction(function) => function.clone(),
+                _ => unreachable!(),
+            },
+            None => handler_name(&prefix, event),
+        };
+        out.push_str(&format!(
+            "{inner}.{}(crate::handlers::{handler})\n",
+            event_method(event)
+        ));
+    }
+}
+
+/// Prefixo snake_case único por componente, em ordem de árvore.
+fn prefix_map(doc: &DesignDocument) -> std::collections::BTreeMap<u64, String> {
+    let mut used: HashSet<String> = HashSet::new();
+    let mut map = std::collections::BTreeMap::new();
+    fn walk(
+        node: &ComponentNode,
+        used: &mut HashSet<String>,
+        map: &mut std::collections::BTreeMap<u64, String>,
+    ) {
+        let prefix = unique_snake(&display_name(node), used);
+        map.insert(node.id.0, prefix);
+        for child in &node.children {
+            walk(child, used, map);
+        }
+    }
+    walk(&doc.root, &mut used, &mut map);
+    map
+}
+
+/// Lista de (prefixo do componente, [nomes de handler]) em ordem de árvore.
+pub fn handler_stubs(doc: &DesignDocument) -> Vec<(String, Vec<String>)> {
+    let prefixes = prefix_map(doc);
+    let mut stubs = Vec::new();
+    collect_stubs(&doc.root, &prefixes, &mut stubs);
+    stubs
+}
+
+fn collect_stubs(
+    node: &ComponentNode,
+    prefixes: &std::collections::BTreeMap<u64, String>,
+    stubs: &mut Vec<(String, Vec<String>)>,
+) {
+    let prefix = prefixes
+        .get(&node.id.0)
+        .cloned()
+        .unwrap_or_else(|| "widget".into());
+    let mut names = Vec::new();
+    for event in supported_events_for(&type_key(&node.component_type)) {
+        if !RUNTIME_EVENTS.contains(event) {
+            continue;
+        }
+        let bound = node
+            .events
+            .iter()
+            .find(|b| b.event_name == *event && matches!(b.handler, EventHandler::CallFunction(_)));
+        match bound {
+            Some(b) => match &b.handler {
+                EventHandler::CallFunction(function) => names.push(function.clone()),
+                _ => {}
+            },
+            None => names.push(handler_name(&prefix, event)),
+        }
+    }
+    if !names.is_empty() {
+        stubs.push((prefix, names));
+    }
+    for child in &node.children {
+        collect_stubs(child, prefixes, stubs);
+    }
+}
+
+fn unique_snake(raw: &str, used: &mut HashSet<String>) -> String {
+    let mut base = snake_case(raw);
+    if base.is_empty() {
+        base = "widget".into();
+    }
+    let mut candidate = base.clone();
+    let mut index = 2;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}_{index}");
+        index += 1;
+    }
+    candidate
+}
+
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+    "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where",
+    "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "typeof", "unsized", "virtual", "try",
+];
+
+pub fn snake_case(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in deaccent(raw).chars() {
+        if ch.is_uppercase() {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    while out.contains("__") {
+        out = out.replace("__", "_");
+    }
+    let mut out = out.trim_matches('_').to_string();
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out = format!("n_{out}");
+    }
+    if RUST_KEYWORDS.contains(&out.as_str()) {
+        out = format!("{out}_");
+    }
+    out
+}
+
+fn deaccent(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            'ñ' | 'Ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn handler_name(prefix: &str, event: &str) -> String {
+    format!("{prefix}_{}", snake_case(event))
+}
+
+fn event_method(event: &str) -> &'static str {
+    match event {
+        "onClick" => "on_click",
+        "onChange" => "on_change",
+        "onSubmit" => "on_submit",
+        "onFocus" => "on_focus",
+        "onBlur" => "on_blur",
+        _ => "on_click",
+    }
+}
+
+fn type_key(kind: &ComponentType) -> String {
+    match kind {
+        ComponentType::Custom(name) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn constructor(kind: &ComponentType) -> &'static str {
+    match kind {
+        ComponentType::Container | ComponentType::Custom(_) => "container",
+        ComponentType::GroupBox => "group_box",
+        ComponentType::ScrollView => "scroll_view",
+        ComponentType::Text => "text",
+        ComponentType::Memo => "memo",
+        ComponentType::Image => "image",
+        ComponentType::ListView => "list_view",
+        ComponentType::Button => "button",
+        ComponentType::TextInput => "text_input",
+        ComponentType::CheckBox => "check_box",
+        ComponentType::RadioButton => "radio_button",
+        ComponentType::ComboBox => "combo_box",
+        ComponentType::ProgressBar => "progress_bar",
+        ComponentType::Slider => "slider",
+        ComponentType::Switch => "switch",
+    }
+}
+
+fn float(value: f32) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
+    }
+}
+
+fn rust_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn cargo_toml(config: &CodegenConfig) -> String {
+    format!(
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n",
+        config.project_name, config.runtime_path
+    )
+}
+
+fn main_rs(title: &str) -> String {
+    format!(
+        "mod handlers;\nmod ui;\n\nfn main() {{\n    aether_runtime::run({}, ui::build());\n}}\n",
+        rust_string(title)
+    )
+}
+
+fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
+    let mut out = String::new();
+    out.push_str("//! Handlers da tela — este arquivo é seu.\n");
+    out.push_str("//! O Aether IDE acrescenta novos stubs no final, mas nunca reescreve\n");
+    out.push_str("//! o código que existe acima.\n");
+    out.push_str("\nuse aether_runtime::prelude::*;\n");
+    for (_, names) in stubs {
+        for name in names {
+            out.push_str(&stub_fn(name));
+        }
+    }
+    out
+}
+
+fn stub_fn(name: &str) -> String {
+    format!(
+        "\npub fn {name}(app: &mut App) {{\n    app.message({});\n}}\n",
+        rust_string(name)
+    )
+}
+
+/// Mescla o `handlers.rs` existente com os stubs exigidos pelo design atual:
+/// mantém o conteúdo do usuário intacto e acrescenta apenas o que falta.
+pub fn merge_handlers(existing: &str, doc: &DesignDocument) -> String {
+    let mut out = existing.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for (_, names) in handler_stubs(doc) {
+        for name in names {
+            let marker = format!("fn {name}(");
+            if !out.contains(&marker) {
+                out.push_str(&stub_fn(&name));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aether_core::{ComponentNode, DesignDocument, PropertyValue};
+
+    fn sample_doc() -> DesignDocument {
+        let mut doc = DesignDocument::new("Tela Principal");
+        let mut button = ComponentNode::new(ComponentType::Button).with_name("Botão_1");
+        button.layout.x = 20.0;
+        button.layout.y = 40.0;
+        button.layout.width = Dimension::Px(120.0);
+        button.layout.height = Dimension::Px(44.0);
+        button
+            .properties
+            .set("label", PropertyValue::String("Entrar".into()));
+        let mut edit = ComponentNode::new(ComponentType::TextInput).with_name("Campo_2");
+        edit.layout.x = 20.0;
+        edit.layout.y = 100.0;
+        edit.layout.width = Dimension::Percent(50.0);
+        edit.layout.height = Dimension::Px(44.0);
+        edit.properties
+            .set("text", PropertyValue::String("oi".into()));
+        doc.root.children.push(button);
+        doc.root.children.push(edit);
+        doc
+    }
+
+    #[test]
+    fn ui_source_is_deterministic_and_wires_handlers() {
+        let doc = sample_doc();
+        let first = ui_source(&doc);
+        let second = ui_source(&doc);
+        assert_eq!(first, second);
+        assert!(first.contains("Widget::button(\"Botão_1\")"));
+        assert!(first.contains(".rect(20.0, 40.0, 120.0, 44.0)"));
+        assert!(first.contains(".label(\"Entrar\")"));
+        assert!(first.contains(".on_click(crate::handlers::botao_1_on_click)"));
+        assert!(!first.contains("on_long_press"));
+        assert!(first.contains("Widget::text_input(\"Campo_2\")"));
+        // Percent(50) do target 360 => 180.0
+        assert!(first.contains(".rect(20.0, 100.0, 180.0, 44.0)"));
+        assert!(first.contains(".text_value(\"oi\")"));
+        assert!(first.contains(".on_change(crate::handlers::campo_2_on_change)"));
+    }
+
+    #[test]
+    fn snake_case_handles_accents_digits_and_keywords() {
+        assert_eq!(snake_case("Botão_1"), "botao_1");
+        assert_eq!(snake_case("Tela Principal"), "tela_principal");
+        assert_eq!(snake_case("2Fase"), "n_2_fase");
+        assert_eq!(snake_case("match"), "match_");
+        assert_eq!(snake_case("Ção Ã"), "cao_a");
+    }
+
+    #[test]
+    fn duplicate_component_names_get_unique_handler_prefixes() {
+        let mut doc = DesignDocument::new("Tela");
+        let a = ComponentNode::new(ComponentType::Button).with_name("Botão");
+        let b = ComponentNode::new(ComponentType::Button).with_name("Botão");
+        doc.root.children.push(a);
+        doc.root.children.push(b);
+        let stubs = handler_stubs(&doc);
+        let names: Vec<&str> = stubs
+            .iter()
+            .flat_map(|(_, n)| n.iter().map(String::as_str))
+            .collect();
+        assert!(names.contains(&"botao_on_click"));
+        assert!(names.contains(&"botao_2_on_click"));
+    }
+
+    #[test]
+    fn bound_handler_names_get_stubs_and_wiring() {
+        use aether_core::EventBinding;
+        let mut doc = DesignDocument::new("Tela");
+        let mut button = ComponentNode::new(ComponentType::Button).with_name("Contador");
+        button.events.push(EventBinding {
+            source: button.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("aumentar".into()),
+        });
+        doc.root.children.push(button);
+        let ui = ui_source(&doc);
+        assert!(ui.contains(".on_click(crate::handlers::aumentar)"));
+        let stubs = handler_stubs(&doc);
+        let names: Vec<&str> = stubs
+            .iter()
+            .flat_map(|(_, n)| n.iter().map(String::as_str))
+            .collect();
+        assert!(names.contains(&"aumentar"));
+        assert!(!names.contains(&"contador_on_click"));
+    }
+
+    #[test]
+    fn generated_files_cover_the_project_skeleton() {
+        let doc = sample_doc();
+        let config = CodegenConfig {
+            project_name: "tela_principal".into(),
+            runtime_path: "../aether-ide/crates/aether-runtime".into(),
+        };
+        let files = generate(&doc, &config).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["Cargo.toml", "src/main.rs", "src/ui.rs", "src/handlers.rs"]
+        );
+        let cargo = &files[0].content;
+        assert!(cargo.contains("name = \"tela_principal\""));
+        assert!(
+            cargo.contains("aether-runtime = { path = \"../aether-ide/crates/aether-runtime\" }")
+        );
+        let main = &files[1].content;
+        assert!(main.contains("aether_runtime::run(\"Tela Principal\", ui::build());"));
+        let handlers = &files[3].content;
+        assert!(handlers.contains("pub fn botao_1_on_click(app: &mut App) {"));
+        assert!(handlers.contains("pub fn campo_2_on_change(app: &mut App) {"));
+    }
+
+    #[test]
+    fn merge_handlers_preserves_user_code_and_avoids_duplicates() {
+        let doc = sample_doc();
+        let initial = handlers_rs(&handler_stubs(&doc));
+        let user_edited = initial.replace(
+            "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"botao_1_on_click\");\n}",
+            "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"olá, usuário!\");\n}",
+        );
+        let merged = merge_handlers(&user_edited, &doc);
+        assert_eq!(merged, user_edited);
+        let mut grown = sample_doc();
+        let check = ComponentNode::new(ComponentType::CheckBox).with_name("Aceite_9");
+        grown.root.children.push(check);
+        let merged = merge_handlers(&user_edited, &grown);
+        assert!(merged.contains("olá, usuário!"));
+        assert!(merged.contains("pub fn aceite_9_on_change(app: &mut App) {"));
+        let twice = merge_handlers(&merged, &grown);
+        assert_eq!(twice, merged);
     }
 }

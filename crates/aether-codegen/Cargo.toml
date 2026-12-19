@@ -5,6 +5,3 @@ edition.workspace = true
 
 [dependencies]
 aether-core = { path = "../aether-core" }
-proc-macro2 = "1"
-quote = "1"
-prettyplease = "0.2"

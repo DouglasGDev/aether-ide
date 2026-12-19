@@ -6,5 +6,7 @@ edition.workspace = true
 [dependencies]
 aether-core = { path = "../aether-core" }
 aether-widgets = { path = "../aether-widgets" }
+egui = { workspace = true }
+eframe = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
