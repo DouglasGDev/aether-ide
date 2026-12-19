@@ -669,7 +669,7 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
             let galley = painter.layout(
                 property_text(node, "text").to_string(),
                 font.clone(),
-                Color32::WHITE,
+                foreground,
                 (rect.size().x - 16.0 * scale).max(0.0),
             );
             painter.galley(
@@ -715,7 +715,7 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
             );
             let caption = property_text(node, "caption");
             if !caption.is_empty() {
-                let galley = painter.layout_no_wrap(caption.to_string(), font, Color32::WHITE);
+                let galley = painter.layout_no_wrap(caption.to_string(), font, foreground);
                 let padding = 4.0 * scale;
                 let patch = Rect::from_min_size(
                     egui::pos2(rect.left() + 10.0 * scale, rect.top()),
