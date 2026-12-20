@@ -1,31 +1,23 @@
-use aether_core::{Color, ComponentNode, ComponentType, Dimension, PropertyValue};
+use aether_core::{ComponentNode, ComponentType, Dimension, PropertyValue};
 
 pub struct WidgetDef {
     pub component_type: ComponentType,
     pub display_name: &'static str,
     pub category: &'static str,
     pub default_size: (f32, f32),
+    /// Classes que o componente recebe ao ser solto na prancheta. A aparência em
+    /// si vem dos tokens do tema, como uma propriedade do Delphi que só existe
+    /// quando o autor mexe nela.
+    pub default_classes: &'static [&'static str],
 }
 
 impl WidgetDef {
     pub fn create_node(&self) -> ComponentNode {
-        let mut node = ComponentNode::new(self.component_type.clone());
+        let mut node =
+            ComponentNode::new(self.component_type.clone()).with_classes(self.default_classes);
         node.name = Some(format!("{:?}_{}", self.component_type, node.id.0));
         node.layout.width = Dimension::Px(self.default_size.0);
         node.layout.height = Dimension::Px(self.default_size.1);
-        node.properties
-            .set("font_size", PropertyValue::Number(16.0));
-        node.properties.set(
-            "foreground",
-            PropertyValue::Color(Color::rgb(0.15, 0.18, 0.23)),
-        );
-        let background = if self.component_type == ComponentType::Button {
-            Color::rgb(0.16, 0.37, 0.83)
-        } else {
-            Color::rgb(1.0, 1.0, 1.0)
-        };
-        node.properties
-            .set("background", PropertyValue::Color(background));
         match self.component_type {
             ComponentType::Text => node
                 .properties
@@ -34,10 +26,6 @@ impl WidgetDef {
                 node.properties
                     .set("label", PropertyValue::String("Botão".into()));
                 node.properties.set("enabled", PropertyValue::Boolean(true));
-                node.properties.set(
-                    "foreground",
-                    PropertyValue::Color(Color::rgb(1.0, 1.0, 1.0)),
-                );
             }
             ComponentType::TextInput => {
                 node.properties
@@ -99,78 +87,91 @@ pub fn all_widget_defs() -> Vec<WidgetDef> {
     vec![
         WidgetDef {
             component_type: ComponentType::Container,
+            default_classes: &[],
             display_name: "Container",
             category: "Layout",
             default_size: (240.0, 160.0),
         },
         WidgetDef {
             component_type: ComponentType::GroupBox,
+            default_classes: &[],
             display_name: "Caixa de grupo",
             category: "Layout",
             default_size: (220.0, 140.0),
         },
         WidgetDef {
             component_type: ComponentType::Text,
+            default_classes: &[],
             display_name: "Texto",
             category: "Conteúdo",
             default_size: (180.0, 32.0),
         },
         WidgetDef {
             component_type: ComponentType::Memo,
+            default_classes: &[],
             display_name: "Memo",
             category: "Conteúdo",
             default_size: (220.0, 120.0),
         },
         WidgetDef {
             component_type: ComponentType::Image,
+            default_classes: &[],
             display_name: "Imagem",
             category: "Conteúdo",
             default_size: (120.0, 90.0),
         },
         WidgetDef {
             component_type: ComponentType::ListView,
+            default_classes: &["card"],
             display_name: "Lista",
             category: "Conteúdo",
             default_size: (200.0, 140.0),
         },
         WidgetDef {
             component_type: ComponentType::Button,
+            default_classes: &["btn-primary"],
             display_name: "Botão",
             category: "Entrada",
             default_size: (120.0, 44.0),
         },
         WidgetDef {
             component_type: ComponentType::TextInput,
+            default_classes: &["input"],
             display_name: "Campo de texto",
             category: "Entrada",
             default_size: (220.0, 44.0),
         },
         WidgetDef {
             component_type: ComponentType::CheckBox,
+            default_classes: &[],
             display_name: "Caixa de seleção",
             category: "Entrada",
             default_size: (160.0, 28.0),
         },
         WidgetDef {
             component_type: ComponentType::RadioButton,
+            default_classes: &[],
             display_name: "Botão de opção",
             category: "Entrada",
             default_size: (160.0, 28.0),
         },
         WidgetDef {
             component_type: ComponentType::ComboBox,
+            default_classes: &["input"],
             display_name: "Caixa de combinação",
             category: "Entrada",
             default_size: (200.0, 36.0),
         },
         WidgetDef {
             component_type: ComponentType::ProgressBar,
+            default_classes: &[],
             display_name: "Barra de progresso",
             category: "Barras",
             default_size: (200.0, 24.0),
         },
         WidgetDef {
             component_type: ComponentType::Slider,
+            default_classes: &[],
             display_name: "Controle deslizante",
             category: "Barras",
             default_size: (200.0, 32.0),
@@ -191,11 +192,31 @@ mod tests {
             assert_eq!(node.component_type, def.component_type);
             assert!(node.name.is_some());
             assert_eq!(node.layout.width, Dimension::Px(def.default_size.0));
-            assert!(matches!(
-                node.properties.get("background"),
-                Some(PropertyValue::Color(_))
-            ));
+            // a aparência vem do tema: nenhum componente nasce com cor gravada
+            assert!(node.properties.get("background").is_none());
+            assert!(node.properties.get("foreground").is_none());
+            assert!(node.properties.get("font_size").is_none());
         }
+    }
+
+    #[test]
+    fn componentes_nascem_com_as_classes_de_preset() {
+        let find = |kind: ComponentType| {
+            all_widget_defs()
+                .into_iter()
+                .find(|d| d.component_type == kind)
+                .unwrap()
+                .create_node()
+        };
+        assert_eq!(
+            find(ComponentType::Button).classes,
+            vec!["btn-primary".to_string()]
+        );
+        assert_eq!(
+            find(ComponentType::TextInput).classes,
+            vec!["input".to_string()]
+        );
+        assert!(find(ComponentType::Text).classes.is_empty());
     }
 
     #[test]
