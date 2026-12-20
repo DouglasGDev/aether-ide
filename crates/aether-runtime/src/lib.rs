@@ -1,11 +1,14 @@
 //! Runtime Aether: executa telas geradas pelo Aether IDE.
 //!
-//! A fase atual implementa o backend desktop (eframe/egui). O renderer
-//! próprio em wgpu e os backends mobile chegam na Fase 3 em diante; o API
-//! pública (`Widget`, `App`, `run`) é o contrato que o código gerado usa.
+//! O backend desktop desenha com wgpu + glyphon e calcula layout com Taffy;
+//! os backends mobile chegam nas próximas fases. O API pública (`Widget`,
+//! `App`, `run`) é o contrato que o código gerado usa.
 
 pub mod app;
-pub mod render;
+pub mod gpu;
+pub mod interact;
+pub mod layout;
+pub mod scene;
 pub mod state;
 pub mod widget;
 

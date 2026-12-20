@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::state::ComponentState;
+use crate::{state::ComponentState, widget::Widget};
 
 /// Handle passado aos handlers do usuário durante a execução da tela.
 pub struct App {
@@ -62,30 +62,25 @@ impl App {
     }
 }
 
+/// Preenche o estado inicial a partir dos valores declarados no design.
+pub(crate) fn seed_state(widget: &Widget, state: &mut HashMap<String, ComponentState>) {
+    state.insert(
+        widget.name.clone(),
+        ComponentState {
+            text: widget.props.text.clone(),
+            checked: widget.props.checked,
+            value: widget.props.value,
+            selected: widget.props.selected,
+        },
+    );
+    for child in &widget.children {
+        seed_state(child, state);
+    }
+}
+
 /// Abre a janela desktop com a tela gerada. Chamado pelo `main.rs` gerado.
 pub fn run(title: &str, root: crate::widget::Widget) {
-    let size = [
-        (root.width.max(240.0) + 16.0),
-        (root.height.max(320.0) + 16.0),
-    ];
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_min_inner_size([320.0, 480.0]),
-        ..Default::default()
-    };
-    let result = eframe::run_native(
-        title,
-        options,
-        Box::new(move |cc| {
-            aether_widgets::ui::configure(&cc.egui_ctx);
-            Ok(Box::new(crate::render::DesktopApp::new(root)))
-        }),
-    );
-    if let Err(error) = result {
-        eprintln!("aether-runtime: não foi possível abrir a janela: {error}");
-    }
+    crate::gpu::run(title, root);
 }
 
 #[cfg(test)]
