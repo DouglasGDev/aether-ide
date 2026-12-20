@@ -10,16 +10,22 @@ pub mod interact;
 pub mod layout;
 pub mod scene;
 pub mod state;
+pub mod style;
 pub mod widget;
 
-pub use app::{App, run};
+pub use app::{App, run, run_styled};
 pub use state::ComponentState;
+pub use style::StyleContext;
 pub use widget::{Widget, WidgetKind};
 
 pub mod prelude {
-    pub use aether_core::Color;
+    pub use aether_core::{
+        Color, Edges, FontWeight, ResolvedStyle, Shadow, StyleSheet, StyleState, Theme, ThemeMode,
+        Variant,
+    };
 
-    pub use crate::app::{App, run};
+    pub use crate::app::{App, run, run_styled};
     pub use crate::state::ComponentState;
+    pub use crate::style::StyleContext;
     pub use crate::widget::{Widget, WidgetKind};
 }

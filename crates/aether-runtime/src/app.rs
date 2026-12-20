@@ -83,6 +83,12 @@ pub fn run(title: &str, root: crate::widget::Widget) {
     crate::gpu::run(title, root);
 }
 
+/// Igual a [`run`], mas com os tokens de design e a biblioteca de classes do
+/// documento — versão que o código gerado pelo IDE usa.
+pub fn run_styled(title: &str, root: crate::widget::Widget, context: &crate::style::StyleContext) {
+    crate::gpu::run_styled(title, root, context);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

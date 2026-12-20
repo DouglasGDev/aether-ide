@@ -307,6 +307,12 @@ pub struct StyleState {
     pub disabled: ResolvedStyle,
 }
 
+impl Default for StyleState {
+    fn default() -> Self {
+        Self::uniform(ResolvedStyle::default())
+    }
+}
+
 impl StyleState {
     pub fn uniform(style: ResolvedStyle) -> Self {
         Self {
@@ -652,6 +658,27 @@ impl Theme {
             && self.radii.is_empty()
             && self.font_sizes.is_empty()
             && self.shadows.is_empty()
+    }
+
+    /// Registra um token de cor no modo claro (ou no único modo do documento).
+    pub fn set_color(&mut self, name: &str, color: Color) {
+        self.colors.insert(name.to_string(), color);
+    }
+
+    pub fn set_dark_color(&mut self, name: &str, color: Color) {
+        self.dark_colors.insert(name.to_string(), color);
+    }
+
+    pub fn set_radius(&mut self, name: &str, value: f32) {
+        self.radii.insert(name.to_string(), value);
+    }
+
+    pub fn set_font_size(&mut self, name: &str, value: f32) {
+        self.font_sizes.insert(name.to_string(), value);
+    }
+
+    pub fn set_shadow(&mut self, name: &str, shadow: Shadow) {
+        self.shadows.insert(name.to_string(), shadow);
     }
 
     pub fn color(&self, name: &str, mode: ThemeMode) -> Option<Color> {
@@ -1131,7 +1158,12 @@ impl<'a> StyleResolver<'a> {
                 style.radius = 4.0;
                 style.padding = Edges::all(6.0);
             }
-            T::CheckBox | T::RadioButton => {
+            T::CheckBox => {
+                style.background = token("surface", white);
+                style.border_width = 1.5;
+                style.radius = 3.0;
+            }
+            T::RadioButton => {
                 style.background = clear;
                 style.border_width = 1.5;
                 style.radius = 3.0;
@@ -1155,8 +1187,10 @@ impl<'a> StyleResolver<'a> {
                 style.border_width = 1.0;
                 style.radius = 2.0;
             }
+            // Para Switch e Slider o `background` é o botão/cursor; o trilho vem
+            // de `accent`/`border`.
             T::Switch | T::Slider => {
-                style.background = clear;
+                style.background = token("surface", white);
                 style.border_width = 0.0;
             }
             T::ProgressBar => {

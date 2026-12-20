@@ -1,4 +1,4 @@
-use aether_core::Color;
+use aether_core::{Color, ComponentType, StyleDecl, StyleState};
 
 /// Função de evento chamada pelo runtime. Handlers gerados vivem no
 /// `handlers.rs` do projeto do usuário e recebem o [`App`] mutável.
@@ -23,6 +23,30 @@ pub enum WidgetKind {
     Switch,
 }
 
+impl WidgetKind {
+    /// Tipo de componente equivalente no design model — é por ele que o estilo é
+    /// resolvido, então uma tela gerada e o preview usam os mesmos padrões.
+    pub fn component_type(self) -> ComponentType {
+        match self {
+            Self::Container => ComponentType::Container,
+            Self::GroupBox => ComponentType::GroupBox,
+            Self::ScrollView => ComponentType::ScrollView,
+            Self::Text => ComponentType::Text,
+            Self::Memo => ComponentType::Memo,
+            Self::Image => ComponentType::Image,
+            Self::ListView => ComponentType::ListView,
+            Self::Button => ComponentType::Button,
+            Self::TextInput => ComponentType::TextInput,
+            Self::CheckBox => ComponentType::CheckBox,
+            Self::RadioButton => ComponentType::RadioButton,
+            Self::ComboBox => ComponentType::ComboBox,
+            Self::ProgressBar => ComponentType::ProgressBar,
+            Self::Slider => ComponentType::Slider,
+            Self::Switch => ComponentType::Switch,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WidgetProps {
     pub text: String,
@@ -31,9 +55,9 @@ pub struct WidgetProps {
     pub items: Vec<String>,
     pub checked: bool,
     pub enabled: bool,
-    pub font_size: f32,
-    pub foreground: Color,
-    pub background: Color,
+    /// Propriedades de aparência definidas no design: vencem as classes, como a
+    /// propriedade do objeto vence o estilo no Delphi.
+    pub inline: StyleDecl,
     pub min: f64,
     pub max: f64,
     pub value: f64,
@@ -49,9 +73,7 @@ impl Default for WidgetProps {
             items: Vec::new(),
             checked: false,
             enabled: true,
-            font_size: 16.0,
-            foreground: Color::rgb(0.15, 0.18, 0.23),
-            background: Color::rgb(1.0, 1.0, 1.0),
+            inline: StyleDecl::default(),
             min: 0.0,
             max: 100.0,
             value: 0.0,
@@ -71,6 +93,10 @@ pub struct Widget {
     pub props: WidgetProps,
     pub children: Vec<Widget>,
     pub handlers: Vec<(&'static str, Handler)>,
+    /// Classes utilitárias/nomeadas aplicadas ao widget.
+    pub classes: Vec<String>,
+    /// Cascata resolvida por [`crate::StyleContext::resolve`]; consultada por frame.
+    pub style: StyleState,
 }
 
 impl Widget {
@@ -85,6 +111,8 @@ impl Widget {
             props: WidgetProps::default(),
             children: Vec::new(),
             handlers: Vec::new(),
+            classes: Vec::new(),
+            style: StyleState::default(),
         }
     }
 
@@ -171,15 +199,49 @@ impl Widget {
         self
     }
     pub fn font_size(mut self, value: f32) -> Self {
-        self.props.font_size = value;
+        self.props.inline.font_size = Some(value);
         self
     }
     pub fn color(mut self, value: Color) -> Self {
-        self.props.foreground = value;
+        self.props.inline.foreground = Some(value);
         self
     }
     pub fn background(mut self, value: Color) -> Self {
-        self.props.background = value;
+        self.props.inline.background = Some(value);
+        self
+    }
+    pub fn accent(mut self, value: Color) -> Self {
+        self.props.inline.accent = Some(value);
+        self
+    }
+    /// Classes utilitárias/nomeadas, na mesma sintaxe do campo do design model.
+    pub fn classes(mut self, values: &[&str]) -> Self {
+        for value in values {
+            let token = (*value).to_string();
+            if !self.classes.contains(&token) {
+                self.classes.push(token);
+            }
+        }
+        self
+    }
+    pub fn radius(mut self, value: f32) -> Self {
+        self.props.inline.radius = Some(value);
+        self
+    }
+    pub fn padding(mut self, value: f32) -> Self {
+        let inline = &mut self.props.inline;
+        inline.padding_top = Some(value);
+        inline.padding_right = Some(value);
+        inline.padding_bottom = Some(value);
+        inline.padding_left = Some(value);
+        self
+    }
+    pub fn shadow(mut self, value: aether_core::Shadow) -> Self {
+        self.props.inline.shadow = Some(value);
+        self
+    }
+    pub fn opacity(mut self, value: f32) -> Self {
+        self.props.inline.opacity = Some(value);
         self
     }
     pub fn range(mut self, min: f64, max: f64) -> Self {
@@ -226,5 +288,21 @@ impl Widget {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.find(name))
+    }
+
+    /// Estilo do estado de interação atual — a única leitura de estilo do renderer.
+    pub fn style_for(
+        &self,
+        disabled: bool,
+        pressed: bool,
+        hovered: bool,
+        focused: bool,
+    ) -> &aether_core::ResolvedStyle {
+        self.style.pick(disabled, pressed, hovered, focused)
+    }
+
+    /// Aparição parado, sem interação.
+    pub fn base_style(&self) -> &aether_core::ResolvedStyle {
+        &self.style.base
     }
 }

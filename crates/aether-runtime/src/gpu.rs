@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glyphon::{
     Attrs, Buffer, Cache, Color as GlyphColor, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
 };
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
@@ -34,6 +34,7 @@ struct VertexOut {
     @location(3) fill: vec4<f32>,
     @location(4) border_color: vec4<f32>,
     @location(5) clip_rect: vec4<f32>,
+    @location(6) shadow: vec4<f32>,
 };
 
 @vertex
@@ -45,6 +46,7 @@ fn vs_main(
     @location(4) fill: vec4<f32>,
     @location(5) border_color: vec4<f32>,
     @location(6) clip_rect: vec4<f32>,
+    @location(7) shadow: vec4<f32>,
 ) -> VertexOut {
     var out: VertexOut;
     let point = rect.xy + corner * rect.zw;
@@ -54,6 +56,7 @@ fn vs_main(
     out.fill = fill;
     out.border_color = border_color;
     out.clip_rect = clip_rect;
+    out.shadow = shadow;
     out.clip_pos = vec4<f32>(
         point.x / viewport.x * 2.0 - 1.0,
         1.0 - point.y / viewport.y * 2.0,
@@ -70,6 +73,22 @@ fn triangle_sdf(p: vec2<f32>) -> f32 {
     return max(max(d_top, d_left), d_right);
 }
 
+fn shape_sdf(p: vec2<f32>, half: vec2<f32>, qmeta: vec4<f32>) -> f32 {
+    if (qmeta.z < 0.5) {
+        let r = min(qmeta.x, min(half.x, half.y));
+        let q = max(abs(p) - (half - vec2<f32>(r)), vec2<f32>(0.0));
+        return length(q) - r;
+    }
+    if (qmeta.z < 1.5) {
+        return length(p) - min(half.x, half.y);
+    }
+    var t = p / half;
+    if (qmeta.z > 2.5) {
+        t.y = -t.y;
+    }
+    return triangle_sdf(t) * min(half.x, half.y);
+}
+
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     // Recorte do ScrollView: `clip_rect.z == 0` significa tela inteira.
@@ -80,21 +99,14 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    let half = input.half_size;
-    var d: f32;
-    if (input.qmeta.z < 0.5) {
-        let r = min(input.qmeta.x, min(half.x, half.y));
-        let q = max(abs(input.local) - (half - vec2<f32>(r)), vec2<f32>(0.0));
-        d = length(q) - r;
-    } else if (input.qmeta.z < 1.5) {
-        d = length(input.local) - min(half.x, half.y);
-    } else {
-        var p = input.local / half;
-        if (input.qmeta.z > 2.5) {
-            p.y = -p.y;
-        }
-        d = triangle_sdf(p) * min(half.x, half.y);
+    let sh = input.shadow;
+    var half = input.half_size;
+    // A geometria é alargada pela sombra na CPU; o SDF volta ao tamanho real.
+    if (sh.w > 0.0) {
+        half = half - vec2<f32>(sh.z + abs(sh.x), sh.z + abs(sh.y));
     }
+    half = max(half, vec2<f32>(0.5));
+    let d = shape_sdf(input.local, half, input.qmeta);
     let fill = 1.0 - smoothstep(-0.5, 0.5, d);
     var rgb = input.fill.rgb;
     var alpha = fill * input.fill.a;
@@ -104,12 +116,20 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         rgb = mix(input.border_color.rgb, input.fill.rgb, 1.0 - ring);
         alpha = fill * mix(input.border_color.a, input.fill.a, 1.0 - ring);
     }
-    return vec4<f32>(rgb * alpha, alpha);
+    let premul = rgb * alpha;
+    if (sh.w > 0.0) {
+        let sd = shape_sdf(input.local - sh.xy, half, input.qmeta);
+        let blur = max(sh.z, 0.75);
+        let sa = clamp(1.0 - smoothstep(-blur * 0.5, blur * 0.5, sd), 0.0, 1.0) * sh.w;
+        // Sombra preta: só o alpha compõe, escurecendo o que já está no framebuffer.
+        alpha = alpha + sa * (1.0 - alpha);
+    }
+    return vec4<f32>(premul, alpha);
 }
 "#;
 
-/// Dados por instância do quad (96 bytes): rect, viewport, meta, fill,
-/// borda e recorte — tudo em pixels.
+/// Dados por instância do quad (112 bytes): rect alargado pela sombra, viewport,
+/// meta, fill, borda, recorte e sombra — tudo em pixels.
 fn quad_instance(
     quad: &scene::Quad,
     clip: Option<RectF>,
@@ -123,11 +143,22 @@ fn quad_instance(
         Shape::TriangleDown => 2.0,
         Shape::TriangleUp => 3.0,
     };
+    let (sx, sy, blur, sa) = (
+        quad.shadow[0] * scale,
+        quad.shadow[1] * scale,
+        quad.shadow[2] * scale,
+        quad.shadow[3],
+    );
+    let (pad_x, pad_y) = if sa > 0.0 {
+        (blur + sx.abs(), blur + sy.abs())
+    } else {
+        (0.0, 0.0)
+    };
     out.extend_from_slice(&[
-        quad.rect.x * scale,
-        quad.rect.y * scale,
-        quad.rect.width * scale,
-        quad.rect.height * scale,
+        quad.rect.x * scale - pad_x,
+        quad.rect.y * scale - pad_y,
+        quad.rect.width * scale + pad_x * 2.0,
+        quad.rect.height * scale + pad_y * 2.0,
         viewport[0],
         viewport[1],
         0.0,
@@ -147,10 +178,14 @@ fn quad_instance(
             rect.height * scale,
         ]
     }));
+    out.extend_from_slice(&[sx, sy, blur, sa]);
 }
 
+/// Flutuantes por instância — precisa bater com o layout do pipeline.
+const INSTANCE_FLOATS: usize = 28;
+
 struct TextCache {
-    signature: (String, f32, bool),
+    signature: (String, f32, bool, u16, u32),
     buffer: Buffer,
 }
 
@@ -202,8 +237,13 @@ fn caret_offset(buffer: &Buffer, caret: usize, line_width: f32) -> f32 {
 
 fn text_key(spec: &scene::TextSpec) -> String {
     format!(
-        "{}|{}|{}|{}",
-        spec.key, spec.size as i32, spec.rect.width as i32, spec.wrap
+        "{}|{}|{}|{}|{}|{}",
+        spec.key,
+        spec.size as i32,
+        spec.rect.width as i32,
+        spec.wrap,
+        spec.weight,
+        (spec.color[3] * 255.0) as i32
     )
 }
 
@@ -574,7 +614,7 @@ impl Runner {
                         }],
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 96,
+                        array_stride: (INSTANCE_FLOATS * 4) as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &[
                             wgpu::VertexAttribute {
@@ -606,6 +646,11 @@ impl Runner {
                                 format: wgpu::VertexFormat::Float32x4,
                                 offset: 80,
                                 shader_location: 6,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 96,
+                                shader_location: 7,
                             },
                         ],
                     }),
@@ -697,14 +742,21 @@ impl Runner {
 
         for spec in scene.texts.iter() {
             let key = text_key(spec);
+            let alpha = (spec.color[3] * 255.0).clamp(0.0, 255.0) as u8;
             let entry = self.buffers.entry(key).or_insert_with(|| TextCache {
-                signature: (String::new(), 0.0, false),
+                signature: (String::new(), 0.0, false, 400, 0),
                 buffer: Buffer::new(
                     &mut gpu.font_system,
                     Metrics::new(spec.size, spec.size * 1.35),
                 ),
             });
-            let signature = (spec.text.clone(), spec.size, spec.wrap);
+            let signature = (
+                spec.text.clone(),
+                spec.size,
+                spec.wrap,
+                spec.weight,
+                alpha as u32,
+            );
             if entry.signature != signature {
                 entry.buffer.set_size(
                     spec.wrap.then_some(spec.rect.width),
@@ -714,10 +766,12 @@ impl Runner {
                     &spec.text,
                     &Attrs::new()
                         .family(Family::SansSerif)
-                        .color(GlyphColor::rgb(
+                        .weight(Weight(spec.weight))
+                        .color(GlyphColor::rgba(
                             (spec.color[0] * 255.0) as u8,
                             (spec.color[1] * 255.0) as u8,
                             (spec.color[2] * 255.0) as u8,
+                            alpha,
                         ))
                         .metrics(Metrics::new(spec.size, spec.size * 1.35)),
                     Shaping::Advanced,
@@ -766,11 +820,12 @@ impl Runner {
                                 x1 - x0,
                                 spec.rect.height - 8.0,
                             ),
-                            fill: scene::SELECTED,
+                            fill: spec.highlight,
                             radius: 2.0,
                             border_width: 0.0,
                             border: scene::TRANSPARENT,
                             shape: Shape::Rect,
+                            shadow: scene::TRANSPARENT,
                         },
                         *clip,
                     ));
@@ -786,11 +841,12 @@ impl Runner {
                             2.0,
                             spec.rect.height - 8.0,
                         ),
-                        fill: scene::ACCENT,
+                        fill: spec.accent,
                         radius: 0.0,
                         border_width: 0.0,
                         border: scene::TRANSPARENT,
                         shape: Shape::Rect,
+                        shadow: scene::TRANSPARENT,
                     },
                     *clip,
                 ));
@@ -847,6 +903,12 @@ impl Runner {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // Fundo da janela: o próprio container raiz, com o CANVAS por baixo quando
+        // ele é transparente (ScrollView como raiz, por exemplo).
+        let page = self.root.base_style().background;
+        let page_alpha = page.a.clamp(0.0, 1.0);
+        let clear =
+            |channel: f32, back: f32| (channel * page_alpha + back * (1.0 - page_alpha)) as f64;
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -859,9 +921,9 @@ impl Runner {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: scene::CANVAS[0] as f64,
-                            g: scene::CANVAS[1] as f64,
-                            b: scene::CANVAS[2] as f64,
+                            r: clear(page.r, scene::CANVAS[0]),
+                            g: clear(page.g, scene::CANVAS[1]),
+                            b: clear(page.b, scene::CANVAS[2]),
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -880,7 +942,7 @@ impl Runner {
             for (quad, clip) in &caret_quads {
                 quad_instance(quad, *clip, scale, viewport, &mut instances);
             }
-            let count = instances.len() / 24;
+            let count = instances.len() / INSTANCE_FLOATS;
             if count > 0 {
                 let bytes: Vec<u8> = instances
                     .iter()
@@ -970,6 +1032,13 @@ impl ApplicationHandler for Application {
 
 /// Abre a janela desktop com a tela gerada.
 pub fn run(title: &str, root: Widget) {
+    run_styled(title, root, &crate::style::StyleContext::default());
+}
+
+/// Igual a [`run`], mas com os tokens e a biblioteca de classes do documento —
+/// é o que o `main.rs` gerado chama.
+pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleContext) {
+    context.resolve(&mut root);
     let event_loop = EventLoop::new().expect("winit event loop");
     let mut app = Application {
         title: title.to_string(),
