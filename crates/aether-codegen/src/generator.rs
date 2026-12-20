@@ -39,6 +39,10 @@ pub fn generate(
             content: ui,
         },
         GeneratedFile {
+            path: "src/theme.rs".into(),
+            content: theme_source(doc),
+        },
+        GeneratedFile {
             path: "src/handlers.rs".into(),
             content: handlers_rs(&stubs),
         },
@@ -91,6 +95,15 @@ fn write_widget(
         float(w),
         float(h)
     ));
+    if !node.classes.is_empty() {
+        let list = node
+            .classes
+            .iter()
+            .map(|class| rust_string(class))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("{inner}.classes(&[{list}])\n"));
+    }
     write_properties(node, &inner, out);
     if !node.visible {
         out.push_str(&format!("{inner}.enabled(false)\n"));
@@ -173,21 +186,11 @@ fn write_properties(node: &ComponentNode, inner: &str, out: &mut String) {
     if let Some(PropertyValue::Number(n)) = node.properties.get("font_size") {
         out.push_str(&format!("{inner}.font_size({})\n", float(*n as f32)));
     }
-    if let Some(PropertyValue::Color(c)) = node.properties.get("foreground") {
-        out.push_str(&format!(
-            "{inner}.color(Color::rgb({}, {}, {}))\n",
-            float(c.r),
-            float(c.g),
-            float(c.b)
-        ));
+    if let Some(color) = color(node, "foreground") {
+        out.push_str(&format!("{inner}.color({color})\n"));
     }
-    if let Some(PropertyValue::Color(c)) = node.properties.get("background") {
-        out.push_str(&format!(
-            "{inner}.background(Color::rgb({}, {}, {}))\n",
-            float(c.r),
-            float(c.g),
-            float(c.b)
-        ));
+    if let Some(color) = color(node, "background") {
+        out.push_str(&format!("{inner}.background({color})\n"));
     }
     let min = number(node, "min");
     let max = number(node, "max");
@@ -207,6 +210,33 @@ fn number(node: &ComponentNode, key: &str) -> Option<String> {
         PropertyValue::Number(n) => Some(float(*n as f32)),
         _ => None,
     })
+}
+
+/// Cor do design como expressão Rust, preservando o alpha quando há.
+fn color(node: &ComponentNode, key: &str) -> Option<String> {
+    node.properties.get(key).and_then(|value| match value {
+        PropertyValue::Color(color) => Some(color_expr(color)),
+        _ => None,
+    })
+}
+
+fn color_expr(color: &aether_core::Color) -> String {
+    if color.a >= 0.999 {
+        format!(
+            "Color::rgb({}, {}, {})",
+            float(color.r),
+            float(color.g),
+            float(color.b)
+        )
+    } else {
+        format!(
+            "Color::rgba({}, {}, {}, {})",
+            float(color.r),
+            float(color.g),
+            float(color.b),
+            float(color.a)
+        )
+    }
 }
 
 fn write_events(
@@ -483,9 +513,86 @@ fn cargo_toml(config: &CodegenConfig) -> String {
 
 fn main_rs(title: &str) -> String {
     format!(
-        "mod handlers;\nmod ui;\n\nfn main() {{\n    aether_runtime::run({}, ui::build());\n}}\n",
+        "mod handlers;\nmod theme;\nmod ui;\n\nfn main() {{\n    aether_runtime::run_styled({}, ui::build(), &theme::context());\n}}\n",
         rust_string(title)
     )
+}
+
+/// Fonte de `src/theme.rs`: os tokens, a biblioteca de classes e o modo do
+/// documento. Gerado a partir do design — o autor edita pelo editor de Tema.
+pub fn theme_source(doc: &DesignDocument) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "// Gerado pelo Aether IDE a partir do tema do design — não edite este arquivo.\n",
+    );
+    out.push_str("// Os tokens do documento têm prioridade sobre a escala padrão do runtime.\n");
+    out.push_str("#![allow(dead_code)]\n\n");
+    out.push_str("use aether_runtime::prelude::*;\n\n");
+    out.push_str("/// Tokens de design, classes nomeadas e modo do documento.\n");
+    out.push_str("pub fn context() -> StyleContext {\n");
+    out.push_str("    let mut theme = Theme::default();\n");
+    for (name, color) in &doc.theme.colors {
+        out.push_str(&format!(
+            "    theme.set_color({}, {});\n",
+            rust_string(name),
+            color_expr(color)
+        ));
+    }
+    for (name, color) in &doc.theme.dark_colors {
+        out.push_str(&format!(
+            "    theme.set_dark_color({}, {});\n",
+            rust_string(name),
+            color_expr(color)
+        ));
+    }
+    for (name, value) in &doc.theme.radii {
+        out.push_str(&format!(
+            "    theme.set_radius({}, {});\n",
+            rust_string(name),
+            float(*value)
+        ));
+    }
+    for (name, value) in &doc.theme.font_sizes {
+        out.push_str(&format!(
+            "    theme.set_font_size({}, {});\n",
+            rust_string(name),
+            float(*value)
+        ));
+    }
+    for (name, shadow) in &doc.theme.shadows {
+        out.push_str(&format!(
+            "    theme.set_shadow({}, Shadow {{ offset_x: {}, offset_y: {}, blur: {}, color: {} }});\n",
+            rust_string(name),
+            float(shadow.offset_x),
+            float(shadow.offset_y),
+            float(shadow.blur),
+            color_expr(&shadow.color)
+        ));
+    }
+    if doc.styles.is_empty() {
+        out.push_str("    let styles = StyleSheet::default();\n");
+    } else {
+        out.push_str("    let mut styles = StyleSheet::default();\n");
+        for (name, tokens) in &doc.styles.classes {
+            let list = tokens
+                .iter()
+                .map(|token| rust_string(token))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "    styles.define({}, &[{list}]);\n",
+                rust_string(name)
+            ));
+        }
+    }
+    let mode = match doc.mode {
+        aether_core::ThemeMode::Dark => "ThemeMode::Dark",
+        aether_core::ThemeMode::Light => "ThemeMode::Light",
+    };
+    out.push_str(&format!(
+        "    StyleContext::new(theme, styles, {mode})\n}}\n"
+    ));
+    out
 }
 
 fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
@@ -630,7 +737,13 @@ mod tests {
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             paths,
-            ["Cargo.toml", "src/main.rs", "src/ui.rs", "src/handlers.rs"]
+            [
+                "Cargo.toml",
+                "src/main.rs",
+                "src/ui.rs",
+                "src/theme.rs",
+                "src/handlers.rs"
+            ]
         );
         let cargo = &files[0].content;
         assert!(cargo.contains("name = \"tela_principal\""));
@@ -638,10 +751,107 @@ mod tests {
             cargo.contains("aether-runtime = { path = \"../aether-ide/crates/aether-runtime\" }")
         );
         let main = &files[1].content;
-        assert!(main.contains("aether_runtime::run(\"Tela Principal\", ui::build());"));
-        let handlers = &files[3].content;
+        assert!(main.contains(
+            "aether_runtime::run_styled(\"Tela Principal\", ui::build(), &theme::context());"
+        ));
+        let theme = &files[3].content;
+        assert!(theme.contains("pub fn context() -> StyleContext"));
+        let handlers = &files[4].content;
         assert!(handlers.contains("pub fn botao_1_on_click(app: &mut App) {"));
         assert!(handlers.contains("pub fn campo_2_on_change(app: &mut App) {"));
+    }
+
+    #[test]
+    fn tema_do_documento_vai_para_o_theme_rs() {
+        use aether_core::{Color, Shadow, ThemeMode};
+        let mut doc = sample_doc();
+        doc.mode = ThemeMode::Dark;
+        doc.theme
+            .set_color("primary", Color::rgba(0.25, 0.5, 0.75, 0.5));
+        doc.theme.set_radius("pill", 999.0);
+        doc.theme.set_font_size("xl", 24.0);
+        doc.theme.set_shadow(
+            "glow",
+            Shadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur: 12.0,
+                color: Color::rgb(0.0, 0.0, 0.0),
+            },
+        );
+        doc.styles
+            .define("botao-laranja", &["bg-orange-500", "rounded-lg"]);
+        let src = theme_source(&doc);
+        assert!(src.contains("theme.set_color(\"primary\", Color::rgba(0.25, 0.5, 0.75, 0.5));"));
+        assert!(src.contains("theme.set_radius(\"pill\", 999.0);"));
+        assert!(src.contains("theme.set_font_size(\"xl\", 24.0);"));
+        assert!(src.contains("theme.set_shadow(\"glow\", Shadow { offset_x: 0.0, offset_y: 4.0, blur: 12.0, color: Color::rgb(0.0, 0.0, 0.0) });"));
+        assert!(
+            src.contains("styles.define(\"botao-laranja\", &[\"bg-orange-500\", \"rounded-lg\"]);")
+        );
+        assert!(src.contains("StyleContext::new(theme, styles, ThemeMode::Dark)"));
+    }
+
+    #[test]
+    fn classes_vao_para_o_ui_rs_e_o_theme_rs_compila_so() {
+        let mut doc = DesignDocument::new("Tela");
+        let button = ComponentNode::new(ComponentType::Button)
+            .with_name("Botao")
+            .with_classes(&["btn-primary", "rounded-lg"]);
+        doc.root.children.push(button);
+        let ui = ui_source(&doc);
+        assert!(ui.contains(".classes(&[\"btn-primary\", \"rounded-lg\"])"));
+        // sem tema nem biblioteca o theme.rs continua gerando um contexto válido
+        let theme = theme_source(&doc);
+        assert!(theme.contains("let styles = StyleSheet::default();"));
+        assert!(!theme.contains("theme.set_color"));
+    }
+
+    /// Prova de contrato do projeto gerado: `cargo check` no app escrito em
+    /// disco, com o runtime do workspace. Compila dependências pesadas, por isso
+    /// roda sob `cargo test -p aether-codegen -- --ignored`.
+    #[test]
+    #[ignore = "compila o runtime inteiro num projeto temporário"]
+    fn generated_project_passes_cargo_check() {
+        use std::path::PathBuf;
+        use std::process::Command;
+        let mut doc = sample_doc();
+        let mut styled = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        styled.classes = vec!["btn-primary".into(), "shadow-md".into()];
+        doc.root.children.push(styled);
+        doc.theme
+            .set_color("primary", aether_core::Color::rgb(0.2, 0.4, 0.9));
+        doc.styles.define("cartao", &["card", "p-4"]);
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = manifest
+            .parent()
+            .unwrap()
+            .join("aether-runtime")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let out_dir = std::env::temp_dir().join("aether-codegen-check");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let config = CodegenConfig {
+            project_name: "app_gerado".into(),
+            runtime_path: runtime,
+        };
+        let files = generate(&doc, &config).unwrap();
+        for file in &files {
+            let path = out_dir.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.content).unwrap();
+        }
+        let status = Command::new("cargo")
+            .args(["check", "--offline", "--quiet"])
+            .current_dir(&out_dir)
+            .env(
+                "CARGO_TARGET_DIR",
+                std::env::temp_dir().join("aether-codegen-check-target"),
+            )
+            .status()
+            .expect("cargo disponível");
+        assert!(status.success(), "projeto gerado não compila");
     }
 
     #[test]

@@ -27,6 +27,7 @@ struct FileDialog {
 enum CodeTab {
     Ui,
     Handlers,
+    Theme,
 }
 
 /// Preferências do IDE persistidas entre sessões (Tools → Options do Delphi).
@@ -586,7 +587,7 @@ impl eframe::App for AetherIde {
                             if ui
                                 .button("Gerar projeto Rust…     Ctrl+G")
                                 .on_hover_text(
-                                    "Escreve Cargo.toml, src/main.rs e src/ui.rs; src/handlers.rs é seu",
+                                    "Escreve Cargo.toml, src/main.rs, src/ui.rs e src/theme.rs; src/handlers.rs é seu",
                                 )
                                 .clicked()
                             {
@@ -596,7 +597,7 @@ impl eframe::App for AetherIde {
                             if ui
                                 .button("Ver código da tela     F12")
                                 .on_hover_text(
-                                    "Abre handlers.rs (editável) e ui.rs (gerado) da tela atual",
+                                    "Abre handlers.rs (editável), ui.rs e theme.rs (gerados) da tela atual",
                                 )
                                 .clicked()
                             {
@@ -1062,6 +1063,12 @@ impl eframe::App for AetherIde {
                         {
                             self.code_tab = CodeTab::Ui;
                         }
+                        if ui
+                            .selectable_label(self.code_tab == CodeTab::Theme, "theme.rs · gerado")
+                            .clicked()
+                        {
+                            self.code_tab = CodeTab::Theme;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.code_tab == CodeTab::Handlers {
                                 if ui
@@ -1088,11 +1095,16 @@ impl eframe::App for AetherIde {
                     });
                     ui.separator();
                     match self.code_tab {
-                        CodeTab::Ui => {
+                        CodeTab::Ui | CodeTab::Theme => {
+                            let source = if self.code_tab == CodeTab::Theme {
+                                aether_codegen::theme_source(&self.doc)
+                            } else {
+                                aether_codegen::ui_source(&self.doc)
+                            };
                             egui::ScrollArea::both()
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    ui.monospace(aether_codegen::ui_source(&self.doc));
+                                    ui.monospace(source);
                                 });
                         }
                         CodeTab::Handlers => {
@@ -1403,6 +1415,10 @@ mod tests {
         assert!(cargo.contains("name = \"tela_teste\""));
         let ui = std::fs::read_to_string(dir.join("src/ui.rs")).unwrap();
         assert!(ui.contains("crate::handlers::custom_click"));
+        let theme = std::fs::read_to_string(dir.join("src/theme.rs")).unwrap();
+        assert!(theme.contains("pub fn context() -> StyleContext"));
+        let main = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
+        assert!(main.contains("mod theme;"));
         let handlers = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
         assert!(handlers.contains("pub fn container_on_click(app: &mut App)"));
         assert!(handlers.contains("pub fn custom_click(app: &mut App)"));

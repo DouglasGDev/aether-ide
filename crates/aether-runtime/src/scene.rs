@@ -722,8 +722,10 @@ mod tests {
             scene.quads[0].fill
         };
         let hot = {
-            let mut inter = Interaction::default();
-            inter.hovered = Some(0);
+            let inter = Interaction {
+                hovered: Some(0),
+                ..Default::default()
+            };
             let mut scene = Scene::default();
             build_scene(
                 &mut scene,
