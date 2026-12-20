@@ -2,7 +2,7 @@
 //! Tailwind, resolvidas em Rust puro (sem CSS, sem WebView).
 //!
 //! A cascata, da menor para a maior prioridade, é:
-//! 1. default do tipo de componente (`aether-widgets::default_style`);
+//! 1. default do tipo de componente (`StyleResolver::default_style`);
 //! 2. classes nomeadas da biblioteca (`StyleSheet`), na ordem escrita;
 //! 3. classes utilitárias (`bg-blue-600`, `rounded-lg`, `hover:bg-blue-700`);
 //! 4. propriedade inline do inspector (`background`, `foreground`, `font_size`).
@@ -207,6 +207,22 @@ impl StyleDecl {
     pub fn is_empty(&self) -> bool {
         self == &StyleDecl::default()
     }
+
+    /// Camada final da cascata: as propriedades do inspector viram um `StyleDecl`
+    /// que vence as classes, como uma propriedade do objeto vence o estilo no Delphi.
+    pub fn inline_from_properties(properties: &PropertyMap) -> StyleDecl {
+        let mut decl = StyleDecl::default();
+        if let Some(PropertyValue::Color(color)) = properties.get("background") {
+            decl.background = Some(*color);
+        }
+        if let Some(PropertyValue::Color(color)) = properties.get("foreground") {
+            decl.foreground = Some(*color);
+        }
+        if let Some(&PropertyValue::Number(size)) = properties.get("font_size") {
+            decl.font_size = size.is_finite().then(|| (size as f32).clamp(6.0, 96.0));
+        }
+        decl
+    }
 }
 
 /// Estilo concreto de um componente num estado.
@@ -245,6 +261,41 @@ impl Default for ResolvedStyle {
     }
 }
 
+impl ResolvedStyle {
+    /// Escurece as superfícies mantendo o texto — o hover/pressed herdado do
+    /// comportamento que antes estava fixo no renderizador.
+    pub fn shaded(&self, factor: f32) -> Self {
+        let dark = |color: Color| Color {
+            r: color.r * factor,
+            g: color.g * factor,
+            b: color.b * factor,
+            a: color.a,
+        };
+        Self {
+            background: dark(self.background),
+            border_color: dark(self.border_color),
+            accent: dark(self.accent),
+            ..*self
+        }
+    }
+
+    /// Reduz a opacidade de tudo, como um controle desabilitado.
+    pub fn dimmed(&self, scale: f32) -> Self {
+        let fade = |color: Color| Color {
+            a: color.a * scale,
+            ..color
+        };
+        Self {
+            background: fade(self.background),
+            foreground: fade(self.foreground),
+            accent: fade(self.accent),
+            border_color: fade(self.border_color),
+            opacity: self.opacity * scale,
+            ..*self
+        }
+    }
+}
+
 /// O mesmo estilo para cada estado de interação; é o que o runtime consulta por
 /// frame e o que o preview do IDE desenha no estado base.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -279,7 +330,13 @@ impl StyleState {
 
     /// Prioridade de estado: desabilitado vence pressionar, que vence hover, que
     /// vence foco — o mesmo critério que o runtime e o preview aplicam.
-    pub fn pick(&self, disabled: bool, pressed: bool, hovered: bool, focused: bool) -> &ResolvedStyle {
+    pub fn pick(
+        &self,
+        disabled: bool,
+        pressed: bool,
+        hovered: bool,
+        focused: bool,
+    ) -> &ResolvedStyle {
         if disabled {
             &self.disabled
         } else if pressed {
@@ -293,6 +350,20 @@ impl StyleState {
         }
     }
 
+    /// Aplica uma camada sobre todos os estados — é assim que a propriedade
+    /// inline do inspector se sobrepõe às classes.
+    pub fn apply_decl(&mut self, decl: &StyleDecl) {
+        for variant in [
+            Variant::Base,
+            Variant::Hover,
+            Variant::Pressed,
+            Variant::Focus,
+            Variant::Disabled,
+        ] {
+            decl.apply(self.variant_mut(variant));
+        }
+    }
+
     fn variant_mut(&mut self, variant: Variant) -> &mut ResolvedStyle {
         match variant {
             Variant::Base => &mut self.base,
@@ -302,6 +373,23 @@ impl StyleState {
             Variant::Disabled => &mut self.disabled,
         }
     }
+}
+
+/// Tipos que reagem a interação; estes recebem os estados derivados por padrão.
+pub fn is_interactive(component_type: &crate::ComponentType) -> bool {
+    use crate::ComponentType as T;
+    matches!(
+        component_type,
+        T::Button
+            | T::TextInput
+            | T::Memo
+            | T::CheckBox
+            | T::RadioButton
+            | T::ComboBox
+            | T::Switch
+            | T::Slider
+            | T::ListView
+    )
 }
 
 /// Biblioteca de classes nomeadas: cada nome expande para uma lista de tokens
@@ -630,10 +718,7 @@ fn split_variants(token: &str, mode: ThemeMode) -> Option<(Variant, &str)> {
     let mut variant = Variant::Base;
     let mut dark_only = false;
     let mut rest = token;
-    loop {
-        let Some((prefix, tail)) = rest.split_once(':') else {
-            break;
-        };
+    while let Some((prefix, tail)) = rest.split_once(':') {
         match prefix {
             "hover" => variant = Variant::Hover,
             "pressed" | "active" => variant = Variant::Pressed,
@@ -743,27 +828,25 @@ fn parse_utility(theme: &Theme, mode: ThemeMode, body: &str) -> Option<StyleDecl
             return Some(StyleDecl {
                 radius: theme.radius("base"),
                 ..Default::default()
-            })
+            });
         }
         "border" => {
             return Some(StyleDecl {
                 border_width: Some(1.0),
                 border_color: theme.color("border", mode),
                 ..Default::default()
-            })
+            });
         }
         "shadow" => {
             return Some(StyleDecl {
                 shadow: theme.shadow("base"),
                 ..Default::default()
-            })
+            });
         }
         _ => {}
     }
 
-    let mut parts = body.splitn(2, '-');
-    let head = parts.next()?;
-    let tail = parts.next()?;
+    let (head, tail) = body.split_once('-')?;
 
     match head {
         "bg" => {
@@ -852,11 +935,7 @@ pub struct Resolution {
 
 impl<'a> StyleResolver<'a> {
     pub fn new(theme: &'a Theme, sheet: &'a StyleSheet, mode: ThemeMode) -> Self {
-        Self {
-            theme,
-            sheet,
-            mode,
-        }
+        Self { theme, sheet, mode }
     }
 
     fn expand(
@@ -904,8 +983,37 @@ impl<'a> StyleResolver<'a> {
         }
     }
 
-    /// Resolve classes sobre o estilo base do tipo de componente.
-    pub fn resolve_classes(&self, defaults: &ResolvedStyle, classes: &[String]) -> Resolution {
+    /// Cascata completa de um componente: default do tipo + classes + inline.
+    /// Tipos interativos ganham estados derivados quando o autor não os define,
+    /// para que o visual reagir a hover/foco/desabilitado sem trabalho.
+    pub fn resolve_style(
+        &self,
+        component_type: &crate::ComponentType,
+        classes: &[String],
+        inline: &StyleDecl,
+    ) -> Resolution {
+        let defaults = self.default_style(component_type);
+        let mut resolution =
+            self.resolve_states(&defaults, classes, is_interactive(component_type));
+        if !inline.is_empty() {
+            resolution.state.apply_decl(inline);
+        }
+        resolution
+    }
+
+    /// Atalho usado pelo preview, pelo codegen e pelo runtime.
+    pub fn resolve_node(&self, node: &crate::ComponentNode) -> Resolution {
+        let inline = StyleDecl::inline_from_properties(&node.properties);
+        self.resolve_style(&node.component_type, &node.classes, &inline)
+    }
+
+    /// Resolve classes sobre o estilo base, derivando os estados que faltam.
+    fn resolve_states(
+        &self,
+        defaults: &ResolvedStyle,
+        classes: &[String],
+        interactive: bool,
+    ) -> Resolution {
         let mut by_variant: BTreeMap<Variant, StyleDecl> = BTreeMap::new();
         let unknown = self.expand(classes, &mut by_variant);
         let base = match by_variant.get(&Variant::Base) {
@@ -916,12 +1024,29 @@ impl<'a> StyleResolver<'a> {
             }
             None => *defaults,
         };
-        let layer = |variant: Variant| {
-            let mut style = base;
-            if let Some(decl) = by_variant.get(&variant) {
-                decl.apply(&mut style);
+        let derived = |variant: Variant| -> Option<ResolvedStyle> {
+            if !interactive {
+                return None;
             }
-            style
+            match variant {
+                Variant::Base => None,
+                Variant::Hover => Some(base.shaded(0.94)),
+                Variant::Pressed => Some(base.shaded(0.86)),
+                Variant::Focus => Some(ResolvedStyle {
+                    border_width: base.border_width.max(1.5),
+                    border_color: base.accent,
+                    ..base
+                }),
+                Variant::Disabled => Some(base.dimmed(0.5)),
+            }
+        };
+        let layer = |variant: Variant| {
+            if let Some(decl) = by_variant.get(&variant) {
+                let mut style = base;
+                decl.apply(&mut style);
+                return style;
+            }
+            derived(variant).unwrap_or(base)
         };
         Resolution {
             state: StyleState {
@@ -935,33 +1060,10 @@ impl<'a> StyleResolver<'a> {
         }
     }
 
-    /// Camada final: as propriedades inline do inspector vencem as classes, como
-    /// uma propriedade definida no objeto vence o estilo no Delphi.
-    pub fn apply_inline(&self, state: &mut StyleState, properties: &PropertyMap) {
-        let mut decl = StyleDecl::default();
-        if let Some(PropertyValue::Color(color)) = properties.get("background") {
-            decl.background = Some(*color);
-        }
-        if let Some(PropertyValue::Color(color)) = properties.get("foreground") {
-            decl.foreground = Some(*color);
-        }
-        if let Some(PropertyValue::Number(size)) = properties.get("font_size") {
-            if size.is_finite() {
-                decl.font_size = Some((*size as f32).clamp(6.0, 96.0));
-            }
-        }
-        if decl.is_empty() {
-            return;
-        }
-        for variant in [
-            Variant::Base,
-            Variant::Hover,
-            Variant::Pressed,
-            Variant::Focus,
-            Variant::Disabled,
-        ] {
-            decl.apply(state.variant_mut(variant));
-        }
+    /// Resolve só as classes, sem estados derivados — usado por quem quer o
+    /// resultado literal (testes e código escrito à mão).
+    pub fn resolve_classes(&self, defaults: &ResolvedStyle, classes: &[String]) -> Resolution {
+        self.resolve_states(defaults, classes, false)
     }
 
     /// Aparição inicial de cada tipo de componente, derivada dos tokens — é o
@@ -969,7 +1071,8 @@ impl<'a> StyleResolver<'a> {
     /// Os valores reproduzem o visual que antes estava fixo nos renderizadores.
     pub fn default_style(&self, component_type: &crate::ComponentType) -> ResolvedStyle {
         use crate::ComponentType as T;
-        let token = |name: &str, fallback: Color| self.theme.color(name, self.mode).unwrap_or(fallback);
+        let token =
+            |name: &str, fallback: Color| self.theme.color(name, self.mode).unwrap_or(fallback);
         let white = Color::rgb(1.0, 1.0, 1.0);
         let clear = Color {
             r: 0.0,
@@ -1066,20 +1169,18 @@ impl<'a> StyleResolver<'a> {
         style
     }
 
-    /// Atalho usado pelo preview, pelo codegen e pelo runtime: default do tipo +
-    /// classes + propriedades inline do nó.
-    pub fn resolve_node(&self, node: &crate::ComponentNode) -> Resolution {
-        let defaults = self.default_style(&node.component_type);
-        let mut resolution = self.resolve_classes(&defaults, &node.classes);
-        self.apply_inline(&mut resolution.state, &node.properties);
-        resolution
-    }
-
     /// Passa os tokens semânticos claros para o modo escuro — o botão "Inverter
     /// tema" do editor de tema.
     pub fn invert(&self) -> Theme {
         let mut theme = self.theme.clone();
-        for name in ["background", "surface", "text", "muted", "border", "primary"] {
+        for name in [
+            "background",
+            "surface",
+            "text",
+            "muted",
+            "border",
+            "primary",
+        ] {
             if let Some(color) = self.theme.color(name, ThemeMode::Light) {
                 theme.dark_colors.insert(name.to_string(), color);
             }
@@ -1171,7 +1272,16 @@ pub fn default_stylesheet() -> StyleSheet {
             "shadow-md",
         ],
     );
-    sheet.define("chip", &["bg-gray-100", "text-gray-700", "rounded-full", "px-3", "py-1"]);
+    sheet.define(
+        "chip",
+        &[
+            "bg-gray-100",
+            "text-gray-700",
+            "rounded-full",
+            "px-3",
+            "py-1",
+        ],
+    );
     sheet.define("title", &["text-2xl", "font-bold", "text-text"]);
     sheet.define("caption", &["text-sm", "text-muted"]);
     sheet.define("link", &["text-primary", "font-medium"]);
@@ -1216,6 +1326,11 @@ mod tests {
         StyleResolver::new(theme(), sheet(), ThemeMode::Light)
     }
 
+    /// Lista de classes como o documento guarda: `Vec<String>`.
+    fn cls(list: &str) -> Vec<String> {
+        parse_class_list(list)
+    }
+
     #[test]
     fn paleta_padrao_tem_familias_e_tokens_semanticos() {
         let theme = Theme::default();
@@ -1250,7 +1365,7 @@ mod tests {
         assert_eq!(state.base.padding, Edges::all(16.0));
         assert_eq!(state.base.font_weight, FontWeight::Bold);
         assert_eq!(state.base.font_size, 18.0);
-        let bad = r.resolve_classes(&defaults, &vec!["banana-1".to_string()]);
+        let bad = r.resolve_classes(&defaults, &cls("banana-1"));
         assert_eq!(bad.unknown, vec!["banana-1".to_string()]);
     }
 
@@ -1267,7 +1382,10 @@ mod tests {
         assert_eq!(state.base.background, theme_color("blue-600"));
         assert_eq!(state.hover.background, theme_color("blue-700"));
         assert_eq!(state.pressed.background, theme_color("blue-800"));
-        assert_eq!(state.base.border_color, ResolvedStyle::default().border_color);
+        assert_eq!(
+            state.base.border_color,
+            ResolvedStyle::default().border_color
+        );
         assert_eq!(state.focus.border_color, theme_color("blue-300"));
         assert_eq!(state.disabled.opacity, 0.5);
         // o hover não vazou para os outros estados
@@ -1284,11 +1402,26 @@ mod tests {
                 ),
             )
             .state;
-        assert_eq!(state.pick(false, false, false, false).background, theme_color("white"));
-        assert_eq!(state.pick(false, false, true, true).background, theme_color("gray-100"));
-        assert_eq!(state.pick(false, true, true, true).background, theme_color("gray-200"));
-        assert_eq!(state.pick(false, false, false, true).background, theme_color("gray-50"));
-        assert_eq!(state.pick(true, true, true, true).background, theme_color("gray-300"));
+        assert_eq!(
+            state.pick(false, false, false, false).background,
+            theme_color("white")
+        );
+        assert_eq!(
+            state.pick(false, false, true, true).background,
+            theme_color("gray-100")
+        );
+        assert_eq!(
+            state.pick(false, true, true, true).background,
+            theme_color("gray-200")
+        );
+        assert_eq!(
+            state.pick(false, false, false, true).background,
+            theme_color("gray-50")
+        );
+        assert_eq!(
+            state.pick(true, true, true, true).background,
+            theme_color("gray-300")
+        );
     }
 
     #[test]
@@ -1318,7 +1451,7 @@ mod tests {
         sheet.define("b", &["a", "rounded"]);
         let theme = Theme::default();
         let r = StyleResolver::new(&theme, &sheet, ThemeMode::Light);
-        let out = r.resolve_classes(&ResolvedStyle::default(), &vec!["a".to_string()]);
+        let out = r.resolve_classes(&ResolvedStyle::default(), &cls("a"));
         assert_eq!(out.state.base.padding, Edges::all(4.0));
         assert!(!out.unknown.is_empty(), "ciclo deve ser reportado");
     }
@@ -1336,17 +1469,14 @@ mod tests {
         assert_eq!(state.base.font_size, 22.0);
         assert_eq!(state.base.radius, 3.0);
         assert_eq!(state.base.opacity, 0.65);
-        let hex = r.resolve_classes(
-            &ResolvedStyle::default(),
-            &vec!["bg-[#3366cc]".to_string()],
+        let hex = r.resolve_classes(&ResolvedStyle::default(), &cls("bg-[#3366cc]"));
+        assert_eq!(
+            hex.state.base.background,
+            Color::from_hex("#3366cc").unwrap()
         );
-        assert_eq!(hex.state.base.background, Color::from_hex("#3366cc").unwrap());
-        let translucent = r.resolve_classes(
-            &ResolvedStyle::default(),
-            &vec!["bg-blue-600/25".to_string()],
-        );
+        let translucent = r.resolve_classes(&ResolvedStyle::default(), &cls("bg-blue-600/25"));
         assert!((translucent.state.base.background.a - 0.25).abs() < 1e-6);
-        let black = r.resolve_classes(&ResolvedStyle::default(), &vec!["bg-black/50".to_string()]);
+        let black = r.resolve_classes(&ResolvedStyle::default(), &cls("bg-black/50"));
         assert_eq!(black.state.base.background, Color::rgba(0.0, 0.0, 0.0, 0.5));
     }
 
@@ -1361,9 +1491,9 @@ mod tests {
             .state;
         assert_eq!(state.base.border_width, 2.0);
         assert_eq!(state.base.border_color, theme_color("red-500"));
-        let none = r.resolve_classes(&ResolvedStyle::default(), &vec!["border-none".to_string()]);
+        let none = r.resolve_classes(&ResolvedStyle::default(), &cls("border-none"));
         assert_eq!(none.state.base.border_width, 0.0);
-        let bare = r.resolve_classes(&ResolvedStyle::default(), &vec!["border".to_string()]);
+        let bare = r.resolve_classes(&ResolvedStyle::default(), &cls("border"));
         assert_eq!(bare.state.base.border_width, 1.0);
     }
 
@@ -1379,9 +1509,9 @@ mod tests {
         assert!(state.base.shadow.blur > 0.0);
         assert!(state.base.shadow.color.a > 0.0);
         assert_eq!(state.base.radius, PILL_RADIUS);
-        let flat = r.resolve_classes(&ResolvedStyle::default(), &vec!["shadow-none".to_string()]);
+        let flat = r.resolve_classes(&ResolvedStyle::default(), &cls("shadow-none"));
         assert_eq!(flat.state.base.shadow.blur, 0.0);
-        let bare = r.resolve_classes(&ResolvedStyle::default(), &vec!["shadow".to_string()]);
+        let bare = r.resolve_classes(&ResolvedStyle::default(), &cls("shadow"));
         assert!(bare.state.base.shadow.blur > 0.0);
     }
 
@@ -1393,15 +1523,22 @@ mod tests {
         let dark = StyleResolver::new(&theme, &sheet, ThemeMode::Dark);
         let classes = parse_class_list("bg-white dark:bg-gray-900");
         assert_eq!(
-            light.resolve_classes(&ResolvedStyle::default(), &classes).state.base.background,
+            light
+                .resolve_classes(&ResolvedStyle::default(), &classes)
+                .state
+                .base
+                .background,
             theme_color("white")
         );
         assert_eq!(
-            dark.resolve_classes(&ResolvedStyle::default(), &classes).state.base.background,
+            dark.resolve_classes(&ResolvedStyle::default(), &classes)
+                .state
+                .base
+                .background,
             theme_color("gray-900")
         );
         // o token semântico vira sozinho no escuro
-        let semantic = dark.resolve_classes(&ResolvedStyle::default(), &vec!["bg-background".to_string()]);
+        let semantic = dark.resolve_classes(&ResolvedStyle::default(), &cls("bg-background"));
         assert_eq!(
             semantic.state.base.background,
             theme.color("background", ThemeMode::Dark).unwrap()
@@ -1430,22 +1567,40 @@ mod tests {
     #[test]
     fn propriedade_inline_vence_as_classes() {
         let r = light();
-        let mut props = PropertyMap::new();
-        props.set("background", PropertyValue::Color(Color::rgb(0.5, 0.0, 0.5)));
-        props.set("font_size", PropertyValue::Number(28.0));
-        let mut state = r
-            .resolve_classes(
-                &ResolvedStyle::default(),
-                &parse_class_list("bg-blue-600 hover:bg-blue-700 text-lg"),
+        let node = crate::ComponentNode::new(crate::ComponentType::Button)
+            .with_classes(&["bg-blue-600", "hover:bg-blue-700", "text-lg"])
+            .with_property(
+                "background",
+                PropertyValue::Color(Color::rgb(0.5, 0.0, 0.5)),
             )
-            .state;
-        r.apply_inline(&mut state, &props);
-        assert_eq!(state.base.background, Color::rgb(0.5, 0.0, 0.5));
-        assert_eq!(state.base.font_size, 28.0);
+            .with_property("font_size", PropertyValue::Number(28.0));
+        let out = r.resolve_node(&node);
+        assert_eq!(out.state.base.background, Color::rgb(0.5, 0.0, 0.5));
+        assert_eq!(out.state.base.font_size, 28.0);
         // a classe continua válida para o que não foi sobrescrito
-        assert_eq!(state.base.foreground, ResolvedStyle::default().foreground);
+        assert_eq!(
+            out.state.base.foreground,
+            r.default_style(&crate::ComponentType::Button).foreground
+        );
         // e o override vale também sobre as variantes
-        assert_eq!(state.hover.background, Color::rgb(0.5, 0.0, 0.5));
+        assert_eq!(out.state.hover.background, Color::rgb(0.5, 0.0, 0.5));
+    }
+
+    #[test]
+    fn estados_derivados_reproduzem_o_comportamento_antigo() {
+        let r = light();
+        let bare = r.resolve_node(&crate::ComponentNode::new(crate::ComponentType::Button));
+        let base = bare.state.base;
+        assert!(base.background.r > 0.0 && base.background.b > 0.5);
+        assert!(bare.state.hover.background.r < base.background.r);
+        assert!(bare.state.pressed.background.r < bare.state.hover.background.r);
+        assert!(bare.state.disabled.opacity < 1.0);
+        assert_eq!(bare.state.focus.border_color, base.accent);
+        assert!(bare.state.focus.border_width >= 1.5);
+        // Text não é interativo: nenhum estado derivado
+        let label = r.resolve_node(&crate::ComponentNode::new(crate::ComponentType::Text));
+        assert_eq!(label.state.hover, label.state.base);
+        assert_eq!(label.state.disabled, label.state.base);
     }
 
     #[test]
@@ -1464,10 +1619,7 @@ mod tests {
         );
         // `py-2` depois de `pt-1` vence só em cima, embaixo herda o default
         let mixed = light()
-            .resolve_classes(
-                &ResolvedStyle::default(),
-                &parse_class_list("pt-1 py-2"),
-            )
+            .resolve_classes(&ResolvedStyle::default(), &parse_class_list("pt-1 py-2"))
             .state;
         assert_eq!(mixed.base.padding.top, 8.0);
         assert_eq!(mixed.base.padding.bottom, 8.0);
@@ -1486,9 +1638,9 @@ mod tests {
     #[test]
     fn texto_resolve_tamanho_antes_de_cor() {
         let r = light();
-        let size = r.resolve_classes(&ResolvedStyle::default(), &vec!["text-sm".to_string()]);
+        let size = r.resolve_classes(&ResolvedStyle::default(), &cls("text-sm"));
         assert_eq!(size.state.base.font_size, 14.0);
-        let hue = r.resolve_classes(&ResolvedStyle::default(), &vec!["text-red-500".to_string()]);
+        let hue = r.resolve_classes(&ResolvedStyle::default(), &cls("text-red-500"));
         assert_eq!(hue.state.base.foreground, theme_color("red-500"));
         assert_eq!(hue.state.base.font_size, ResolvedStyle::default().font_size);
     }
@@ -1513,7 +1665,8 @@ mod tests {
         // no escuro o fundo do container vira o token de superfície do tema
         let dark = StyleResolver::new(theme(), sheet(), ThemeMode::Dark);
         assert_ne!(
-            dark.default_style(&crate::ComponentType::Container).background,
+            dark.default_style(&crate::ComponentType::Container)
+                .background,
             r.default_style(&crate::ComponentType::Container).background
         );
     }
@@ -1558,7 +1711,11 @@ mod tests {
             let out = r.resolve_node(
                 &crate::ComponentNode::new(crate::ComponentType::Button).with_classes(&[preset]),
             );
-            assert!(out.unknown.is_empty(), "preset {preset} tem token morto: {:?}", out.unknown);
+            assert!(
+                out.unknown.is_empty(),
+                "preset {preset} tem token morto: {:?}",
+                out.unknown
+            );
         }
         let danger = r.resolve_node(
             &crate::ComponentNode::new(crate::ComponentType::Button).with_classes(&["btn-danger"]),
@@ -1602,7 +1759,9 @@ mod tests {
         // o round-trip preserva as classes quando existem
         let mut with_classes = doc.clone();
         with_classes.root.classes = parse_class_list("bg-blue-600 p-4");
-        with_classes.styles.define("card", &["rounded-xl", "shadow-md"]);
+        with_classes
+            .styles
+            .define("card", &["rounded-xl", "shadow-md"]);
         let reloaded = crate::DesignDocument::from_ron(&with_classes.to_ron().unwrap()).unwrap();
         assert_eq!(reloaded.root.classes, vec!["bg-blue-600", "p-4"]);
         assert_eq!(reloaded.styles.get("card").unwrap().len(), 2);
