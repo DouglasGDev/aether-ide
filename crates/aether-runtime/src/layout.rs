@@ -52,6 +52,45 @@ pub fn flatten<'a>(widget: &'a Widget, out: &mut Vec<&'a Widget>) {
     }
 }
 
+/// Índice do pai de cada componente na ordem de `flatten`; `usize::MAX` no root.
+pub fn parents_of(root: &Widget) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    fn walk(widget: &Widget, parent: usize, out: &mut Vec<usize>) {
+        let index = out.len();
+        out.push(parent);
+        for child in &widget.children {
+            walk(child, index, out);
+        }
+    }
+    walk(root, usize::MAX, &mut out);
+    out
+}
+
+/// Desloca os descendentes de cada `ScrollView` pelo scroll vertical guardado
+/// em `scrolls` (índice do componente em `flatten`).
+pub fn apply_scroll(rects: &[RectF], parents: &[usize], scrolls: &[(usize, f32)]) -> Vec<RectF> {
+    let mut out = rects.to_vec();
+    if scrolls.is_empty() {
+        return out;
+    }
+    for (index, offset) in scrolls {
+        if *offset == 0.0 {
+            continue;
+        }
+        for (child, rect) in out.iter_mut().enumerate() {
+            let mut cursor = parents[child];
+            while cursor != usize::MAX {
+                if cursor == *index {
+                    rect.y -= offset;
+                    break;
+                }
+                cursor = parents[cursor];
+            }
+        }
+    }
+    out
+}
+
 const NO_PARENT: usize = usize::MAX;
 
 fn build(

@@ -26,32 +26,37 @@ use crate::{
 };
 
 const QUAD_SHADER: &str = r#"
-struct Uniforms {
-    rect: vec4<f32>,
-    radius: f32,
-    border_width: f32,
-    mode: f32,
-    pad: f32,
-    fill: vec4<f32>,
-    border_color: vec4<f32>,
-    viewport: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) clip_pos: vec4<f32>,
     @location(0) local: vec2<f32>,
+    @location(1) half_size: vec2<f32>,
+    @location(2) qmeta: vec4<f32>,
+    @location(3) fill: vec4<f32>,
+    @location(4) border_color: vec4<f32>,
+    @location(5) clip_rect: vec4<f32>,
 };
 
 @vertex
-fn vs_main(@location(0) corner: vec2<f32>) -> VertexOut {
+fn vs_main(
+    @location(0) corner: vec2<f32>,
+    @location(1) rect: vec4<f32>,
+    @location(2) viewport: vec4<f32>,
+    @location(3) qmeta: vec4<f32>,
+    @location(4) fill: vec4<f32>,
+    @location(5) border_color: vec4<f32>,
+    @location(6) clip_rect: vec4<f32>,
+) -> VertexOut {
     var out: VertexOut;
-    let point = u.rect.xy + corner * u.rect.zw;
-    out.local = (corner - vec2<f32>(0.5)) * u.rect.zw;
-    out.clip = vec4<f32>(
-        point.x / u.viewport.x * 2.0 - 1.0,
-        1.0 - point.y / u.viewport.y * 2.0,
+    let point = rect.xy + corner * rect.zw;
+    out.local = (corner - vec2<f32>(0.5)) * rect.zw;
+    out.half_size = rect.zw * 0.5;
+    out.qmeta = qmeta;
+    out.fill = fill;
+    out.border_color = border_color;
+    out.clip_rect = clip_rect;
+    out.clip_pos = vec4<f32>(
+        point.x / viewport.x * 2.0 - 1.0,
+        1.0 - point.y / viewport.y * 2.0,
         0.0,
         1.0,
     );
@@ -67,67 +72,81 @@ fn triangle_sdf(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    let half = u.rect.zw * 0.5;
+    // Recorte do ScrollView: `clip_rect.z == 0` significa tela inteira.
+    if (input.clip_rect.z > 0.0) {
+        let p = input.clip_pos.xy;
+        if (p.x < input.clip_rect.x || p.x >= input.clip_rect.x + input.clip_rect.z
+            || p.y < input.clip_rect.y || p.y >= input.clip_rect.y + input.clip_rect.w) {
+            discard;
+        }
+    }
+    let half = input.half_size;
     var d: f32;
-    if (u.mode < 0.5) {
-        let r = min(u.radius, min(half.x, half.y));
+    if (input.qmeta.z < 0.5) {
+        let r = min(input.qmeta.x, min(half.x, half.y));
         let q = max(abs(input.local) - (half - vec2<f32>(r)), vec2<f32>(0.0));
         d = length(q) - r;
-    } else if (u.mode < 1.5) {
+    } else if (input.qmeta.z < 1.5) {
         d = length(input.local) - min(half.x, half.y);
     } else {
         var p = input.local / half;
-        if (u.mode > 2.5) {
+        if (input.qmeta.z > 2.5) {
             p.y = -p.y;
         }
         d = triangle_sdf(p) * min(half.x, half.y);
     }
     let fill = 1.0 - smoothstep(-0.5, 0.5, d);
-    var rgb = u.fill.rgb;
-    var alpha = fill * u.fill.a;
-    if (u.border_width > 0.0) {
-        let inner = smoothstep(-u.border_width - 0.5, -u.border_width + 0.5, d);
+    var rgb = input.fill.rgb;
+    var alpha = fill * input.fill.a;
+    if (input.qmeta.y > 0.0) {
+        let inner = smoothstep(-input.qmeta.y - 0.5, -input.qmeta.y + 0.5, d);
         let ring = fill * inner;
-        rgb = mix(u.border_color.rgb, u.fill.rgb, 1.0 - ring);
-        alpha = fill * mix(u.border_color.a, u.fill.a, 1.0 - ring);
+        rgb = mix(input.border_color.rgb, input.fill.rgb, 1.0 - ring);
+        alpha = fill * mix(input.border_color.a, input.fill.a, 1.0 - ring);
     }
     return vec4<f32>(rgb * alpha, alpha);
 }
 "#;
 
-#[derive(Copy, Clone)]
-struct QuadUniforms {
-    values: [f32; 20],
-}
-
-impl QuadUniforms {
-    fn new(
-        rect: [f32; 4],
-        radius: f32,
-        border_width: f32,
-        mode: f32,
-        fill: [f32; 4],
-        border: [f32; 4],
-        viewport: [f32; 4],
-    ) -> Self {
-        let mut values = [0.0f32; 20];
-        values[0..4].copy_from_slice(&rect);
-        values[4] = radius;
-        values[5] = border_width;
-        values[6] = mode;
-        values[8..12].copy_from_slice(&fill);
-        values[12..16].copy_from_slice(&border);
-        values[16..20].copy_from_slice(&viewport);
-        Self { values }
-    }
-
-    fn bytes(&self) -> [u8; 80] {
-        let mut out = [0u8; 80];
-        for (index, value) in self.values.iter().enumerate() {
-            out[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        out
-    }
+/// Dados por instância do quad (96 bytes): rect, viewport, meta, fill,
+/// borda e recorte — tudo em pixels.
+fn quad_instance(
+    quad: &scene::Quad,
+    clip: Option<RectF>,
+    scale: f32,
+    viewport: [f32; 4],
+    out: &mut Vec<f32>,
+) {
+    let mode = match quad.shape {
+        Shape::Rect => 0.0,
+        Shape::Circle => 1.0,
+        Shape::TriangleDown => 2.0,
+        Shape::TriangleUp => 3.0,
+    };
+    out.extend_from_slice(&[
+        quad.rect.x * scale,
+        quad.rect.y * scale,
+        quad.rect.width * scale,
+        quad.rect.height * scale,
+        viewport[0],
+        viewport[1],
+        0.0,
+        0.0,
+        quad.radius * scale,
+        quad.border_width * scale,
+        mode,
+        0.0,
+    ]);
+    out.extend_from_slice(&quad.fill);
+    out.extend_from_slice(&quad.border);
+    out.extend_from_slice(&clip.map_or([0.0; 4], |rect| {
+        [
+            rect.x * scale,
+            rect.y * scale,
+            rect.width * scale,
+            rect.height * scale,
+        ]
+    }));
 }
 
 struct TextCache {
@@ -152,7 +171,6 @@ struct Gpu {
     atlas: TextAtlas,
     text_renderer: TextRenderer,
     quad_pipeline: wgpu::RenderPipeline,
-    quad_bind_layout: wgpu::BindGroupLayout,
     corner_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
 }
@@ -164,14 +182,19 @@ fn widgets_of(root: &Widget) -> Vec<&Widget> {
 }
 
 fn caret_offset(buffer: &Buffer, caret: usize, line_width: f32) -> f32 {
+    // O cosmic-text 0.19 não expõe a posição absoluta do glyph; acumula o
+    // lápis com os avanços para reconstruir os limites de cada caret.
+    let mut pen = 0.0f32;
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
+            let x = pen + glyph.x_offset;
             if caret >= glyph.start && caret < glyph.end {
-                return glyph.x_offset;
+                return x;
             }
             if caret == glyph.end {
-                return glyph.x_offset + glyph.w;
+                return x + glyph.w;
             }
+            pen = x + glyph.w;
         }
     }
     line_width
@@ -191,6 +214,8 @@ pub struct Runner {
     gpu: Option<Gpu>,
     buffers: HashMap<String, TextCache>,
     shift: bool,
+    ctrl: bool,
+    clipboard: Option<arboard::Clipboard>,
     last_position: PhysicalPosition<f64>,
     // Última: o surface do wgpu mantém o próprio handle da janela e precisa
     // ser derrubado antes dela.
@@ -208,6 +233,8 @@ impl Runner {
             gpu: None,
             buffers: HashMap::new(),
             shift: false,
+            ctrl: false,
+            clipboard: None,
             last_position: PhysicalPosition::new(0.0, 0.0),
             window,
         }
@@ -236,13 +263,66 @@ impl Runner {
         ((position.x as f32) / scale, (position.y as f32) / scale)
     }
 
+    /// Retângulos crus (design), pais e retângulos com o scroll aplicado.
+    fn rects(&self) -> (Vec<RectF>, Vec<usize>, Vec<RectF>) {
+        let raw = layout(&self.root);
+        let parents = crate::layout::parents_of(&self.root);
+        let scrolled = crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls);
+        (raw, parents, scrolled)
+    }
+
+    /// Caret mais próximo de `local_x` no texto do TextInput `name`.
+    fn caret_at_x(&self, name: &str, local_x: f32) -> Option<usize> {
+        let prefix = format!("{name}:edit|");
+        let key = self.buffers.keys().find(|key| key.starts_with(&prefix))?;
+        let entry = self.buffers.get(key)?;
+        let mut best: Option<(f32, usize)> = None;
+        let mut pen = 0.0f32;
+        for run in entry.buffer.layout_runs() {
+            for glyph in run.glyphs {
+                let x = pen + glyph.x_offset;
+                for (offset, caret) in [(x, glyph.start), (x + glyph.w, glyph.end)] {
+                    let distance = (offset - local_x).abs();
+                    if best.is_none_or(|(best, _)| distance < best) {
+                        best = Some((distance, caret));
+                    }
+                }
+                pen = x + glyph.w;
+            }
+        }
+        best.map(|(_, caret)| caret)
+    }
+
     fn on_cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.last_position = position;
         let point = self.pointer_logical(position);
         let flat = widgets_of(&self.root);
-        let rects = layout(&self.root);
+        let (_raw, _parents, rects) = self.rects();
         let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, point);
+        // Arrasto sobre TextInput estende a seleção a partir da âncora.
+        if let Some(index) = self.inter.text_drag
+            && self.inter.focused == Some(index)
+            && flat[index].kind == crate::widget::WidgetKind::TextInput
+        {
+            let local_x = point.0 - rects[index].x;
+            if let Some(target) = self.caret_at_x(&flat[index].name, local_x) {
+                let anchor = self.inter.anchor;
+                self.inter.caret = target;
+                self.inter.selection = (anchor != target).then_some((anchor, target));
+                self.window.request_redraw();
+            }
+        }
         self.dispatch(fired);
+    }
+
+    fn on_wheel(&mut self, position: PhysicalPosition<f64>, delta: f64) {
+        let point = self.pointer_logical(position);
+        let flat = widgets_of(&self.root);
+        let (raw, parents, _scrolled) = self.rects();
+        let changed = interact::wheel(&mut self.inter, &flat, &raw, &parents, point, delta as f32);
+        if changed {
+            self.window.request_redraw();
+        }
     }
 
     fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
@@ -250,15 +330,32 @@ impl Runner {
             return;
         }
         let flat = widgets_of(&self.root);
-        let rects = layout(&self.root);
+        let (_raw, parents, rects) = self.rects();
         let point = self.pointer_logical(self.last_position);
         let fired = match state {
             ElementState::Pressed => {
-                interact::pointer_down(&mut self.inter, &flat, &rects, &self.app, point)
+                let fired =
+                    interact::pointer_down(&mut self.inter, &flat, &rects, &mut self.app, point);
+                // Clique posiciona o caret no ponto exato do texto.
+                if let Some(index) = self.inter.text_drag
+                    && self.inter.focused == Some(index)
+                {
+                    let local_x = point.0 - rects[index].x;
+                    if let Some(caret) = self.caret_at_x(&flat[index].name, local_x) {
+                        self.inter.caret = caret;
+                        self.inter.anchor = caret;
+                    }
+                }
+                fired
             }
-            ElementState::Released => {
-                interact::pointer_up(&mut self.inter, &flat, &rects, &mut self.app, point)
-            }
+            ElementState::Released => interact::pointer_up(
+                &mut self.inter,
+                &flat,
+                &rects,
+                &parents,
+                &mut self.app,
+                point,
+            ),
         };
         self.dispatch(fired);
     }
@@ -267,12 +364,81 @@ impl Runner {
         if input.state != ElementState::Pressed {
             return;
         }
+        let shift = self.shift;
+        let flat = widgets_of(&self.root);
+        // Tab/Shift+Tab funcionam mesmo sem foco anterior.
+        if input.logical_key == Key::Named(NamedKey::Tab) {
+            let fired = interact::tab_focus(&mut self.inter, &flat, &self.app, shift);
+            self.dispatch(fired);
+            return;
+        }
         let Some(index) = self.inter.focused else {
             return;
         };
-        let shift = self.shift;
-        let flat = widgets_of(&self.root);
         let widget = flat[index];
+        if self.ctrl {
+            let key = match &input.logical_key {
+                Key::Character(ch) => ch.to_lowercase(),
+                _ => String::new(),
+            };
+            match key.as_str() {
+                "a" => {
+                    let length = self
+                        .app
+                        .text(&widget.name)
+                        .map_or(0, |text| text.chars().count());
+                    self.inter.selection = (length > 0).then_some((0, length));
+                    self.inter.caret = length;
+                    self.window.request_redraw();
+                    return;
+                }
+                "c" | "x" => {
+                    if let Some(text) = interact::selected_text(&self.app, widget, &self.inter) {
+                        self.clipboard = self
+                            .clipboard
+                            .take()
+                            .or_else(|| arboard::Clipboard::new().ok());
+                        if let Some(clipboard) = self.clipboard.as_mut() {
+                            let _ = clipboard.set_text(text);
+                        }
+                    }
+                    if key == "x"
+                        && interact::delete_selection(&mut self.app, widget, &mut self.inter)
+                    {
+                        let fired = vec![Fired {
+                            widget: index,
+                            event: aether_core::EVENT_ON_CHANGE,
+                        }];
+                        self.dispatch(fired);
+                        return;
+                    }
+                    self.window.request_redraw();
+                    return;
+                }
+                "v" => {
+                    self.clipboard = self
+                        .clipboard
+                        .take()
+                        .or_else(|| arboard::Clipboard::new().ok());
+                    let pasted = self
+                        .clipboard
+                        .as_mut()
+                        .and_then(|clipboard| clipboard.get_text().ok());
+                    if let Some(text) = pasted {
+                        let fired = interact::type_text(
+                            &mut self.app,
+                            widget,
+                            &mut self.inter,
+                            index,
+                            &text,
+                        );
+                        self.dispatch(fired);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let fired: Vec<Fired> = if let Some(text) = input
             .text
             .as_deref()
@@ -381,23 +547,9 @@ impl Runner {
         let mut atlas = TextAtlas::new(&device, &queue, &cache, format);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
-        let quad_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("quad layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                // O vertex shader lê `u.viewport`; o fragment lê o resto.
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("quad pipeline layout"),
-            bind_group_layouts: &[Some(&quad_bind_layout)],
+            bind_group_layouts: &[],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -411,15 +563,53 @@ impl Runner {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 8,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 0,
-                        shader_location: 0,
-                    }],
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        }],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 96,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &[
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 0,
+                                shader_location: 1,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 16,
+                                shader_location: 2,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 32,
+                                shader_location: 3,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 48,
+                                shader_location: 4,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 64,
+                                shader_location: 5,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x4,
+                                offset: 80,
+                                shader_location: 6,
+                            },
+                        ],
+                    }),
+                ],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -469,7 +659,6 @@ impl Runner {
             atlas,
             text_renderer,
             quad_pipeline,
-            quad_bind_layout,
             corner_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("quad corners"),
                 contents: &corner_bytes,
@@ -498,8 +687,13 @@ impl Runner {
             },
         );
 
-        let rects = layout(&self.root);
-        let scene: Scene = scene::build(&self.root, &rects, &self.app, &self.inter);
+        let rects = {
+            let raw = layout(&self.root);
+            let parents = crate::layout::parents_of(&self.root);
+            crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls)
+        };
+        let flat = widgets_of(&self.root);
+        let scene: Scene = scene::build(&self.root, &flat, &rects, &self.app, &self.inter);
 
         for spec in scene.texts.iter() {
             let key = text_key(spec);
@@ -535,8 +729,8 @@ impl Runner {
         }
 
         let mut areas: Vec<TextArea<'_>> = Vec::new();
-        let mut caret_quads = Vec::new();
-        for spec in scene.texts.iter() {
+        let mut caret_quads: Vec<(scene::Quad, Option<RectF>)> = Vec::new();
+        for (spec, clip) in scene.texts.iter().zip(&scene.text_clips) {
             let entry = self.buffers.get(&text_key(spec)).expect("buffer de texto");
             let line_width = entry
                 .buffer
@@ -553,32 +747,70 @@ impl Runner {
             } else {
                 spec.rect.y + (spec.rect.height - spec.size * 1.35) / 2.0
             };
+            // Realce da seleção do TextInput focado, desenhado atrás do texto.
+            if let Some((start, end)) = self.inter.selection
+                && self
+                    .inter
+                    .focused
+                    .is_some_and(|i| format!("{}:edit", flat[i].name) == spec.key)
+            {
+                let (a, b) = (start.min(end), start.max(end));
+                let x0 = caret_offset(&entry.buffer, a, line_width);
+                let x1 = caret_offset(&entry.buffer, b, line_width);
+                if x1 > x0 {
+                    caret_quads.push((
+                        scene::Quad {
+                            rect: RectF::new(
+                                left + x0,
+                                spec.rect.y + 4.0,
+                                x1 - x0,
+                                spec.rect.height - 8.0,
+                            ),
+                            fill: scene::SELECTED,
+                            radius: 2.0,
+                            border_width: 0.0,
+                            border: scene::TRANSPARENT,
+                            shape: Shape::Rect,
+                        },
+                        *clip,
+                    ));
+                }
+            }
             if let Some(caret) = spec.caret {
                 let offset = caret_offset(&entry.buffer, caret, line_width);
-                caret_quads.push(scene::Quad {
-                    rect: RectF::new(
-                        spec.rect.x + offset,
-                        spec.rect.y + 4.0,
-                        2.0,
-                        spec.rect.height - 8.0,
-                    ),
-                    fill: scene::ACCENT,
-                    radius: 0.0,
-                    border_width: 0.0,
-                    border: scene::TRANSPARENT,
-                    shape: Shape::Rect,
-                });
+                caret_quads.push((
+                    scene::Quad {
+                        rect: RectF::new(
+                            spec.rect.x + offset,
+                            spec.rect.y + 4.0,
+                            2.0,
+                            spec.rect.height - 8.0,
+                        ),
+                        fill: scene::ACCENT,
+                        radius: 0.0,
+                        border_width: 0.0,
+                        border: scene::TRANSPARENT,
+                        shape: Shape::Rect,
+                    },
+                    *clip,
+                ));
             }
+            let bounds = clip.map_or(spec.rect, |clip| RectF {
+                x: spec.rect.x.max(clip.x),
+                y: spec.rect.y.max(clip.y),
+                width: (spec.rect.right().min(clip.right()) - spec.rect.x.max(clip.x)).max(0.0),
+                height: (spec.rect.bottom().min(clip.bottom()) - spec.rect.y.max(clip.y)).max(0.0),
+            });
             areas.push(TextArea {
                 buffer: &entry.buffer,
                 left: left * scale,
                 top: top * scale,
                 scale,
                 bounds: TextBounds {
-                    left: (spec.rect.x * scale) as i32,
-                    top: (spec.rect.y * scale) as i32,
-                    right: (spec.rect.right() * scale) as i32,
-                    bottom: (spec.rect.bottom() * scale) as i32,
+                    left: (bounds.x * scale) as i32,
+                    top: (bounds.y * scale) as i32,
+                    right: (bounds.right() * scale) as i32,
+                    bottom: (bounds.bottom() * scale) as i32,
                 },
                 default_color: GlyphColor::rgb(255, 255, 255),
                 custom_glyphs: &[],
@@ -641,48 +873,31 @@ impl Runner {
                 multiview_mask: None,
             });
             let viewport = [size.width as f32, size.height as f32, 0.0, 0.0];
-            let mut quads = scene.quads.clone();
-            quads.extend(caret_quads);
-            for quad in quads {
-                let uniforms = QuadUniforms::new(
-                    [
-                        quad.rect.x * scale,
-                        quad.rect.y * scale,
-                        quad.rect.width * scale,
-                        quad.rect.height * scale,
-                    ],
-                    quad.radius * scale,
-                    quad.border_width * scale,
-                    match quad.shape {
-                        Shape::Rect => 0.0,
-                        Shape::Circle => 1.0,
-                        Shape::TriangleDown => 2.0,
-                        Shape::TriangleUp => 3.0,
-                    },
-                    quad.fill,
-                    quad.border,
-                    viewport,
-                );
+            let mut instances: Vec<f32> = Vec::new();
+            for (quad, clip) in scene.quads.iter().zip(&scene.quad_clips) {
+                quad_instance(quad, *clip, scale, viewport, &mut instances);
+            }
+            for (quad, clip) in &caret_quads {
+                quad_instance(quad, *clip, scale, viewport, &mut instances);
+            }
+            let count = instances.len() / 24;
+            if count > 0 {
+                let bytes: Vec<u8> = instances
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
                 let buffer = gpu
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: &uniforms.bytes(),
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        label: Some("quad instances"),
+                        contents: &bytes,
+                        usage: wgpu::BufferUsages::VERTEX,
                     });
-                let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &gpu.quad_bind_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                });
                 pass.set_pipeline(&gpu.quad_pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
                 pass.set_vertex_buffer(0, gpu.corner_buffer.slice(..));
+                pass.set_vertex_buffer(1, buffer.slice(..));
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-                pass.draw_indexed(0..6, 0, 0..1);
+                pass.draw_indexed(0..6, 0, 0..count as u32);
             }
             if let Err(error) = gpu
                 .text_renderer
@@ -712,8 +927,8 @@ impl ApplicationHandler for Application {
         let attributes = Window::default_attributes()
             .with_title(self.title.clone())
             .with_inner_size(Size::Logical(LogicalSize::new(
-                (root.width.max(240.0) + 16.0) as f64,
-                (root.height.max(320.0) + 16.0) as f64,
+                root.width.max(240.0) as f64,
+                root.height.max(320.0) as f64,
             )));
         let window = Arc::new(event_loop.create_window(attributes).expect("janela winit"));
         self.runner = Some(Runner::new(root, window));
@@ -734,9 +949,18 @@ impl ApplicationHandler for Application {
             WindowEvent::RedrawRequested => runner.draw(),
             WindowEvent::CursorMoved { position, .. } => runner.on_cursor_moved(position),
             WindowEvent::MouseInput { state, button, .. } => runner.on_mouse_button(state, button),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let amount = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, lines) => -f64::from(lines) * 40.0,
+                    winit::event::MouseScrollDelta::PixelDelta(position) => -position.y,
+                };
+                let position = runner.last_position;
+                runner.on_wheel(position, amount);
+            }
             WindowEvent::KeyboardInput { event, .. } => runner.on_keyboard(event),
             WindowEvent::ModifiersChanged(modifiers) => {
-                runner.shift = modifiers.state().shift_key()
+                runner.shift = modifiers.state().shift_key();
+                runner.ctrl = modifiers.state().control_key();
             }
             WindowEvent::Ime(Ime::Commit(text)) => runner.on_ime(text),
             _ => {}

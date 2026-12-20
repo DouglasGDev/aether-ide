@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 aether-core = { path = "../aether-core" }
+arboard = "3"
 glyphon = "0.12"
 pollster = "0.4"
 taffy = "0.17"

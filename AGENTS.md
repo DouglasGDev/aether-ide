@@ -70,7 +70,7 @@ aether-ide/
 |------|--------|-----------|--------|
 | 1 | `fase/1-design-model` | Design Model + Designer mínimo | implementado e validado — quatro componentes, inspector, undo/redo e arquivos |
 | 2 | `fase/2-codegen` | Code Generator | implementado e validado — geração de `Cargo.toml`/`main.rs`/`ui.rs`, mesclagem preservando `handlers.rs` do usuário, Ctrl+G e janela Ver código (F12) no IDE, runtime desktop eframe com render nativo da tela gerada; wgpu próprio segue na Fase 3 |
-| 3 | `fase/3-runtime-desktop` | Runtime desktop (Taffy + wgpu) | implementado e validado — layout Taffy com coordenadas de tela, renderer wgpu 30 + glyphon (quads SDF com bordas/radius, texto com wrap e caret), hit-test/hover/foco, TextInput com cursor/seleção/teclado/IME, barra de status; janela nativa verificada com app de exemplo (clique, checkbox, slider drag, digitação e Enter→on_submit) |
+| 3 | `fase/3-runtime-desktop` | Runtime desktop (Taffy + wgpu) | implementado e validado — layout Taffy com coordenadas de tela, renderer wgpu 30 + glyphon com quads instanciados num único draw (SDF com bordas/radius e recorte por shader), ScrollView com wheel e clip, ComboBox dropdown, grupos de RadioButton, TextInput com caret por clique, seleção por arrasto com realce e clipboard Ctrl+A/C/X/V, navegação por Tab, barra de status; janela nativa verificada com app de exemplo (clique, checkbox, slider drag, digitação e Enter→on_submit) |
 | 4 | `fase/4-android` | Runtime Android | pendente |
 | 5 | `fase/5-ios` | Runtime iOS | pendente |
 | 6 | `fase/6-componentes-delphi` | Widgets avançados (catálogo Delphi) + polish | implementado; gates verdes; validação nativa completa (previews, caption/txt do GroupBox/Memo, toggle+undo, cancel-drag) |

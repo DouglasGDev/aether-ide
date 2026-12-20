@@ -54,6 +54,10 @@ pub struct TextSpec {
 pub struct Scene {
     pub quads: Vec<Quad>,
     pub texts: Vec<TextSpec>,
+    /// Região de recorte (ScrollView) correspondente a cada quad/texto;
+    /// `None` significa tela inteira.
+    pub quad_clips: Vec<Option<RectF>>,
+    pub text_clips: Vec<Option<RectF>>,
 }
 
 pub fn rgba(color: Color) -> [f32; 4] {
@@ -462,23 +466,83 @@ fn walk(
     rects: &[RectF],
     app: &App,
     inter: &Interaction,
+    clip: Option<RectF>,
 ) -> usize {
     build_scene(scene, widget, index, rects[index], app, inter);
+    scene.quad_clips.resize(scene.quads.len(), clip);
+    scene.text_clips.resize(scene.texts.len(), clip);
     let mut cursor = index + 1;
     for child in &widget.children {
-        cursor = walk(scene, child, cursor, rects, app, inter);
+        let child_clip = if widget.kind == WidgetKind::ScrollView {
+            Some(rects[index])
+        } else {
+            clip
+        };
+        cursor = walk(scene, child, cursor, rects, app, inter, child_clip);
     }
     cursor
 }
 
-/// Monta a cena completa: componentes na ordem de pintura + barra de status
-/// com a mensagem do `App`, se houver.
-pub fn build(root: &Widget, rects: &[RectF], app: &App, inter: &Interaction) -> Scene {
+/// Monta a cena completa: componentes na ordem de pintura, lista suspensa
+/// aberta do ComboBox e barra de status com a mensagem do `App`, se houver.
+pub fn build(
+    root: &Widget,
+    widgets: &[&Widget],
+    rects: &[RectF],
+    app: &App,
+    inter: &Interaction,
+) -> Scene {
     let mut scene = Scene::default();
-    walk(&mut scene, root, 0, rects, app, inter);
+    walk(&mut scene, root, 0, rects, app, inter, None);
+    if let Some(combo) = inter.combo_open {
+        let widget = widgets[combo];
+        let popup = crate::interact::popup_rect(&rects[combo], &widget.props.items);
+        scene.quads.push(Quad {
+            rect: popup,
+            fill: SURFACE,
+            radius: 4.0,
+            border_width: 1.0,
+            border: BORDER,
+            shape: Shape::Rect,
+        });
+        scene.quad_clips.push(None);
+        let selected = app
+            .state
+            .get(&widget.name)
+            .map_or(widget.props.selected, |s| s.selected);
+        for (row, item) in widget.props.items.iter().enumerate() {
+            let row_rect = RectF::new(
+                popup.x,
+                popup.y + row as f32 * crate::interact::POPUP_ROW,
+                popup.width,
+                crate::interact::POPUP_ROW,
+            );
+            if row == selected {
+                scene.quads.push(quad(row_rect, SELECTED));
+                scene.quad_clips.push(None);
+            }
+            scene.texts.push(TextSpec {
+                key: format!("{}:popup{}", widget.name, row),
+                rect: RectF::new(
+                    row_rect.x + 10.0,
+                    row_rect.y,
+                    row_rect.width - 20.0,
+                    row_rect.height,
+                ),
+                text: item.clone(),
+                size: widget.props.font_size,
+                color: rgba(widget.props.foreground),
+                center: false,
+                wrap: false,
+                caret: None,
+            });
+            scene.text_clips.push(None);
+        }
+    }
     if let Some(message) = app.message.as_deref() {
         let bar = RectF::new(0.0, rects[0].height - 32.0, rects[0].width, 32.0);
         scene.quads.push(quad(bar, [0.125, 0.165, 0.196, 0.95]));
+        scene.quad_clips.push(None);
         scene.texts.push(TextSpec {
             key: "status".to_string(),
             rect: RectF::new(bar.x + 12.0, bar.y + 6.0, bar.width - 24.0, 20.0),
@@ -489,6 +553,7 @@ pub fn build(root: &Widget, rects: &[RectF], app: &App, inter: &Interaction) -> 
             wrap: false,
             caret: None,
         });
+        scene.text_clips.push(None);
     }
     scene
 }

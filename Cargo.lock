@@ -170,6 +170,7 @@ name = "aether-runtime"
 version = "0.1.0"
 dependencies = [
  "aether-core",
+ "arboard",
  "glyphon",
  "pollster",
  "taffy",
