@@ -1,6 +1,8 @@
 use aether_core::{
-    Color, ComponentId, ComponentNode, ComponentType, Dimension, EventHandler, PropertyValue,
-    RUNTIME_EVENTS, supported_events_for,
+    Color, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
+    PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
+    builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
+    parse_class_list, supported_events_for,
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
@@ -8,12 +10,47 @@ use aether_widgets::ui::{
 };
 use egui::{Response, RichText, Ui};
 
-/// Abas do Object Inspector no estilo Delphi: Propriedades e Eventos.
+/// Abas do Object Inspector no estilo Delphi: Propriedades, Estilo e Eventos.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     #[default]
     Properties,
+    Style,
     Events,
+}
+
+/// O que a aba de estilo precisa do documento: resolver a cascata do rascunho e
+/// saber que tokens existem. Monta-se uma vez por pintura do inspetor.
+pub struct StyleHints<'a> {
+    resolver: StyleResolver<'a>,
+    extras: Vec<String>,
+    presets: Vec<String>,
+}
+
+impl<'a> StyleHints<'a> {
+    pub fn new(doc: &'a DesignDocument) -> Self {
+        Self {
+            resolver: StyleResolver::new(&doc.theme, &doc.styles, doc.mode),
+            extras: document_utility_suggestions(&doc.theme),
+            presets: class_names(&doc.styles),
+        }
+    }
+
+    /// Sugestões que começam com o pedaço digitado, mais curtas primeiro.
+    fn completions(&self, partial: &str) -> Vec<String> {
+        if partial.is_empty() {
+            return Vec::new();
+        }
+        let mut hits: Vec<String> = builtin_utility_suggestions()
+            .iter()
+            .chain(self.extras.iter())
+            .filter(|token| token.starts_with(partial) && token.as_str() != partial)
+            .cloned()
+            .collect();
+        hits.sort_by_key(|token| (token.len(), token.clone()));
+        hits.truncate(9);
+        hits
+    }
 }
 
 #[derive(Default)]
@@ -44,6 +81,7 @@ impl ObjectInspector {
         ui: &mut Ui,
         node: Option<&ComponentNode>,
         is_root: bool,
+        hints: &StyleHints<'_>,
     ) -> Vec<ComponentNode> {
         let mut updates = Vec::new();
         if self.draft.as_ref().map(|draft| draft.id) != node.map(|node| node.id)
@@ -86,6 +124,13 @@ impl ObjectInspector {
                     .clicked()
                 {
                     new_tab = InspectorTab::Properties;
+                }
+                if ui
+                    .selectable_label(tab == InspectorTab::Style, "Estilo")
+                    .on_hover_text("Classes utilitárias e o estilo que resulta da cascata")
+                    .clicked()
+                {
+                    new_tab = InspectorTab::Style;
                 }
                 if ui
                     .selectable_label(tab == InspectorTab::Events, "Eventos")
@@ -177,6 +222,186 @@ impl ObjectInspector {
                                 commit |= response.lost_focus() || response.drag_stopped();
                             }
                         }
+                    }
+                }
+                InspectorTab::Style => {
+                    section(ui, "CLASSES");
+                    let mut text = format_class_list(&draft.classes);
+                    let response = text_field(ui, &mut text, "classes").on_hover_text(
+                        "Tokens separados por espaço, como no Tailwind: bg-blue-600 rounded-lg p-4. Prefixos hover:, pressed:, focus: e disabled: criam variantes.",
+                    );
+                    if response.changed() {
+                        draft.classes = parse_class_list(&text);
+                        changed = true;
+                    }
+                    commit |= response.lost_focus();
+                    let partial = text.rsplit(' ').next().unwrap_or("").to_string();
+                    let options = if response.has_focus() {
+                        hints.completions(&partial)
+                    } else {
+                        Vec::new()
+                    };
+                    if !options.is_empty() {
+                        let mut picked: Option<String> = None;
+                        egui::containers::popup::popup_below_widget(
+                            ui,
+                            ui.id().with("class-complete"),
+                            &response,
+                            egui::containers::popup::PopupCloseBehavior::CloseOnClick,
+                            |ui| {
+                                ui.set_min_width(response.rect.width().max(190.0));
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                for option in &options {
+                                    if ui
+                                        .selectable_label(
+                                            false,
+                                            RichText::new(option).monospace().size(12.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        picked = Some(option.clone());
+                                    }
+                                }
+                            },
+                        );
+                        if let Some(option) = picked {
+                            let head = text.len() - partial.len();
+                            text.truncate(head);
+                            text.push_str(&option);
+                            text.push(' ');
+                            draft.classes = parse_class_list(&text);
+                            changed = true;
+                            commit = true;
+                            response.request_focus();
+                        }
+                    }
+                    let resolution = hints.resolver.resolve_node(draft);
+                    if !resolution.unknown.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "não reconhece: {}",
+                                resolution.unknown.join(", ")
+                            ))
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(206, 78, 64)),
+                        );
+                    }
+                    if !hints.presets.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("Clique para aplicar uma classe nomeada:")
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for preset in &hints.presets {
+                                let used = draft
+                                    .classes
+                                    .iter()
+                                    .any(|class| class.trim() == preset.as_str());
+                                let label = if used {
+                                    format!("✓ {preset}")
+                                } else {
+                                    preset.clone()
+                                };
+                                if ui
+                                    .small_button(RichText::new(label).monospace().size(11.0))
+                                    .on_hover_text(if used {
+                                        "Tira esta classe do componente"
+                                    } else {
+                                        "Aplica esta classe ao componente"
+                                    })
+                                    .clicked()
+                                {
+                                    if used {
+                                        draft.classes.retain(|class| {
+                                            class.trim() != preset.as_str()
+                                        });
+                                    } else {
+                                        draft.classes.push(preset.clone());
+                                    }
+                                    changed = true;
+                                    commit = true;
+                                }
+                            }
+                        });
+                    }
+                    section(ui, "RESOLVIDO");
+                    let base = &resolution.state.base;
+                    draw_style_swatch(ui, base);
+                    for (label, value) in [
+                        ("fundo", color_hex(base.background)),
+                        ("texto", color_hex(base.foreground)),
+                        ("destaque", color_hex(base.accent)),
+                        ("raio", format!("{:.0} px", base.radius)),
+                        (
+                            "borda",
+                            if base.border_width > 0.0 {
+                                format!("{:.1} px · {}", base.border_width, color_hex(base.border_color))
+                            } else {
+                                "nenhuma".into()
+                            },
+                        ),
+                        (
+                            "padding",
+                            format!(
+                                "{} {} {} {}",
+                                base.padding.top, base.padding.right, base.padding.bottom, base.padding.left
+                            ),
+                        ),
+                        (
+                            "fonte",
+                            format!("{:.0} px · {}", base.font_size, base.font_weight.value()),
+                        ),
+                        (
+                            "sombra",
+                            if base.shadow.blur > 0.0 {
+                                format!("{} px", base.shadow.blur)
+                            } else {
+                                "nenhuma".into()
+                            },
+                        ),
+                        ("opacidade", format!("{:.0}%", base.opacity * 100.0)),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(label).size(12.0).color(MUTED));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(value).monospace().size(11.0).color(TEXT),
+                                    );
+                                },
+                            );
+                        });
+                    }
+                    section(ui, "ESTADOS");
+                    for (label, variant) in [
+                        ("normal", Variant::Base),
+                        ("hover", Variant::Hover),
+                        ("pressionado", Variant::Pressed),
+                        ("foco", Variant::Focus),
+                        ("desabilitado", Variant::Disabled),
+                    ] {
+                        let style = resolution.state.get(variant);
+                        ui.horizontal(|ui| {
+                            draw_mini_swatch(ui, style);
+                            ui.label(RichText::new(label).size(12.0).color(TEXT));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(if style == base {
+                                            "herda"
+                                        } else {
+                                            "próprio"
+                                        })
+                                        .size(11.0)
+                                        .color(if style == base { MUTED } else { ACCENT }),
+                                    );
+                                },
+                            );
+                        });
                     }
                 }
                 InspectorTab::Events => {
@@ -385,6 +610,96 @@ fn read_only_field(ui: &mut Ui, text: &str) {
         ui.set_width(width);
         ui.add(egui::Label::new(RichText::new(text).size(13.0).color(MUTED)).wrap());
     });
+}
+
+/// Cor do estilo com a opacidade do próprio estilo já aplicada.
+fn style_color(color: &Color, opacity: f32) -> egui::Color32 {
+    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a * opacity.clamp(0.0, 1.0)),
+    )
+}
+
+/// Retângulo com a roupa do estilo: sombra, fundo, raio e borda — as mesmas
+/// regras do canvas e do runtime, para a amostra não mentir.
+fn paint_style_rect(painter: &egui::Painter, rect: egui::Rect, style: &ResolvedStyle) {
+    let radius = style
+        .radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    if style.shadow.blur > 0.0 && style.shadow.color.a > 0.01 {
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [
+                    style.shadow.offset_x.round().clamp(-127.0, 127.0) as i8,
+                    style.shadow.offset_y.round().clamp(-127.0, 127.0) as i8,
+                ],
+                blur: style.shadow.blur.round().clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: style_color(&style.shadow.color, style.opacity),
+            }
+            .as_shape(rect, radius),
+        );
+    }
+    painter.rect_filled(rect, radius, style_color(&style.background, style.opacity));
+    if style.border_width > 0.1 {
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(
+                style.border_width,
+                style_color(&style.border_color, style.opacity),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+fn draw_style_swatch(ui: &mut Ui, style: &ResolvedStyle) {
+    let width = ui.available_width().min(200.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, CANVAS);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let box_rect = egui::Rect::from_min_size(
+        rect.min + egui::vec2(5.0, 5.0),
+        egui::vec2(64.0, (rect.height() - 10.0).max(12.0)),
+    );
+    paint_style_rect(painter, box_rect, style);
+    let pad = style.padding.left.max(4.0);
+    painter.text(
+        box_rect.left_center() + egui::vec2(pad, 0.0),
+        egui::Align2::LEFT_CENTER,
+        "Aa",
+        egui::FontId::proportional((style.font_size * 0.7).clamp(9.0, 22.0)),
+        style_color(&style.foreground, style.opacity),
+    );
+    let label = if style.font_weight.value() >= 600 {
+        "negrito"
+    } else {
+        "peso normal"
+    };
+    painter.text(
+        rect.right_center() + egui::vec2(-6.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        format!("{:.0} px · {}", style.font_size, label),
+        egui::FontId::proportional(11.0),
+        MUTED,
+    );
+}
+
+fn draw_mini_swatch(ui: &mut Ui, style: &ResolvedStyle) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 18.0), egui::Sense::hover());
+    paint_style_rect(ui.painter(), rect.shrink(1.0), style);
 }
 
 fn record_edit(response: &Response, changed: &mut bool, commit: &mut bool) {
@@ -653,6 +968,47 @@ mod tests {
                 PropertyValue::String("x".into())
             )),
             "#7/text"
+        );
+    }
+
+    #[test]
+    fn autocomplete_da_escala_padrao_e_dos_nomes_do_documento() {
+        let plain = DesignDocument::default();
+        let hints = StyleHints::new(&plain);
+        assert!(
+            hints
+                .completions("bg-blue-6")
+                .contains(&"bg-blue-600".into())
+        );
+        assert!(hints.completions("").is_empty());
+        assert!(
+            !hints
+                .completions("bg-blue-600")
+                .contains(&"bg-blue-600".to_string()),
+            "o token já completo não deve aparecer"
+        );
+        let mut doc = DesignDocument::default();
+        doc.theme.set_color("marrom", Color::rgb(0.5, 0.3, 0.1));
+        let hints = StyleHints::new(&doc);
+        assert!(hints.completions("bg-marr").contains(&"bg-marrom".into()));
+        assert_eq!(hints.completions("bg-marr").len(), 1);
+        assert!(hints.presets.iter().any(|p| p == "btn-primary"));
+    }
+
+    #[test]
+    fn amostra_aplica_a_opacidade_do_estilo() {
+        let style = ResolvedStyle {
+            opacity: 0.5,
+            background: Color::rgb(1.0, 0.0, 0.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            style_color(&style.background, style.opacity),
+            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128)
+        );
+        assert_eq!(
+            style_color(&Color::rgb(0.0, 0.0, 0.0), 1.0),
+            egui::Color32::from_rgb(0, 0, 0)
         );
     }
 }

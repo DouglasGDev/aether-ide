@@ -717,14 +717,25 @@ impl Theme {
             .or_else(|| builtin_shadows().get(name).copied())
     }
 
+    /// Nomes de raio conhecidos pela cascata, escala embutida + documento.
+    pub fn radius_names(&self) -> Vec<String> {
+        merged_keys(builtin_radii(), &self.radii)
+    }
+
+    /// Nomes de tamanho de fonte conhecidos, escala embutida + documento.
+    pub fn font_size_names(&self) -> Vec<String> {
+        merged_keys(builtin_font_sizes(), &self.font_sizes)
+    }
+
+    /// Nomes de sombra conhecidos, escala embutida + documento.
+    pub fn shadow_names(&self) -> Vec<String> {
+        merged_keys(builtin_shadows(), &self.shadows)
+    }
+
     /// Nomes de cor conhecidos, para o autocomplete do inspector.
     pub fn color_names(&self, mode: ThemeMode) -> Vec<String> {
-        let mut names: Vec<String> = builtin_light().keys().cloned().collect();
-        for name in builtin_dark().keys() {
-            if !names.iter().any(|existing| existing == name) {
-                names.push(name.clone());
-            }
-        }
+        let builtin = merged_keys(builtin_light(), builtin_dark());
+        let mut names = builtin;
         let extra = if mode == ThemeMode::Dark {
             &self.dark_colors
         } else {
@@ -738,6 +749,130 @@ impl Theme {
         names.sort();
         names
     }
+}
+
+/// União de duas escalas nomeadas, sem repetição e em ordem estável.
+fn merged_keys<T>(base: &BTreeMap<String, T>, extra: &BTreeMap<String, T>) -> Vec<String> {
+    let mut names: Vec<String> = base.keys().cloned().collect();
+    for name in extra.keys() {
+        if !names.iter().any(|existing| existing == name) {
+            names.push(name.clone());
+        }
+    }
+    names.sort();
+    names
+}
+
+const COLOR_HEADS: [&str; 4] = ["bg", "text", "accent", "border"];
+const WEIGHTS: [&str; 8] = [
+    "thin",
+    "light",
+    "normal",
+    "medium",
+    "semibold",
+    "bold",
+    "extrabold",
+    "black",
+];
+const PADDING_SIDES: [&str; 7] = ["p", "px", "py", "pt", "pr", "pb", "pl"];
+const PADDING_STEPS: [&str; 17] = [
+    "0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "5", "6", "8", "10", "12", "16", "20",
+    "24",
+];
+const OPACITIES: [u32; 14] = [0, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 100];
+
+/// Expande escalas nomeadas nos tokens concretos que `parse_utility` aceita.
+fn tokens_for(
+    colors: &[String],
+    radii: &[String],
+    font_sizes: &[String],
+    shadows: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in colors {
+        for head in COLOR_HEADS {
+            out.push(format!("{head}-{name}"));
+        }
+    }
+    for name in font_sizes {
+        out.push(format!("text-{name}"));
+    }
+    for weight in WEIGHTS {
+        out.push(format!("font-{weight}"));
+    }
+    out.push("rounded".into());
+    for name in radii {
+        out.push(format!("rounded-{name}"));
+    }
+    out.push("border".into());
+    out.push("border-none".into());
+    for width in 1..=8 {
+        out.push(format!("border-{width}"));
+    }
+    out.push("shadow".into());
+    for name in shadows {
+        out.push(format!("shadow-{name}"));
+    }
+    for percent in OPACITIES {
+        out.push(format!("opacity-{percent}"));
+    }
+    for side in PADDING_SIDES {
+        out.push(format!("{side}-px"));
+        for step in PADDING_STEPS {
+            out.push(format!("{side}-{step}"));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Tokens da escala padrão, construídos uma vez — é o grosso do autocomplete.
+pub fn builtin_utility_suggestions() -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        tokens_for(
+            &merged_keys(builtin_light(), builtin_dark()),
+            &builtin_radii().keys().cloned().collect::<Vec<_>>(),
+            &builtin_font_sizes().keys().cloned().collect::<Vec<_>>(),
+            &builtin_shadows().keys().cloned().collect::<Vec<_>>(),
+        )
+    })
+}
+
+/// Nomes que um documento acrescenta a uma escala embutida.
+fn fresh_names<T>(extra: &BTreeMap<String, T>, builtin: &BTreeMap<String, T>) -> Vec<String> {
+    let mut names: Vec<String> = extra
+        .keys()
+        .filter(|name| !builtin.contains_key(*name))
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// Tokens que só existem porque este documento batizou um nome novo.
+pub fn document_utility_suggestions(theme: &Theme) -> Vec<String> {
+    let mut colors: Vec<String> = theme
+        .colors
+        .keys()
+        .chain(theme.dark_colors.keys())
+        .filter(|name| !builtin_light().contains_key(*name) && !builtin_dark().contains_key(*name))
+        .cloned()
+        .collect();
+    colors.sort();
+    colors.dedup();
+    tokens_for(
+        &colors,
+        &fresh_names(&theme.radii, builtin_radii()),
+        &fresh_names(&theme.font_sizes, builtin_font_sizes()),
+        &fresh_names(&theme.shadows, builtin_shadows()),
+    )
+}
+
+/// Nomes de classe nomeada que o autor pode usar: as do documento e os presets.
+pub fn class_names(sheet: &StyleSheet) -> Vec<String> {
+    merged_keys(&builtin_presets().classes, &sheet.classes)
 }
 
 /// Remove prefixos de variante (`hover:`, `dark:hover:` …) e devolve o corpo.
@@ -1821,5 +1956,61 @@ mod tests {
         let reloaded = crate::DesignDocument::from_ron(&with_classes.to_ron().unwrap()).unwrap();
         assert_eq!(reloaded.root.classes, vec!["bg-blue-600", "p-4"]);
         assert_eq!(reloaded.styles.get("card").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn catalogo_de_tokens_para_o_autocomplete() {
+        let all = builtin_utility_suggestions();
+        for wanted in [
+            "bg-blue-600",
+            "text-primary",
+            "accent-danger",
+            "border-gray-300",
+            "text-xs",
+            "font-bold",
+            "rounded-lg",
+            "rounded-full",
+            "p-4",
+            "px-2",
+            "shadow-md",
+            "opacity-50",
+            "border-2",
+        ] {
+            assert!(all.iter().any(|token| token == wanted), "faltou {wanted}");
+        }
+        let mut doc = Theme::default();
+        doc.set_color("marrom", Color::rgb(0.55, 0.35, 0.17));
+        doc.set_radius("bolha", 30.0);
+        let extras = document_utility_suggestions(&doc);
+        assert!(extras.contains(&"bg-marrom".to_string()));
+        assert!(extras.contains(&"rounded-bolha".to_string()));
+        // a escala padrão não se repete na lista do documento
+        assert!(!extras.contains(&"bg-blue-600".to_string()));
+        assert!(class_names(&StyleSheet::default()).contains(&"btn-primary".to_string()));
+    }
+
+    #[test]
+    fn todo_token_sugerado_resolve_de_verdade() {
+        let mut doc = Theme::default();
+        doc.set_color("marrom", Color::rgb(0.55, 0.35, 0.17));
+        doc.set_radius("bolha", 30.0);
+        doc.set_shadow("dura", Shadow::new(2.0, 2.0, 0.5));
+        doc.set_font_size("gigante", 64.0);
+        let sheet = StyleSheet::default();
+        let resolver = StyleResolver::new(&doc, &sheet, ThemeMode::Light);
+        let mut tokens: Vec<String> = builtin_utility_suggestions().to_vec();
+        tokens.extend(document_utility_suggestions(&doc));
+        assert!(tokens.len() > 400);
+        for token in &tokens {
+            let found = resolver.resolve_style(
+                &crate::ComponentType::Container,
+                &cls(token),
+                &StyleDecl::default(),
+            );
+            assert!(
+                found.unknown.is_empty(),
+                "token sugerido não resolve: {token}"
+            );
+        }
     }
 }

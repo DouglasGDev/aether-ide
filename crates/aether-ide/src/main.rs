@@ -927,7 +927,11 @@ impl eframe::App for AetherIde {
                         .selection
                         .primary()
                         .and_then(|id| self.doc.root.find(id));
-                    for update in self.inspector.draw(ui, node, is_root) {
+                    let updates = {
+                        let hints = aether_inspector::StyleHints::new(&self.doc);
+                        self.inspector.draw(ui, node, is_root, &hints)
+                    };
+                    for update in updates {
                         self.history
                             .execute(Box::new(UpdateComponentCommand::new(update)), &mut self.doc);
                     }
