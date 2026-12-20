@@ -21,7 +21,7 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 ## Fluxo de trabalho
 
 1. **Arraste** componentes da biblioteca para a prancheta (snap de 8 px, réguas, zoom).
-2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`.
+2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; a aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
 3. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
 4. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs` e `src/handlers.rs`.
 5. **`cargo run`** no projeto gerado abre a tela no runtime nativo, com os handlers ligados.
@@ -44,6 +44,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 |------|--------|
 | Design Model (documento RON, propriedades tipadas, undo/redo) | ✅ |
 | Designer visual (canvas, palette, inspector, árvore, snap, zoom) | ✅ |
+| Customização estilo Delphi (abas Propriedades/Eventos, multi-seleção Ctrl+clique, alinhar/distribuir, Opções persistidas, ordem de tabulação) | ✅ |
 | Codegen (`ui.rs`/`main.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
 | Janela "Ver código" com `handlers.rs` editável e `ui.rs` somente leitura | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
