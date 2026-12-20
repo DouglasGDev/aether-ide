@@ -1,6 +1,6 @@
 use aether_core::{
     AddComponentCommand, CommandHistory, ComponentId, ComponentNode, ComponentType, DesignDocument,
-    Dimension, PropertyValue, UpdateComponentCommand,
+    Dimension, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -9,6 +9,12 @@ use aether_widgets::{
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::selection::Selection;
+
+/// Mesmas opacidades do `scene` do runtime: traços secundários/placeholder e a
+/// linha selecionada da lista. Iguais nos dois lados é o que faz a prancheta
+/// parecer o app executado.
+const FAINT: f32 = 0.5;
+const TINT: f32 = 0.24;
 
 /// Preferências do designer persistidas pelo IDE (Tools → Options do Delphi).
 #[derive(Debug, Clone)]
@@ -149,6 +155,8 @@ impl DesignerCanvas {
             &mut placed,
         );
         let painter = ui.painter_at(canvas);
+        let resolver = StyleResolver::new(&doc.theme, &doc.styles, doc.mode);
+        let paper = canvas_color(&resolver.resolve_node(&doc.root).state.base.background, 1.0);
         painter.add(
             egui::epaint::Shadow {
                 offset: [0, 3],
@@ -158,7 +166,7 @@ impl DesignerCanvas {
             }
             .as_shape(form, 2.0),
         );
-        painter.rect_filled(form, 2.0, Color32::WHITE);
+        painter.rect_filled(form, 2.0, paper);
         painter.rect_stroke(form, 2.0, Stroke::new(1.0, BORDER), StrokeKind::Outside);
         painter.text(
             form.min - Vec2::new(0.0, 12.0),
@@ -219,11 +227,19 @@ impl DesignerCanvas {
                 .filter(|g| g.preview.id == item.id)
                 .map(|g| &g.preview)
                 .unwrap_or_else(|| doc.root.find(item.id).unwrap());
+            let disabled = node.properties.get("enabled") == Some(&PropertyValue::Boolean(false));
+            let resolution = resolver.resolve_node(node);
+            let state = &resolution.state;
             draw_widget(
                 &painter.with_clip_rect(item.clip),
                 node,
                 item.rect,
                 self.zoom,
+                if disabled {
+                    &state.disabled
+                } else {
+                    &state.base
+                },
             );
         }
         if options.show_tab_order {
@@ -571,19 +587,6 @@ fn resize_handle(rect: Rect) -> Rect {
     Rect::from_center_size(rect.right_bottom(), Vec2::splat(8.0))
 }
 
-fn property_color(node: &ComponentNode, key: &str, default: Color32) -> Color32 {
-    if let Some(PropertyValue::Color(color)) = node.properties.get(key) {
-        Color32::from_rgba_unmultiplied(
-            (color.r * 255.0) as u8,
-            (color.g * 255.0) as u8,
-            (color.b * 255.0) as u8,
-            (color.a * 255.0) as u8,
-        )
-    } else {
-        default
-    }
-}
-
 fn property_text<'a>(node: &'a ComponentNode, key: &str) -> &'a str {
     match node.properties.get(key) {
         Some(PropertyValue::String(text)) => text,
@@ -605,141 +608,222 @@ fn property_items(node: &ComponentNode, key: &str) -> Vec<String> {
     }
 }
 
-fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale: f32) {
-    let painter = painter.with_clip_rect(rect);
-    let background = property_color(node, "background", Color32::WHITE);
-    let foreground = property_color(node, "foreground", Color32::from_gray(40));
-    let font_size = match node.properties.get("font_size") {
-        Some(PropertyValue::Number(value)) => (*value as f32).clamp(6.0, 96.0),
-        _ => 16.0,
-    } * scale;
-    let font = egui::FontId::proportional(font_size);
-    match node.component_type {
-        ComponentType::Container => {
-            painter.rect_filled(rect, 4.0, background);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(190)),
-                StrokeKind::Inside,
-            );
+/// Aparência de um componente já resolvida pela cascata e trazida para a
+/// escala do canvas. É o mesmo `ResolvedStyle` que o runtime desenha, então a
+/// prancheta e o app executado batem.
+struct Look {
+    rect: Rect,
+    content: Rect,
+    radius: f32,
+    fill: Color32,
+    ink: Color32,
+    accent: Color32,
+    border: Stroke,
+    font: egui::FontId,
+    bold: bool,
+    shadow: Option<egui::epaint::Shadow>,
+}
+
+fn canvas_color(color: &aether_core::Color, opacity: f32) -> Color32 {
+    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a * opacity.clamp(0.0, 1.0)),
+    )
+}
+
+fn i8_offset(value: f32) -> i8 {
+    value.round().clamp(-127.0, 127.0) as i8
+}
+
+impl Look {
+    fn new(style: &ResolvedStyle, rect: Rect, scale: f32) -> Self {
+        let pad = &style.padding;
+        let left = rect.left() + pad.left * scale;
+        let top = rect.top() + pad.top * scale;
+        let content = Rect::from_min_max(
+            egui::pos2(left, top),
+            egui::pos2(
+                (rect.right() - pad.right * scale).max(left),
+                (rect.bottom() - pad.bottom * scale).max(top),
+            ),
+        );
+        let opacity = style.opacity.clamp(0.0, 1.0);
+        let blur = style.shadow.blur * scale;
+        let shadow = if style.shadow.color.a > 0.001 && (blur > 0.5 || style.shadow.offset_y != 0.0)
+        {
+            Some(egui::epaint::Shadow {
+                offset: [
+                    i8_offset(style.shadow.offset_x * scale),
+                    i8_offset(style.shadow.offset_y * scale),
+                ],
+                blur: blur.round().clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: canvas_color(&style.shadow.color, opacity),
+            })
+        } else {
+            None
+        };
+        let border = Stroke::new(
+            style.border_width * scale,
+            canvas_color(&style.border_color, opacity),
+        );
+        Self {
+            rect,
+            content,
+            radius: (style.radius * scale).max(0.0),
+            fill: canvas_color(&style.background, opacity),
+            ink: canvas_color(&style.foreground, opacity),
+            accent: canvas_color(&style.accent, opacity),
+            border,
+            font: egui::FontId::proportional((style.font_size * scale).clamp(5.0, 160.0)),
+            bold: style.font_weight.value() >= 600,
+            shadow,
         }
-        ComponentType::Text => {
-            painter.rect_filled(rect, 0.0, background);
-            painter.text(
-                rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                property_text(node, "text"),
-                font,
-                foreground,
-            );
+    }
+
+    /// Fundo, raio, borda e sombra — na ordem em que o runtime empilha.
+    fn paint(&self, painter: &egui::Painter) {
+        self.paint_rect(painter, self.rect);
+    }
+
+    fn paint_rect(&self, painter: &egui::Painter, rect: Rect) {
+        if let Some(shadow) = self.shadow {
+            painter.add(shadow.as_shape(rect, self.radius));
         }
-        ComponentType::Button => {
-            let enabled = node.properties.get("enabled") != Some(&PropertyValue::Boolean(false));
-            painter.rect_filled(
-                rect,
-                6.0,
-                if enabled {
-                    background
-                } else {
-                    Color32::from_gray(185)
-                },
-            );
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                property_text(node, "label"),
-                font,
-                foreground,
-            );
+        painter.rect_filled(rect, self.radius, self.fill);
+        if self.border.width > 0.1 {
+            painter.rect_stroke(rect, self.radius, self.border, StrokeKind::Inside);
         }
-        ComponentType::TextInput => {
-            painter.rect_filled(rect, 4.0, background);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Inside,
-            );
-            let text = property_text(node, "text");
-            let (text, color) = if text.is_empty() {
-                (property_text(node, "placeholder"), Color32::from_gray(140))
-            } else {
-                (text, foreground)
-            };
+    }
+
+    /// Círculo com a mesma roupa do retângulo — RadioButton e polegar do Slider.
+    fn circle(&self, painter: &egui::Painter, center: Pos2, radius: f32, fill: Color32) {
+        painter.circle_filled(center, radius, fill);
+        if self.border.width > 0.1 {
+            painter.circle_stroke(center, radius, self.border);
+        }
+    }
+
+    fn text(&self, painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str) {
+        self.text_with(painter, pos, align, text, self.ink);
+    }
+
+    fn text_with(
+        &self,
+        painter: &egui::Painter,
+        pos: Pos2,
+        align: egui::Align2,
+        text: &str,
+        color: Color32,
+    ) {
+        painter.text(pos, align, text, self.font.clone(), color);
+        if self.bold {
+            // egui não tem negrito na fonte padrão: o deslocamento sub-pixel
+            // engrossa o traço, como o `Weight` faz no runtime.
             painter.text(
-                rect.left_center() + Vec2::new(10.0 * scale, 0.0),
-                egui::Align2::LEFT_CENTER,
+                pos + Vec2::new(0.35, 0.35),
+                align,
                 text,
-                font,
+                self.font.clone(),
                 color,
             );
         }
+    }
+}
+
+fn draw_widget(
+    painter: &egui::Painter,
+    node: &ComponentNode,
+    rect: Rect,
+    scale: f32,
+    resolved: &ResolvedStyle,
+) {
+    let painter = painter.with_clip_rect(rect.expand(64.0));
+    let look = Look::new(resolved, rect, scale);
+    let content = look.content;
+    match node.component_type {
+        ComponentType::Container => look.paint(&painter),
+        ComponentType::Text => {
+            look.paint(&painter);
+            look.text(
+                &painter,
+                content.left_center(),
+                egui::Align2::LEFT_CENTER,
+                property_text(node, "text"),
+            );
+        }
+        ComponentType::Button => {
+            look.paint(&painter);
+            look.text(
+                &painter,
+                content.center(),
+                egui::Align2::CENTER_CENTER,
+                property_text(node, "label"),
+            );
+        }
+        ComponentType::TextInput => {
+            look.paint(&painter);
+            let text = property_text(node, "text");
+            if text.is_empty() {
+                look.text_with(
+                    &painter,
+                    content.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    property_text(node, "placeholder"),
+                    look.ink.linear_multiply(FAINT),
+                );
+            } else {
+                look.text(
+                    &painter,
+                    content.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                );
+            }
+        }
         ComponentType::CheckBox | ComponentType::RadioButton => {
-            let side = (18.0 * scale).min(rect.height());
+            let side = rect.height().clamp(10.0 * scale, 18.0 * scale);
             let marker = Rect::from_min_size(
                 egui::pos2(rect.left(), rect.center().y - side / 2.0),
                 egui::vec2(side, side),
             );
             let checked = node.properties.get("checked") == Some(&PropertyValue::Boolean(true));
             if matches!(node.component_type, ComponentType::CheckBox) {
-                painter.rect_filled(marker, 3.0, background);
-                painter.rect_stroke(
-                    marker,
-                    3.0,
-                    Stroke::new(1.0, Color32::from_gray(170)),
-                    StrokeKind::Inside,
-                );
+                look.paint_rect(&painter, marker);
                 if checked {
-                    painter.add(egui::Shape::line(
-                        vec![
-                            egui::pos2(
-                                marker.left() + side * 0.22,
-                                marker.center().y + side * 0.02,
-                            ),
-                            egui::pos2(marker.center().x, marker.center().y + side * 0.22),
-                            egui::pos2(marker.right() - side * 0.18, marker.top() + side * 0.24),
-                        ],
-                        Stroke::new(2.0 * scale.max(1.0), ACCENT),
-                    ));
+                    let inset = (side * 0.28).max(2.0);
+                    painter.rect_filled(marker.shrink(inset), (inset * 0.5).min(3.0), look.accent);
                 }
             } else {
-                painter.circle_filled(marker.center(), side / 2.0, background);
-                painter.circle_stroke(
-                    marker.center(),
-                    side / 2.0,
-                    Stroke::new(1.0, Color32::from_gray(170)),
-                );
+                look.circle(&painter, marker.center(), side / 2.0, look.fill);
                 if checked {
-                    painter.circle_filled(marker.center(), side * 0.22, ACCENT);
+                    painter.circle_filled(marker.center(), side * 0.22, look.accent);
                 }
             }
-            painter.text(
-                egui::pos2(rect.left() + side + 8.0 * scale, rect.center().y),
+            look.text(
+                &painter,
+                egui::pos2(
+                    rect.left() + side + (resolved.padding.left + 8.0) * scale,
+                    rect.center().y,
+                ),
                 egui::Align2::LEFT_CENTER,
                 property_text(node, "text"),
-                font,
-                foreground,
             );
         }
         ComponentType::ComboBox => {
-            painter.rect_filled(rect, 4.0, background);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             let items = property_items(node, "items");
             let selected = property_number(node, "selected", 0.0)
                 .clamp(0.0, items.len().saturating_sub(1) as f32)
                 as usize;
-            painter.text(
-                rect.left_center() + Vec2::new(10.0 * scale, 0.0),
+            look.text(
+                &painter,
+                content.left_center(),
                 egui::Align2::LEFT_CENTER,
                 items.get(selected).map(String::as_str).unwrap_or(""),
-                font,
-                foreground,
             );
             let arrow = rect.right() - 14.0 * scale;
             let half = 4.5 * scale;
@@ -749,80 +833,65 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
                     egui::pos2(arrow + half, rect.center().y - half * 0.5),
                     egui::pos2(arrow, rect.center().y + half * 0.6),
                 ],
-                Stroke::new(1.5, Color32::from_gray(120)),
+                Stroke::new(1.5, look.ink.linear_multiply(FAINT)),
             ));
         }
         ComponentType::Memo => {
-            painter.rect_filled(rect, 4.0, background);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             let galley = painter.layout(
                 property_text(node, "text").to_string(),
-                font.clone(),
-                foreground,
-                (rect.size().x - 16.0 * scale).max(0.0),
+                look.font.clone(),
+                look.ink,
+                content.width().max(0.0),
             );
-            painter.galley(
-                rect.min + Vec2::new(8.0 * scale, 6.0 * scale),
-                galley,
-                foreground,
-            );
+            painter.galley(content.min, galley, Color32::WHITE);
         }
         ComponentType::ListView => {
-            painter.rect_filled(rect, 4.0, background);
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             let items = property_items(node, "items");
             let selected = property_number(node, "selected", 0.0) as usize;
             let row_height = 22.0 * scale;
             for (index, item) in items.iter().enumerate() {
                 let row = Rect::from_min_size(
-                    rect.min + Vec2::new(0.0, index as f32 * row_height),
-                    Vec2::new(rect.width(), row_height.min(rect.height())),
+                    egui::pos2(content.left(), content.top() + index as f32 * row_height),
+                    Vec2::new(content.width(), row_height.min(content.height())),
                 );
-                if index == selected {
-                    painter.rect_filled(row, 0.0, Color32::from_rgb(231, 243, 241));
+                if row.top() >= content.bottom() {
+                    break;
                 }
-                painter.text(
-                    row.left_center() + Vec2::new(8.0 * scale, 0.0),
+                if index == selected {
+                    painter.rect_filled(row, 0.0, look.accent.linear_multiply(TINT));
+                }
+                look.text(
+                    &painter,
+                    row.left_center() + Vec2::new(4.0 * scale, 0.0),
                     egui::Align2::LEFT_CENTER,
                     item,
-                    font.clone(),
-                    foreground,
                 );
             }
         }
         ComponentType::GroupBox => {
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             let caption = property_text(node, "caption");
             if !caption.is_empty() {
-                let galley = painter.layout_no_wrap(caption.to_string(), font, foreground);
+                let galley =
+                    painter.layout_no_wrap(caption.to_string(), look.font.clone(), look.ink);
                 let padding = 4.0 * scale;
                 let patch = Rect::from_min_size(
-                    egui::pos2(rect.left() + 10.0 * scale, rect.top()),
+                    egui::pos2(
+                        rect.left() + (resolved.padding.left + 6.0) * scale,
+                        rect.top(),
+                    ),
                     egui::vec2(
                         galley.size().x + padding * 2.0,
                         galley.size().y + 4.0 * scale,
                     ),
                 );
-                painter.rect_filled(patch, 0.0, background);
+                painter.rect_filled(patch, 0.0, look.fill);
                 painter.galley(
                     patch.min + Vec2::new(padding, 2.0 * scale),
                     galley,
-                    foreground,
+                    Color32::WHITE,
                 );
             }
         }
@@ -831,17 +900,11 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
             let max = property_number(node, "max", 100.0).max(min + 1.0);
             let position = property_number(node, "position", 0.0).clamp(min, max);
             let fraction = (position - min) / (max - min);
-            painter.rect_filled(rect, 4.0, Color32::from_gray(232));
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, Color32::from_gray(190)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             painter.rect_filled(
                 Rect::from_min_max(rect.min, rect.min + rect.size() * fraction),
-                4.0,
-                ACCENT,
+                look.radius,
+                look.accent,
             );
         }
         ComponentType::Slider => {
@@ -849,26 +912,25 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
             let max = property_number(node, "max", 100.0).max(min + 1.0);
             let position = property_number(node, "position", 0.0).clamp(min, max);
             let fraction = (position - min) / (max - min);
-            painter.line_segment(
-                [rect.left_center(), rect.right_center()],
-                Stroke::new(2.0, Color32::from_gray(180)),
+            let track = (4.0 * scale).max(2.0);
+            let rail = Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - track / 2.0),
+                Vec2::new(rect.width(), track),
+            );
+            painter.rect_filled(rail, track / 2.0, look.border.color);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    rail.min,
+                    Pos2::new(rail.left() + rail.width() * fraction, rail.bottom()),
+                ),
+                track / 2.0,
+                look.accent,
             );
             let thumb = Pos2::new(rect.left() + rect.width() * fraction, rect.center().y);
-            painter.circle_filled(thumb, 7.0 * scale.max(1.0), Color32::WHITE);
-            painter.circle_stroke(
-                thumb,
-                7.0 * scale.max(1.0),
-                Stroke::new(1.5, Color32::from_gray(120)),
-            );
+            look.circle(&painter, thumb, (7.0 * scale).max(5.0), look.fill);
         }
         ComponentType::Image => {
-            painter.rect_filled(rect, 2.0, Color32::from_gray(240));
-            painter.rect_stroke(
-                rect,
-                2.0,
-                Stroke::new(1.0, Color32::from_gray(190)),
-                StrokeKind::Inside,
-            );
+            look.paint(&painter);
             let width = rect.width() * 0.6;
             let height = rect.height() * 0.5;
             painter.add(egui::Shape::line(
@@ -890,7 +952,7 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
                         rect.center().y + height / 2.0,
                     ),
                 ],
-                Stroke::new(1.5, Color32::from_gray(150)),
+                Stroke::new(1.5, look.ink.linear_multiply(FAINT)),
             ));
             painter.circle_filled(
                 egui::pos2(
@@ -898,17 +960,16 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
                     rect.center().y - height * 0.3,
                 ),
                 rect.width() * 0.06,
-                Color32::from_gray(150),
+                look.ink.linear_multiply(FAINT),
             );
         }
         _ => {
-            painter.rect_filled(rect, 0.0, Color32::from_gray(220));
-            painter.text(
+            look.paint(&painter);
+            look.text(
+                &painter,
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Preview não disponível",
-                font,
-                foreground,
             );
         }
     }
@@ -917,6 +978,67 @@ fn draw_widget(painter: &egui::Painter, node: &ComponentNode, rect: Rect, scale:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aether_core::{Color, Edges, FontWeight, Shadow};
+
+    #[test]
+    fn look_do_canvas_segue_o_estilo_resolvido() {
+        let style = ResolvedStyle {
+            radius: 12.0,
+            padding: Edges::all(8.0),
+            background: Color::rgb(1.0, 0.0, 0.0),
+            opacity: 0.5,
+            font_weight: FontWeight::Bold,
+            ..Default::default()
+        };
+        let look = Look::new(
+            &style,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0)),
+            0.5,
+        );
+        assert_eq!(look.radius, 6.0);
+        assert_eq!(look.content.min, egui::pos2(4.0, 4.0));
+        assert_eq!(look.content.max, egui::pos2(196.0, 96.0));
+        assert_eq!(look.fill, Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+        assert_eq!(look.font.size, 8.0);
+        assert!(look.bold);
+    }
+
+    #[test]
+    fn sombra_do_preview_so_com_estilo_sombreado() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+        assert!(
+            Look::new(&ResolvedStyle::default(), rect, 1.0)
+                .shadow
+                .is_none()
+        );
+        let style = ResolvedStyle {
+            shadow: Shadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur: 12.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.25),
+            },
+            ..Default::default()
+        };
+        let shadow = Look::new(&style, rect, 1.0).shadow.expect("sombra");
+        assert_eq!(shadow.offset, [0, 4]);
+        assert_eq!(shadow.blur, 12);
+    }
+
+    #[test]
+    fn padding_grande_nao_inverte_o_retangulo_de_conteudo() {
+        let style = ResolvedStyle {
+            padding: Edges::all(60.0),
+            ..Default::default()
+        };
+        let look = Look::new(
+            &style,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 30.0)),
+            1.0,
+        );
+        assert!(look.content.min.x <= look.content.max.x);
+        assert!(look.content.min.y <= look.content.max.y);
+    }
 
     fn placed(doc: &DesignDocument) -> Vec<PlacedNode> {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
