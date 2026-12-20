@@ -5,6 +5,7 @@ pub mod events;
 pub mod layout;
 pub mod model;
 pub mod properties;
+pub mod style;
 
 #[cfg(test)]
 mod tests;
@@ -16,3 +17,4 @@ pub use events::*;
 pub use layout::*;
 pub use model::*;
 pub use properties::*;
+pub use style::*;

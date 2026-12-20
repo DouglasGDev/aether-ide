@@ -6,6 +6,7 @@ static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 use crate::events::EventBinding;
 use crate::layout::LayoutConstraints;
 use crate::properties::{PropertyMap, PropertyValue};
+use crate::style::{StyleSheet, Theme, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ComponentId(pub u64);
@@ -23,6 +24,14 @@ pub struct DesignDocument {
     pub root: ComponentNode,
     pub event_bindings: Vec<EventBinding>,
     pub metadata: DocumentMetadata,
+    /// Tokens de design sobrescritos por este documento; vazio usa a escala padrão.
+    #[serde(default, skip_serializing_if = "Theme::is_empty")]
+    pub theme: Theme,
+    /// Classes nomeadas (presets) reutilizáveis pelos componentes.
+    #[serde(default, skip_serializing_if = "StyleSheet::is_empty")]
+    pub styles: StyleSheet,
+    #[serde(default)]
+    pub mode: ThemeMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +58,9 @@ pub struct ComponentNode {
     pub children: Vec<ComponentNode>,
     pub events: Vec<EventBinding>,
     pub visible: bool,
+    /// Classes utilitárias/nomeadas aplicadas ao componente, em ordem de cascata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,7 +103,20 @@ impl ComponentNode {
             children: Vec::new(),
             events: Vec::new(),
             visible: true,
+            classes: Vec::new(),
         }
+    }
+
+    /// Aplica classes utilitárias/nomeadas, ignorando as repetidas.
+    pub fn with_classes(mut self, classes: &[&str]) -> Self {
+        for class in classes {
+            for token in crate::style::parse_class_list(class) {
+                if !self.classes.contains(&token) {
+                    self.classes.push(token);
+                }
+            }
+        }
+        self
     }
 
     pub fn find(&self, id: ComponentId) -> Option<&Self> {
@@ -138,7 +163,16 @@ impl DesignDocument {
                 target_height: 640.0,
                 target_platform: TargetPlatform::Both,
             },
+            theme: Theme::default(),
+            styles: StyleSheet::default(),
+            mode: ThemeMode::Light,
         }
+    }
+
+    /// Biblioteca de estilos padrão do projeto, pronta para uso no documento novo.
+    pub fn with_default_styles(mut self) -> Self {
+        self.styles = crate::style::default_stylesheet();
+        self
     }
 
     pub fn with_root(mut self, root: ComponentNode) -> Self {
