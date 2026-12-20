@@ -1,7 +1,8 @@
 use aether_core::{
-    AlignOp, BatchCommand, Color, CommandHistory, ComponentId, ComponentNode, DesignDocument,
-    EventBinding, EventHandler, RemoveComponentCommand, Shadow, Theme, ThemeMode,
-    UpdateComponentCommand, apply_align, effective_size,
+    AlignOp, BatchCommand, Color, CommandHistory, ComponentId, ComponentNode, ComponentType,
+    DesignDocument, EventBinding, EventHandler, RemoveComponentCommand, ResolvedStyle, Shadow,
+    StyleResolver, StyleSheet, Theme, ThemeMode, UpdateComponentCommand, apply_align,
+    effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -38,6 +39,13 @@ enum ThemeTab {
     Radii,
     Fonts,
     Shadows,
+}
+
+/// Uma linha da biblioteca de estilos: a definição e a amostra já resolvida.
+struct StyleRow {
+    name: String,
+    utilities: Vec<String>,
+    preview: ResolvedStyle,
 }
 
 /// Preferências do IDE persistidas entre sessões (Tools → Options do Delphi).
@@ -116,6 +124,7 @@ struct AetherIde {
     theme_window: bool,
     theme_tab: ThemeTab,
     theme_reset_confirm: bool,
+    styles_window: bool,
 }
 
 impl Default for AetherIde {
@@ -142,6 +151,7 @@ impl Default for AetherIde {
             theme_window: false,
             theme_tab: ThemeTab::Colors,
             theme_reset_confirm: false,
+            styles_window: false,
         }
     }
 }
@@ -760,6 +770,207 @@ impl AetherIde {
             }
         });
     }
+    /// Biblioteca de estilos: as classes nomeadas do projeto — o camada de
+    /// "componente" do Tailwind. Cada linha é `nome → utilitários`, com amostra
+    /// do que a classe faz num botão e um botão para aplicar à seleção.
+    fn show_styles_window(&mut self, ctx: &egui::Context) {
+        if !self.styles_window {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(format!("Estilos — {}", self.doc.name))
+            .id(egui::Id::new("styles_window"))
+            .default_pos([360.0, 150.0])
+            .default_size([540.0, 520.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Dê um nome a um conjunto de utilitários e use na aba Estilo do inspetor.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.add_space(6.0);
+                let selected = self.selection.count();
+                let rows = self.style_rows();
+                for row in rows {
+                    self.draw_style_row(ui, row, selected);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("+ classe")
+                        .on_hover_text("Cria uma classe com os utilitários de botão padrão")
+                        .clicked()
+                    {
+                        let name = next_class_name(&self.doc.styles);
+                        self.doc.styles.define(&name, &["btn", "bg-primary"]);
+                    }
+                    let presets: Vec<String> = aether_core::class_names(&StyleSheet::default());
+                    let mut chosen: Option<String> = None;
+                    ui.menu_button("Da galeria", |ui| {
+                        for preset in presets {
+                            if ui.button(&preset).clicked() {
+                                chosen = Some(preset);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if let Some(preset) = chosen {
+                        let utilities = aether_core::builtin_presets()
+                            .get(&preset)
+                            .cloned()
+                            .unwrap_or_default();
+                        let refs: Vec<&str> = utilities.iter().map(String::as_str).collect();
+                        self.doc.styles.define(&preset, &refs);
+                        self.message = format!("Preset `{preset}` copiado para a biblioteca.");
+                    }
+                });
+                ui.label(
+                    RichText::new("As classes embutidas (btn, card, field…) já valem sem copiar; definir no documento permite editar.")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+        self.styles_window = open;
+    }
+
+    /// Fotografia das classes do documento com a amostra resolvida — resolver
+    /// antes deixa `self.doc` livre para a edição.
+    fn style_rows(&self) -> Vec<StyleRow> {
+        let resolver = StyleResolver::new(&self.doc.theme, &self.doc.styles, self.doc.mode);
+        let base = resolver.default_style(&ComponentType::Button);
+        self.doc
+            .styles
+            .classes
+            .keys()
+            .cloned()
+            .map(|name| {
+                let utilities = self.doc.styles.get(&name).cloned().unwrap_or_default();
+                let preview = resolver.resolve_classes(&base, &utilities);
+                StyleRow {
+                    name,
+                    utilities,
+                    preview: preview.state.base,
+                }
+            })
+            .collect()
+    }
+
+    fn draw_style_row(&mut self, ui: &mut egui::Ui, row: StyleRow, selected: usize) {
+        let StyleRow {
+            name,
+            utilities,
+            preview,
+        } = row;
+        ui.push_id(&name, |ui| {
+            egui::Frame::new()
+                .fill(SURFACE)
+                .inner_margin(6.0)
+                .corner_radius(6.0)
+                .stroke(egui::Stroke::new(1.0, BORDER))
+                .show(ui, |ui| {
+                    let mut edited = name.clone();
+                    ui.horizontal(|ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut edited)
+                                .desired_width(120.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        if field.lost_focus() && field.changed() && class_name_ok(&edited) {
+                            self.doc.styles.rename(&name, &edited);
+                        }
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::Vec2::new(46.0, 22.0),
+                            egui::Sense::hover(),
+                        );
+                        design::paint_style_rect(ui.painter(), rect.shrink(2.0), &preview);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .button("×")
+                                    .on_hover_text("Apagar esta classe do documento")
+                                    .clicked()
+                                {
+                                    self.doc.styles.classes.remove(&name);
+                                }
+                                if ui
+                                    .button("usar")
+                                    .on_hover_text(format!(
+                                        "Acrescenta `{name}` às classes de {selected} componente(s) selecionado(s)"
+                                    ))
+                                    .clicked()
+                                {
+                                    self.apply_class_to_selection(&name);
+                                }
+                            },
+                        );
+                    });
+                    let mut text = aether_core::format_class_list(&utilities);
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(ui.available_width())
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text("bg-primary text-white px-4 hover:bg-blue-700"),
+                    );
+                    if field.lost_focus() && field.changed() {
+                        let parsed = aether_core::parse_class_list(&text);
+                        let refs: Vec<&str> = parsed.iter().map(String::as_str).collect();
+                        self.doc.styles.define(&edited, &refs);
+                    }
+                });
+            ui.add_space(4.0);
+        });
+    }
+
+    /// Acrescenta uma classe a todos os selecionados num único passo de undo —
+    /// o "aplicar estilo" do Delphi.
+    fn apply_class_to_selection(&mut self, class: &str) {
+        self.flush_inspector();
+        let root = self.doc.root.id;
+        let ids: Vec<ComponentId> = self
+            .selection
+            .ids()
+            .iter()
+            .copied()
+            .filter(|id| *id != root)
+            .collect();
+        if ids.is_empty() {
+            self.message = "Selecione componentes para receber o estilo.".into();
+            return;
+        }
+        let mut updates: Vec<ComponentNode> = Vec::new();
+        for id in ids {
+            let Some(node) = self.doc.root.find(id) else {
+                continue;
+            };
+            if node.classes.iter().any(|existing| existing == class) {
+                continue;
+            }
+            let mut updated = node.clone();
+            updated.classes.push(class.to_string());
+            updates.push(updated);
+        }
+        if updates.is_empty() {
+            self.message = format!("A seleção já usa `{class}`.");
+            return;
+        }
+        let count = updates.len();
+        self.history
+            .execute(Box::new(BatchCommand::new(updates)), &mut self.doc);
+        self.message = format!("`{class}` aplicada a {count} componente(s) — Ctrl+Z desfaz.");
+    }
+}
+
+/// Nome de classe aceitável: sem espaços nem colchetes, para não quebrar a
+/// lista de utilitários do inspetor.
+fn class_name_ok(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Cor do documento no formato do egui, sem mexer nos canais sRGB.
@@ -796,6 +1007,15 @@ fn next_token_name(theme: &Theme) -> String {
         index += 1;
     }
     format!("cor-{index}")
+}
+
+/// Nome livre para uma classe nova da biblioteca de estilos.
+fn next_class_name(sheet: &StyleSheet) -> String {
+    let mut index = 1;
+    while sheet.classes.contains_key(&format!("classe-{index}")) {
+        index += 1;
+    }
+    format!("classe-{index}")
 }
 
 /// Pasta do projeto gerado: ao lado do documento salvo, `<nome>_app`.
@@ -998,6 +1218,32 @@ impl eframe::App for AetherIde {
                                 self.theme_window = true;
                                 ui.close_menu();
                             }
+                            if ui
+                                .button("Biblioteca de estilos…")
+                                .on_hover_text("Classes nomeadas: um nome, vários utilitários")
+                                .clicked()
+                            {
+                                self.styles_window = true;
+                                ui.close_menu();
+                            }
+                            let presets = aether_core::class_names(&self.doc.styles);
+                            let some = self.selection.count() > 0;
+                            ui.add_enabled_ui(some && !presets.is_empty(), |ui| {
+                                ui.menu_button("Aplicar estilo à seleção", |ui| {
+                                    for preset in presets {
+                                        if ui
+                                            .button(format!("· {preset}"))
+                                            .on_hover_text(
+                                                "Acrescenta a classe aos selecionados, num undo só",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.apply_class_to_selection(&preset);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                            });
                             if ui
                                 .button("Opções…")
                                 .on_hover_text(
@@ -1388,6 +1634,7 @@ impl eframe::App for AetherIde {
         }
         self.show_file_dialog(ctx);
         self.show_theme_window(ctx);
+        self.show_styles_window(ctx);
         if self.code_window {
             let mut open = true;
             egui::Window::new(format!("Código — {}", self.doc.name))
@@ -1936,5 +2183,77 @@ mod tests {
             "escala embutida não é gravada"
         );
         assert!(!doc.theme.is_empty(), "a derivação criou sobreposições");
+    }
+
+    #[test]
+    fn classe_nova_da_biblioteca_nao_colide() {
+        let mut sheet = StyleSheet::default();
+        assert_eq!(next_class_name(&sheet), "classe-1");
+        sheet.define("classe-1", &["p-2"]);
+        assert_eq!(next_class_name(&sheet), "classe-2");
+        assert!(class_name_ok("btn-primary"));
+        assert!(!class_name_ok("  "));
+        assert!(!class_name_ok("com espaço"));
+        assert!(!class_name_ok("bg-[#fff]"));
+    }
+
+    #[test]
+    fn aplicar_estilo_a_selecao_e_um_undo_so() {
+        let mut app = AetherIde::default();
+        let mut first = ComponentNode::new(ComponentType::Button).with_name("um");
+        first.classes.push("card".into());
+        let second = ComponentNode::new(ComponentType::Button).with_name("dois");
+        app.doc.root.children.push(first.clone());
+        app.doc.root.children.push(second.clone());
+        app.selection.toggle(first.id);
+        app.selection.toggle(second.id);
+        app.doc.styles.define("btn-primary", &["btn", "bg-primary"]);
+        let before = app.doc.to_ron().unwrap();
+        app.apply_class_to_selection("btn-primary");
+        assert!(
+            app.doc
+                .root
+                .find(first.id)
+                .unwrap()
+                .classes
+                .contains(&"btn-primary".to_string()),
+            "preserva a classe que o botão já tinha"
+        );
+        assert_eq!(app.doc.root.find(first.id).unwrap().classes.len(), 2);
+        assert!(
+            app.doc
+                .root
+                .find(second.id)
+                .unwrap()
+                .classes
+                .contains(&"btn-primary".to_string())
+        );
+        assert_eq!(app.history.undo_count(), 1);
+        assert!(app.history.undo(&mut app.doc));
+        assert_eq!(app.doc.to_ron().unwrap(), before);
+    }
+
+    #[test]
+    fn aplicar_estilo_repetido_nao_duplica_nem_gera_undo() {
+        let mut app = AetherIde::default();
+        let button = ComponentNode::new(ComponentType::Button).with_name("ok");
+        let id = button.id;
+        app.doc.root.children.push(button);
+        app.selection.select(id);
+        app.apply_class_to_selection("chip");
+        assert_eq!(
+            app.doc.root.find(id).unwrap().classes,
+            vec!["chip".to_string()]
+        );
+        app.apply_class_to_selection("chip");
+        assert_eq!(
+            app.doc.root.find(id).unwrap().classes,
+            vec!["chip".to_string()]
+        );
+        assert_eq!(app.message, "A seleção já usa `chip`.");
+        assert_eq!(app.history.undo_count(), 1);
+        app.selection.deselect();
+        app.apply_class_to_selection("chip");
+        assert_eq!(app.message, "Selecione componentes para receber o estilo.");
     }
 }

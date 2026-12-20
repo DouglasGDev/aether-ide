@@ -1,4 +1,4 @@
-use aether_core::ComponentType;
+use aether_core::{Color, ComponentType, ResolvedStyle};
 use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 pub const ACCENT: Color32 = Color32::from_rgb(17, 104, 95);
@@ -267,9 +267,107 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// Cor do estilo com a opacidade do próprio estilo já aplicada.
+pub fn style_color(color: &Color, opacity: f32) -> Color32 {
+    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a * opacity.clamp(0.0, 1.0)),
+    )
+}
+
+/// Retângulo com a roupa do estilo: sombra, fundo, raio e borda — as mesmas
+/// regras do canvas do runtime, para nenhuma amostra mentir.
+pub fn paint_style_rect(painter: &egui::Painter, rect: Rect, style: &ResolvedStyle) {
+    let radius = style
+        .radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    if style.shadow.blur > 0.0 && style.shadow.color.a > 0.01 {
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [
+                    style.shadow.offset_x.round().clamp(-127.0, 127.0) as i8,
+                    style.shadow.offset_y.round().clamp(-127.0, 127.0) as i8,
+                ],
+                blur: style.shadow.blur.round().clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: style_color(&style.shadow.color, style.opacity),
+            }
+            .as_shape(rect, radius),
+        );
+    }
+    painter.rect_filled(rect, radius, style_color(&style.background, style.opacity));
+    if style.border_width > 0.1 {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(
+                style.border_width,
+                style_color(&style.border_color, style.opacity),
+            ),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// Amostra de um estilo resolvido: caixa pintada com a classe + o texto dentro.
+pub fn draw_style_swatch(ui: &mut Ui, style: &ResolvedStyle, text: &str) {
+    let width = ui.available_width().min(200.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, CANVAS);
+    painter.rect_stroke(rect, 5.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let box_rect = Rect::from_min_size(
+        rect.min + Vec2::new(5.0, 5.0),
+        Vec2::new(64.0, (rect.height() - 10.0).max(12.0)),
+    );
+    paint_style_rect(painter, box_rect, style);
+    let pad = style.padding.left.max(4.0);
+    painter.text(
+        box_rect.left_center() + Vec2::new(pad, 0.0),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional((style.font_size * 0.7).clamp(9.0, 22.0)),
+        style_color(&style.foreground, style.opacity),
+    );
+    let weight = if style.font_weight.value() >= 600 {
+        "negrito"
+    } else {
+        "peso normal"
+    };
+    painter.text(
+        rect.right_center() + Vec2::new(-6.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        format!("{:.0} px · {}", style.font_size, weight),
+        egui::FontId::proportional(11.0),
+        MUTED,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amostra_aplica_a_opacidade_do_estilo() {
+        let style = ResolvedStyle {
+            opacity: 0.5,
+            background: Color::rgb(1.0, 0.0, 0.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            style_color(&style.background, style.opacity),
+            Color32::from_rgba_unmultiplied(255, 0, 0, 128)
+        );
+        assert_eq!(
+            style_color(&Color::rgb(0.0, 0.0, 0.0), 1.0),
+            Color32::from_rgb(0, 0, 0)
+        );
+    }
 
     #[test]
     fn workspace_text_and_focus_have_readable_contrast() {

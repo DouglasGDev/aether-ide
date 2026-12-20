@@ -421,6 +421,22 @@ impl StyleSheet {
     pub fn get(&self, name: &str) -> Option<&Vec<String>> {
         self.classes.get(name)
     }
+
+    /// Troca o nome de uma classe mantendo os utilitários. Não faz nada se a
+    /// origem não existir; se já houver classe com o nome novo, ela é
+    /// substituída — o editor avisa antes de chamar.
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        if from == to || !self.classes.contains_key(from) || to.trim().is_empty() {
+            return false;
+        }
+        match self.classes.remove(from) {
+            Some(utilities) => {
+                self.classes.insert(to.to_string(), utilities);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Camada de sobreposição do documento. As escalas vêm dos tokens embutidos e o
@@ -1642,6 +1658,27 @@ mod tests {
             state.pick(true, true, true, true).background,
             theme_color("gray-300")
         );
+    }
+
+    #[test]
+    fn renomear_classe_mantem_os_utilitarios() {
+        let mut sheet = StyleSheet::default();
+        sheet.define("aviso", &["p-3", "bg-amber-100"]);
+        assert!(!sheet.rename("fantasma", "aviso"), "origem inexistente");
+        assert!(!sheet.rename("aviso", "  "), "nome vazio");
+        assert!(!sheet.rename("aviso", "aviso"), "mesmo nome");
+        assert!(sheet.rename("aviso", "alerta"));
+        assert_eq!(
+            sheet.get("alerta").unwrap(),
+            &vec!["p-3".to_string(), "bg-amber-100".to_string()]
+        );
+        assert!(sheet.get("aviso").is_none());
+        sheet.define("outra", &["m-2"]);
+        assert!(
+            sheet.rename("alerta", "outra"),
+            "substitui quem já tinha o nome"
+        );
+        assert_eq!(sheet.classes.len(), 1);
     }
 
     #[test]

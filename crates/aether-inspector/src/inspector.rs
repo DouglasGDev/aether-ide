@@ -6,7 +6,7 @@ use aether_core::{
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
-    paint_icon, section,
+    draw_style_swatch, paint_icon, paint_style_rect, section,
 };
 use egui::{Response, RichText, Ui};
 
@@ -328,7 +328,7 @@ impl ObjectInspector {
                     }
                     section(ui, "RESOLVIDO");
                     let base = &resolution.state.base;
-                    draw_style_swatch(ui, base);
+                    draw_style_swatch(ui, base, "Aa");
                     for (label, value) in [
                         ("fundo", base.background.to_hex()),
                         ("texto", base.foreground.to_hex()),
@@ -612,91 +612,6 @@ fn read_only_field(ui: &mut Ui, text: &str) {
     });
 }
 
-/// Cor do estilo com a opacidade do próprio estilo já aplicada.
-fn style_color(color: &Color, opacity: f32) -> egui::Color32 {
-    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
-    egui::Color32::from_rgba_unmultiplied(
-        channel(color.r),
-        channel(color.g),
-        channel(color.b),
-        channel(color.a * opacity.clamp(0.0, 1.0)),
-    )
-}
-
-/// Retângulo com a roupa do estilo: sombra, fundo, raio e borda — as mesmas
-/// regras do canvas e do runtime, para a amostra não mentir.
-fn paint_style_rect(painter: &egui::Painter, rect: egui::Rect, style: &ResolvedStyle) {
-    let radius = style
-        .radius
-        .min(rect.width() * 0.5)
-        .min(rect.height() * 0.5)
-        .max(0.0);
-    if style.shadow.blur > 0.0 && style.shadow.color.a > 0.01 {
-        painter.add(
-            egui::epaint::Shadow {
-                offset: [
-                    style.shadow.offset_x.round().clamp(-127.0, 127.0) as i8,
-                    style.shadow.offset_y.round().clamp(-127.0, 127.0) as i8,
-                ],
-                blur: style.shadow.blur.round().clamp(0.0, 255.0) as u8,
-                spread: 0,
-                color: style_color(&style.shadow.color, style.opacity),
-            }
-            .as_shape(rect, radius),
-        );
-    }
-    painter.rect_filled(rect, radius, style_color(&style.background, style.opacity));
-    if style.border_width > 0.1 {
-        painter.rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(
-                style.border_width,
-                style_color(&style.border_color, style.opacity),
-            ),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
-fn draw_style_swatch(ui: &mut Ui, style: &ResolvedStyle) {
-    let width = ui.available_width().min(200.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 5.0, CANVAS);
-    painter.rect_stroke(
-        rect,
-        5.0,
-        egui::Stroke::new(1.0, BORDER),
-        egui::StrokeKind::Inside,
-    );
-    let box_rect = egui::Rect::from_min_size(
-        rect.min + egui::vec2(5.0, 5.0),
-        egui::vec2(64.0, (rect.height() - 10.0).max(12.0)),
-    );
-    paint_style_rect(painter, box_rect, style);
-    let pad = style.padding.left.max(4.0);
-    painter.text(
-        box_rect.left_center() + egui::vec2(pad, 0.0),
-        egui::Align2::LEFT_CENTER,
-        "Aa",
-        egui::FontId::proportional((style.font_size * 0.7).clamp(9.0, 22.0)),
-        style_color(&style.foreground, style.opacity),
-    );
-    let label = if style.font_weight.value() >= 600 {
-        "negrito"
-    } else {
-        "peso normal"
-    };
-    painter.text(
-        rect.right_center() + egui::vec2(-6.0, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        format!("{:.0} px · {}", style.font_size, label),
-        egui::FontId::proportional(11.0),
-        MUTED,
-    );
-}
-
 fn draw_mini_swatch(ui: &mut Ui, style: &ResolvedStyle) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 18.0), egui::Sense::hover());
     paint_style_rect(ui.painter(), rect.shrink(1.0), style);
@@ -964,22 +879,5 @@ mod tests {
         assert!(hints.completions("bg-marr").contains(&"bg-marrom".into()));
         assert_eq!(hints.completions("bg-marr").len(), 1);
         assert!(hints.presets.iter().any(|p| p == "btn-primary"));
-    }
-
-    #[test]
-    fn amostra_aplica_a_opacidade_do_estilo() {
-        let style = ResolvedStyle {
-            opacity: 0.5,
-            background: Color::rgb(1.0, 0.0, 0.0),
-            ..Default::default()
-        };
-        assert_eq!(
-            style_color(&style.background, style.opacity),
-            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128)
-        );
-        assert_eq!(
-            style_color(&Color::rgb(0.0, 0.0, 0.0), 1.0),
-            egui::Color32::from_rgb(0, 0, 0)
-        );
     }
 }
