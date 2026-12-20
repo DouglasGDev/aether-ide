@@ -49,6 +49,29 @@ impl Color {
         };
         Some(Self { r, g, b, a })
     }
+
+    /// Canais sRGB como bytes, na ordem do documento — sem conversão de gamma,
+    /// para que o que o autor vê no editor seja o valor gravado.
+    pub fn to_rgba_bytes(&self) -> [u8; 4] {
+        [self.r, self.g, self.b, self.a]
+            .map(|channel| (channel * 255.0).round().clamp(0.0, 255.0) as u8)
+    }
+
+    /// `#RRGGBB`, com `AA` quando o canal alfa não é opaco.
+    pub fn to_hex(&self) -> String {
+        let [r, g, b, a] = self.to_rgba_bytes();
+        if a == 255 {
+            format!("#{r:02X}{g:02X}{b:02X}")
+        } else {
+            format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+        }
+    }
+
+    /// Cor de volta a partir do byte editado por um color picker.
+    pub fn from_rgba_bytes(bytes: [u8; 4]) -> Self {
+        let [r, g, b, a] = bytes.map(|channel| channel as f32 / 255.0);
+        Self { r, g, b, a }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

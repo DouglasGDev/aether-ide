@@ -330,14 +330,14 @@ impl ObjectInspector {
                     let base = &resolution.state.base;
                     draw_style_swatch(ui, base);
                     for (label, value) in [
-                        ("fundo", color_hex(base.background)),
-                        ("texto", color_hex(base.foreground)),
-                        ("destaque", color_hex(base.accent)),
+                        ("fundo", base.background.to_hex()),
+                        ("texto", base.foreground.to_hex()),
+                        ("destaque", base.accent.to_hex()),
                         ("raio", format!("{:.0} px", base.radius)),
                         (
                             "borda",
                             if base.border_width > 0.0 {
-                                format!("{:.1} px · {}", base.border_width, color_hex(base.border_color))
+                                format!("{:.1} px · {}", base.border_width, base.border_color.to_hex())
                             } else {
                                 "nenhuma".into()
                             },
@@ -807,18 +807,13 @@ fn property_editor(
             ui.add(egui::Checkbox::without_text(value))
         })),
         PropertyValue::Color(color) => Some(compact_row(ui, &label, 120.0, |ui| {
-            let mut rgba = color_bytes(*color);
+            let mut rgba = color.to_rgba_bytes();
             let response = ui.color_edit_button_srgba_unmultiplied(&mut rgba);
             if response.changed() {
-                *color = Color::rgba(
-                    rgba[0] as f32 / 255.0,
-                    rgba[1] as f32 / 255.0,
-                    rgba[2] as f32 / 255.0,
-                    rgba[3] as f32 / 255.0,
-                );
+                *color = Color::from_rgba_bytes(rgba);
             }
             ui.label(
-                RichText::new(color_hex(*color))
+                RichText::new(color.to_hex())
                     .monospace()
                     .size(12.0)
                     .color(TEXT),
@@ -843,19 +838,6 @@ fn dimension_text(dimension: &Dimension) -> String {
         Dimension::Px(value) => format!("{value} px"),
         Dimension::Percent(value) => format!("{value}%"),
         Dimension::Auto => "Automática".into(),
-    }
-}
-
-fn color_bytes(color: Color) -> [u8; 4] {
-    [color.r, color.g, color.b, color.a].map(|channel| (channel * 255.0) as u8)
-}
-
-fn color_hex(color: Color) -> String {
-    let [r, g, b, a] = color_bytes(color);
-    if a == 255 {
-        format!("#{r:02X}{g:02X}{b:02X}")
-    } else {
-        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
     }
 }
 
@@ -895,17 +877,6 @@ mod tests {
         CommandHistory, ComponentId, ComponentType, DesignDocument, EventBinding,
         UpdateComponentCommand,
     };
-
-    #[test]
-    fn color_hex_and_picker_use_document_srgba_channels() {
-        let color = Color::from_hex("#11685F").unwrap();
-        assert_eq!(color_bytes(color), [17, 104, 95, 255]);
-        assert_eq!(color_hex(color), "#11685F");
-        assert_eq!(
-            color_hex(Color::from_hex("#11685F80").unwrap()),
-            "#11685F80"
-        );
-    }
 
     #[test]
     fn pending_property_edit_is_committed_once_and_can_be_undone() {

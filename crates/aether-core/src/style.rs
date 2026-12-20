@@ -646,6 +646,26 @@ fn builtin_shadows() -> &'static BTreeMap<String, Shadow> {
     })
 }
 
+/// Variante escura de um token claro: neutrais trocam de luminância com teto e
+/// piso para não virar preto puro; cores sobem de luz para continuarem legíveis
+/// sobre fundo escuro (a mesma lógica das escalas `*-400` do Tailwind).
+fn dark_variant(color: Color) -> Color {
+    let channels = [color.r, color.g, color.b];
+    let spread = channels.iter().fold(0.0f32, |acc, c| acc.max(*c))
+        - channels.iter().fold(1.0f32, |acc, c| acc.min(*c));
+    let [r, g, b] = if spread < 0.12 {
+        channels.map(|c| 0.06 + (1.0 - c) * 0.88)
+    } else {
+        channels.map(|c| c + (1.0 - c) * 0.28)
+    };
+    Color {
+        r,
+        g,
+        b,
+        a: color.a,
+    }
+}
+
 /// Espaçamento no padrão do Tailwind: `p-4` = 16 px, `p-1.5` = 6 px.
 pub fn spacing_unit(steps: f32) -> f32 {
     steps * 4.0
@@ -748,6 +768,48 @@ impl Theme {
         }
         names.sort();
         names
+    }
+
+    /// Nomes que o editor de Tema destaca: os papéis semânticos da cascata. O
+    /// resto da escala embutida (`blue-600`, `gray-300`, …) continua utilizável
+    /// nos utilitários sem aparecer na lista.
+    pub fn semantic_colors() -> &'static [&'static str] {
+        &[
+            "primary",
+            "primary-fg",
+            "background",
+            "surface",
+            "text",
+            "muted",
+            "border",
+        ]
+    }
+
+    /// Nomes criados pelo autor (fora da escala embutida), em ordem estável.
+    pub fn custom_color_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .colors
+            .keys()
+            .chain(self.dark_colors.keys())
+            .filter(|name| {
+                !builtin_light().contains_key(*name) && !builtin_dark().contains_key(*name)
+            })
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Preenche os tokens escuros derivando cada papel semântico do modo claro.
+    /// Cores criadas pelo autor ficam como estão até ele editá-las à mão.
+    pub fn derive_dark_colors(&mut self) {
+        for name in Theme::semantic_colors() {
+            if let Some(color) = self.color(name, ThemeMode::Light) {
+                self.dark_colors
+                    .insert((*name).to_string(), dark_variant(color));
+            }
+        }
     }
 }
 
@@ -1338,25 +1400,6 @@ impl<'a> StyleResolver<'a> {
         }
         style
     }
-
-    /// Passa os tokens semânticos claros para o modo escuro — o botão "Inverter
-    /// tema" do editor de tema.
-    pub fn invert(&self) -> Theme {
-        let mut theme = self.theme.clone();
-        for name in [
-            "background",
-            "surface",
-            "text",
-            "muted",
-            "border",
-            "primary",
-        ] {
-            if let Some(color) = self.theme.color(name, ThemeMode::Light) {
-                theme.dark_colors.insert(name.to_string(), color);
-            }
-        }
-        theme
-    }
 }
 
 /// Classes prontas no espírito Delphi: um nome, um visual reutilizável. O autor
@@ -1917,19 +1960,29 @@ mod tests {
     }
 
     #[test]
-    fn inverter_tema_preserva_a_clara() {
-        let theme = Theme::default();
-        let sheet = StyleSheet::default();
-        let r = StyleResolver::new(&theme, &sheet, ThemeMode::Light);
-        let dark = r.invert();
+    fn derivar_tema_escuro_preserva_o_claro_e_sobe_as_cores() {
+        let mut theme = Theme::default();
+        theme.set_color("marrom", Color::from_hex("#7c4a1e").unwrap());
+        theme.derive_dark_colors();
+        let saved = theme.clone();
+        theme.derive_dark_colors();
+        assert_eq!(theme, saved, "derivar duas vezes não muda nada");
+        // o modo claro do autor não é tocado
         assert_eq!(
-            dark.color("background", ThemeMode::Dark),
-            theme.color("background", ThemeMode::Light)
+            theme.color("primary", ThemeMode::Light).unwrap(),
+            Color::from_hex("#2563eb").unwrap()
         );
+        // fundo vira escuro, primary vira um azul mais claro
+        let bg = theme.color("background", ThemeMode::Dark).unwrap();
+        assert!(bg.r < 0.2 && bg.g < 0.2 && bg.b < 0.3, "fundo {bg:?}");
+        let primary = theme.color("primary", ThemeMode::Dark).unwrap();
+        assert!(primary.r > 0.3 && primary.b > 0.9, "primário {primary:?}");
+        // tokens próprios ficam quietos até o autor mexer neles
         assert_eq!(
-            dark.color("background", ThemeMode::Light),
-            theme.color("background", ThemeMode::Light)
+            theme.color("marrom", ThemeMode::Dark),
+            theme.color("marrom", ThemeMode::Light)
         );
+        assert_eq!(theme.custom_color_names(), vec!["marrom".to_string()]);
     }
 
     #[test]

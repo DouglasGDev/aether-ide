@@ -124,6 +124,16 @@ fn color_from_hex() {
 }
 
 #[test]
+fn cor_hex_usa_os_canais_srgb_do_documento() {
+    let color = Color::from_hex("#11685F").unwrap();
+    assert_eq!(color.to_rgba_bytes(), [17, 104, 95, 255]);
+    assert_eq!(color.to_hex(), "#11685F");
+    assert_eq!(Color::from_rgba_bytes(color.to_rgba_bytes()), color);
+    let tinted = Color::from_hex("#11685F80").unwrap();
+    assert_eq!(tinted.to_hex(), "#11685F80");
+}
+
+#[test]
 fn serialize_deserialize_roundtrip() {
     let mut doc = DesignDocument::new("TestScreen");
     doc.root = ComponentNode::new(ComponentType::Container)
