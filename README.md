@@ -10,6 +10,8 @@ Você desenha a interface arrastando componentes (Texto, Botão, Campo de texto,
 
 O app gerado roda em um runtime próprio: layout com [Taffy](https://github.com/DioxusLabs/taffy), render com [wgpu](https://github.com/gfx-rs/wgpu) (quads SDF instanciados num único draw call) e texto com [glyphon](https://github.com/grovesNL/glyphon)/cosmic-text. Nada de Electron, nada de WebView, nada de bridge JavaScript — é um binário nativo desenhando na GPU.
 
+A aparência segue a mesma ideia: **tokens de design e classes utilitárias no estilo do Tailwind, implementados em Rust puro** e resolvidos pelo runtime. Você escreve `bg-primary rounded-lg p-4 shadow-md hover:bg-blue-700` no inspetor; o IDE pré-visualiza e o `theme.rs` gerado carrega os tokens do projeto — sem folha de estilo, sem parser de CSS.
+
 ![Interações do runtime: scroll com recorte, dropdown, radio, seleção e clipboard](docs/assets/runtime-scroll-interaction.png)
 
 ## Por que isso existe
@@ -22,9 +24,10 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 
 1. **Arraste** componentes da biblioteca para a prancheta (snap de 8 px, réguas, zoom).
 2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; a aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
-3. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
-4. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs` e `src/handlers.rs`.
-5. **`cargo run`** no projeto gerado abre a tela no runtime nativo, com os handlers ligados.
+3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`.
+4. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
+5. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
+6. **`cargo run`** no projeto gerado abre a tela no runtime nativo, com o estilo resolvido e os handlers ligados.
 
 ```sh
 # IDE
@@ -45,7 +48,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Design Model (documento RON, propriedades tipadas, undo/redo) | ✅ |
 | Designer visual (canvas, palette, inspector, árvore, snap, zoom) | ✅ |
 | Customização estilo Delphi (abas Propriedades/Eventos, multi-seleção Ctrl+clique, alinhar/distribuir, Opções persistidas, ordem de tabulação) | ✅ |
-| Codegen (`ui.rs`/`main.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
+| Estilo: tokens de design + classes utilitárias nativas (cascata, variantes de estado, modo escuro, sombra) | ✅ |
+| Codegen (`ui.rs`/`main.rs`/`theme.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
 | Janela "Ver código" com `handlers.rs` editável e `ui.rs` somente leitura | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
@@ -59,12 +63,12 @@ O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px
 
 | Crate | Responsabilidade |
 |-------|------------------|
-| `aether-core` | Documento, propriedades, geometria, comandos e serialização |
+| `aether-core` | Documento, propriedades, geometria, cascata de estilo (tokens + utilitários), comandos e serialização |
 | `aether-designer` | Canvas, palette, seleção e preview |
-| `aether-inspector` | Editor de propriedades |
+| `aether-inspector` | Editores de propriedade, estilo (classes) e eventos |
 | `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
-| `aether-ide` | Janela, arquivos e integração dos painéis |
-| `aether-codegen` | Geração de `ui.rs`, `main.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
+| `aether-ide` | Janela, arquivos, editor de Tema e biblioteca de estilos |
+| `aether-codegen` | Geração de `ui.rs`, `main.rs`, `theme.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
 | `aether-runtime` | Execução desktop nativa das telas geradas (Taffy + wgpu + glyphon) |
 
 ## Qualidade
