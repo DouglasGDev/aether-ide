@@ -989,7 +989,8 @@ impl<'a> StyleResolver<'a> {
             let Some((variant, body)) = split_variants(part, self.mode) else {
                 continue;
             };
-            if let Some(named) = self.sheet.classes.get(body) {
+            let named = self.sheet.get(body).or_else(|| builtin_presets().get(body));
+            if let Some(named) = named {
                 // profundidade e ciclo: um nome não pode chamar a si mesmo
                 if stack.len() >= 8 || stack.iter().any(|used| used == body) {
                     unknown.push(part.to_string());
@@ -1320,6 +1321,13 @@ pub fn default_stylesheet() -> StyleSheet {
     sheet.define("caption", &["text-sm", "text-muted"]);
     sheet.define("link", &["text-primary", "font-medium"]);
     sheet
+}
+
+/// Os presets são embutidos como a escala de cores: um documento grava apenas a
+/// classe que o autor realmente editou, e uma classe homóloga no documento vence.
+pub fn builtin_presets() -> &'static StyleSheet {
+    static SHEET: OnceLock<StyleSheet> = OnceLock::new();
+    SHEET.get_or_init(default_stylesheet)
 }
 
 /// Lista de classes a partir de uma string digitada no inspector.
@@ -1708,20 +1716,34 @@ mod tests {
     #[test]
     fn resolve_node_aplica_a_cascata_completa() {
         let mut sheet = StyleSheet::default();
-        sheet.define("btn", &["rounded-md", "px-4", "font-medium"]);
+        // redefinir um preset embutido: a definição do documento vale inteira
+        sheet.define("btn", &["rounded-lg", "px-4", "font-medium"]);
         let theme = Theme::default();
         let r = StyleResolver::new(&theme, &sheet, ThemeMode::Light);
         let node = crate::ComponentNode::new(crate::ComponentType::Button)
-            .with_classes(&["btn", "btn-danger"])
+            .with_classes(&["btn", "btn-perigo"])
             .with_property("font_size", PropertyValue::Number(20.0));
-        // "btn-danger" não existe nesta folha: vira desconhecido, btn sim
+        // "btn-perigo" não existe em lugar nenhum: vira desconhecido, btn sim
         let out = r.resolve_node(&node);
-        assert_eq!(out.unknown, vec!["btn-danger".to_string()]);
-        assert_eq!(out.state.base.radius, 6.0);
+        assert_eq!(out.unknown, vec!["btn-perigo".to_string()]);
+        assert_eq!(out.state.base.radius, 8.0);
         assert_eq!(out.state.base.padding.left, 16.0);
         assert_eq!(out.state.base.font_size, 20.0);
         // o default do tipo (primary) continua valendo para o fundo
         assert_eq!(out.state.base.background, theme_color("primary"));
+    }
+
+    #[test]
+    fn presets_embutidos_valem_sem_biblioteca_no_documento() {
+        let theme = Theme::default();
+        let sheet = StyleSheet::default();
+        let r = StyleResolver::new(&theme, &sheet, ThemeMode::Light);
+        let out = r.resolve_node(
+            &crate::ComponentNode::new(crate::ComponentType::Button).with_classes(&["btn-danger"]),
+        );
+        assert!(out.unknown.is_empty());
+        assert_eq!(out.state.base.background, theme_color("danger"));
+        assert!(out.state.base.radius > 4.0);
     }
 
     #[test]
