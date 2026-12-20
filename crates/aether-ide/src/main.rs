@@ -1,11 +1,14 @@
 use aether_core::{
-    CommandHistory, ComponentId, ComponentNode, DesignDocument, EventBinding, EventHandler,
-    RemoveComponentCommand, UpdateComponentCommand,
+    AlignOp, BatchCommand, CommandHistory, ComponentId, ComponentNode, DesignDocument,
+    EventBinding, EventHandler, RemoveComponentCommand, UpdateComponentCommand, apply_align,
+    effective_size,
 };
-use aether_designer::{DesignerCanvas, Palette, Selection};
+use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
 use aether_widgets::ui::{self as design, ACCENT, BORDER, CANVAS, Icon, MUTED, SURFACE, TEXT};
 use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -26,6 +29,61 @@ enum CodeTab {
     Handlers,
 }
 
+/// Preferências do IDE persistidas entre sessões (Tools → Options do Delphi).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct IdeOptions {
+    show_grid: bool,
+    snap: bool,
+    snap_px: f32,
+    show_tab_order: bool,
+}
+
+impl Default for IdeOptions {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            snap: true,
+            snap_px: 8.0,
+            show_tab_order: false,
+        }
+    }
+}
+
+fn options_path() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("USERPROFILE").map(PathBuf::from))
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("AetherIDE").join("options.ron")
+}
+
+fn load_options_from(path: &Path) -> IdeOptions {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| ron::from_str::<IdeOptions>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_options_to(path: &Path, options: &IdeOptions) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = ron::ser::to_string_pretty(options, ron::ser::PrettyConfig::default())
+        .map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
+fn load_options() -> IdeOptions {
+    load_options_from(&options_path())
+}
+
+fn save_options(options: &IdeOptions) -> std::io::Result<()> {
+    save_options_to(&options_path(), options)
+}
+
+/// Entrada do contexto de layout: (nó, pai, tamanho resolvido do pai).
+type LayoutEntry = (ComponentNode, Option<ComponentId>, (f32, f32));
+
 struct AetherIde {
     doc: DesignDocument,
     saved_document: String,
@@ -42,6 +100,8 @@ struct AetherIde {
     handlers_dirty: bool,
     jump_fn: Option<String>,
     message: String,
+    options: IdeOptions,
+    options_window: bool,
 }
 
 impl Default for AetherIde {
@@ -63,6 +123,8 @@ impl Default for AetherIde {
             handlers_dirty: false,
             jump_fn: None,
             message: "Designer de telas · layout absoluto · preview de design".into(),
+            options: load_options(),
+            options_window: false,
         }
     }
 }
@@ -73,6 +135,80 @@ impl AetherIde {
             self.history
                 .execute(Box::new(UpdateComponentCommand::new(node)), &mut self.doc);
         }
+    }
+
+    fn canvas_options(&self) -> CanvasOptions {
+        CanvasOptions {
+            show_grid: self.options.show_grid,
+            snap: self.options.snap,
+            snap_px: self.options.snap_px,
+            show_tab_order: self.options.show_tab_order,
+        }
+    }
+
+    /// Mapa id → (nó, pai, tamanho resolvido do pai) percorrendo a árvore uma
+    /// única vez; a raiz usa o alvo da tela como pai.
+    fn layout_context(&self) -> HashMap<ComponentId, LayoutEntry> {
+        let mut map = HashMap::new();
+        let root_size = (
+            self.doc.metadata.target_width,
+            self.doc.metadata.target_height,
+        );
+        fn walk(
+            node: &ComponentNode,
+            parent: Option<ComponentId>,
+            parent_size: (f32, f32),
+            map: &mut HashMap<ComponentId, LayoutEntry>,
+        ) {
+            map.insert(node.id, (node.clone(), parent, parent_size));
+            for child in &node.children {
+                let size = effective_size(child, parent_size);
+                walk(child, Some(node.id), size, map);
+            }
+        }
+        let root = self.doc.root.clone();
+        walk(&root, None, root_size, &mut map);
+        map
+    }
+
+    /// Alinha/distribui a seleção múltipla (Delphi Position → Align) em um
+    /// único passo de undo/redo. Exige dois ou mais irmãos do mesmo pai.
+    fn align_selection(&mut self, op: AlignOp) {
+        self.flush_inspector();
+        let ids = self.selection.ids().to_vec();
+        if ids.len() < 2 {
+            return;
+        }
+        let context = self.layout_context();
+        let parent_id = match ids.iter().find_map(|id| context.get(id)?.1) {
+            Some(parent) => parent,
+            None => return,
+        };
+        if ids
+            .iter()
+            .any(|id| context.get(id).and_then(|(_, parent, _)| *parent) != Some(parent_id))
+        {
+            self.message = "Selecione componentes do mesmo pai para alinhar.".into();
+            return;
+        }
+        let parent_size = context
+            .get(&parent_id)
+            .map(|(_, _, size)| *size)
+            .unwrap_or((
+                self.doc.metadata.target_width,
+                self.doc.metadata.target_height,
+            ));
+        let mut updates: Vec<ComponentNode> = ids
+            .iter()
+            .filter_map(|id| context.get(id).map(|(node, _, _)| node.clone()))
+            .collect();
+        if updates.len() < 2 {
+            return;
+        }
+        apply_align(&mut updates, parent_size, op);
+        self.message = format!("Alinhado: {}", op.label());
+        self.history
+            .execute(Box::new(BatchCommand::new(updates)), &mut self.doc);
     }
 
     fn is_dirty(&self) -> bool {
@@ -490,6 +626,56 @@ impl eframe::App for AetherIde {
                                 self.history.redo(&mut self.doc);
                                 ui.close_menu();
                             }
+                            ui.separator();
+                            let multi = self.selection.count() >= 2;
+                            ui.add_enabled_ui(multi, |ui| {
+                                for op in [
+                                    AlignOp::Left,
+                                    AlignOp::Right,
+                                    AlignOp::Top,
+                                    AlignOp::Bottom,
+                                    AlignOp::CenterH,
+                                    AlignOp::CenterV,
+                                    AlignOp::DistributeH,
+                                    AlignOp::DistributeV,
+                                ] {
+                                    if ui
+                                        .button(format!("Alinhar · {}", op.label()))
+                                        .on_hover_text(
+                                            "Requer 2+ componentes selecionados (Ctrl+clique)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.align_selection(op);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        });
+                        ui.menu_button("Ferramentas", |ui| {
+                            if ui
+                                .button("Opções…")
+                                .on_hover_text(
+                                    "Grid, snap e ordem de tabulação — salvos entre sessões",
+                                )
+                                .clicked()
+                            {
+                                self.options_window = true;
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui
+                                .checkbox(
+                                    &mut self.options.show_tab_order,
+                                    "Mostrar ordem de tabulação",
+                                )
+                                .on_hover_text(
+                                    "Numera os componentes que recebem foco, na ordem do Tab no runtime",
+                                )
+                                .changed()
+                            {
+                                let _ = save_options(&self.options);
+                            }
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -546,6 +732,33 @@ impl eframe::App for AetherIde {
                     {
                         self.history.redo(&mut self.doc);
                     }
+                    ui.separator();
+                    let multi = self.selection.count() >= 2;
+                    ui.add_enabled_ui(multi, |ui| {
+                        ui.horizontal(|ui| {
+                            for (op, short) in [
+                                (AlignOp::Left, "Esq"),
+                                (AlignOp::Right, "Dir"),
+                                (AlignOp::Top, "Topo"),
+                                (AlignOp::Bottom, "Base"),
+                                (AlignOp::CenterH, "Meio-H"),
+                                (AlignOp::CenterV, "Meio-V"),
+                                (AlignOp::DistributeH, "Espaço-H"),
+                                (AlignOp::DistributeV, "Espaço-V"),
+                            ] {
+                                if ui
+                                    .add(egui::Button::new(short).small())
+                                    .on_hover_text(format!(
+                                        "{} · selecione 2+ componentes com Ctrl+clique",
+                                        op.label()
+                                    ))
+                                    .clicked()
+                                {
+                                    self.align_selection(op);
+                                }
+                            }
+                        });
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(format!("{}%", (self.canvas.zoom * 100.0).round()))
@@ -592,7 +805,15 @@ impl eframe::App for AetherIde {
                             .color(MUTED),
                         );
                         ui.separator();
-                        ui.label(egui::RichText::new("Snap 8 px").size(11.0).color(MUTED));
+                        ui.label(
+                            egui::RichText::new(if self.options.snap {
+                                format!("Snap {} px", self.options.snap_px)
+                            } else {
+                                "Snap off".into()
+                            })
+                            .size(11.0)
+                            .color(MUTED),
+                        );
                     });
                 });
             });
@@ -614,6 +835,11 @@ impl eframe::App for AetherIde {
                     )
                     .show_inside(ui, |ui| {
                         ui.label(egui::RichText::new("Estrutura").size(14.0).strong());
+                        ui.label(
+                            egui::RichText::new("Ctrl+clique seleciona vários")
+                                .size(11.0)
+                                .color(MUTED),
+                        );
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical()
                             .id_salt("tree_scroll")
@@ -654,11 +880,52 @@ impl eframe::App for AetherIde {
                 ui.label(egui::RichText::new("Propriedades").size(14.0).strong());
                 ui.add_space(12.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let is_root = self.selection.primary() == Some(self.doc.root.id);
+                    if is_root {
+                        ui.label(egui::RichText::new("TELA").size(12.0).strong().color(MUTED));
+                        ui.add_space(4.0);
+                        let mut name = self.doc.name.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Nome da tela"),
+                            )
+                            .changed()
+                        {
+                            self.doc.name = name;
+                        }
+                        ui.columns(2, |columns| {
+                            let sizes = [
+                                ("Largura", &mut self.doc.metadata.target_width),
+                                ("Altura", &mut self.doc.metadata.target_height),
+                            ];
+                            for (ui, (label, value)) in columns.iter_mut().zip(sizes) {
+                                let label_response =
+                                    ui.label(egui::RichText::new(label).size(12.0).color(MUTED));
+                                let response = ui
+                                    .add_sized(
+                                        [ui.available_width(), 26.0],
+                                        egui::DragValue::new(value)
+                                            .range(100.0..=4096.0)
+                                            .suffix(" px"),
+                                    )
+                                    .labelled_by(label_response.id);
+                                if response.changed() {
+                                    self.message =
+                                        "Tamanho da tela alterado — gere o projeto com Ctrl+G."
+                                            .into();
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                    }
                     let node = self
                         .selection
-                        .selected_id
+                        .primary()
                         .and_then(|id| self.doc.root.find(id));
-                    let is_root = self.selection.selected_id == Some(self.doc.root.id);
                     for update in self.inspector.draw(ui, node, is_root) {
                         self.history
                             .execute(Box::new(UpdateComponentCommand::new(update)), &mut self.doc);
@@ -708,8 +975,14 @@ impl eframe::App for AetherIde {
                         });
                     });
                 egui::ScrollArea::both().show(ui, |ui| {
-                    self.canvas
-                        .draw(ui, &mut self.doc, &mut self.selection, &mut self.history);
+                    let options = self.canvas_options();
+                    self.canvas.draw(
+                        ui,
+                        &mut self.doc,
+                        &mut self.selection,
+                        &mut self.history,
+                        &options,
+                    );
                     if let Some(id) = self.canvas.pending_open_code.take() {
                         self.open_default_handler(id);
                     }
@@ -727,15 +1000,22 @@ impl eframe::App for AetherIde {
                 } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
                     self.history.undo(&mut self.doc);
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::Delete))
-                    && let Some(id) = self
+                if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+                    let ids: Vec<ComponentId> = self
                         .selection
-                        .selected_id
+                        .ids()
+                        .iter()
+                        .copied()
                         .filter(|id| *id != self.doc.root.id)
-                {
-                    self.history
-                        .execute(Box::new(RemoveComponentCommand::new(id)), &mut self.doc);
-                    self.selection.deselect();
+                        .collect();
+                    if !ids.is_empty() {
+                        for id in ids {
+                            self.history
+                                .execute(Box::new(RemoveComponentCommand::new(id)), &mut self.doc);
+                        }
+                        self.selection.deselect();
+                        self.message = "Componentes removidos — Ctrl+Z desfaz.".into();
+                    }
                 }
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
@@ -752,7 +1032,7 @@ impl eframe::App for AetherIde {
                 self.toggle_code();
             }
         }
-        if let Some(id) = self.selection.selected_id
+        if let Some(id) = self.selection.primary()
             && self.doc.root.find(id).is_none()
         {
             self.selection.deselect();
@@ -875,6 +1155,67 @@ impl eframe::App for AetherIde {
                     });
                 });
         }
+        if self.options_window {
+            let mut open = true;
+            egui::Window::new("Opções do IDE")
+                .id(egui::Id::new("ide_options"))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(380.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Prancheta").strong());
+                    ui.add_space(4.0);
+                    if ui
+                        .checkbox(&mut self.options.show_grid, "Mostrar grid de pontos")
+                        .changed()
+                    {
+                        let _ = save_options(&self.options);
+                    }
+                    if ui
+                        .checkbox(&mut self.options.snap, "Snap ao mover/redimensionar")
+                        .changed()
+                    {
+                        let _ = save_options(&self.options);
+                    }
+                    ui.add_enabled_ui(self.options.snap, |ui| {
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.options.snap_px, 2.0..=32.0)
+                                    .suffix(" px"),
+                            )
+                            .changed()
+                        {
+                            self.options.snap_px = (self.options.snap_px * 2.0).round() / 2.0;
+                            let _ = save_options(&self.options);
+                        }
+                    });
+                    if ui
+                        .checkbox(
+                            &mut self.options.show_tab_order,
+                            "Mostrar ordem de tabulação no canvas",
+                        )
+                        .on_hover_text("Numera os componentes que recebem foco na ordem do Tab")
+                        .changed()
+                    {
+                        let _ = save_options(&self.options);
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Restaurar padrões").clicked() {
+                            self.options = IdeOptions::default();
+                            let _ = save_options(&self.options);
+                        }
+                        ui.label(
+                            egui::RichText::new(options_path().display().to_string())
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                    });
+                });
+            self.options_window = open;
+        }
     }
 }
 
@@ -948,7 +1289,11 @@ fn draw_tree(ui: &mut egui::Ui, node: &ComponentNode, selection: &mut Selection)
             design::component_name(&node.component_type)
         ));
         if response.clicked() {
-            selection.select(node.id);
+            if ui.input(|i| i.modifiers.ctrl) {
+                selection.toggle(node.id);
+            } else {
+                selection.select(node.id);
+            }
         }
         if !node.children.is_empty() {
             ui.indent("children", |ui| {
@@ -1130,5 +1475,75 @@ mod tests {
             app.message,
             "Este componente não tem eventos no runtime desktop."
         );
+    }
+
+    #[test]
+    fn options_round_trip_through_ron_file() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-opts-{}", std::process::id()));
+        let path = dir.join("options.ron");
+        let options = IdeOptions {
+            show_grid: false,
+            snap: false,
+            snap_px: 16.0,
+            show_tab_order: true,
+        };
+        save_options_to(&path, &options).unwrap();
+        assert_eq!(load_options_from(&path).snap_px, 16.0);
+        assert!(!load_options_from(&path).show_grid);
+        assert!(load_options_from(&path).show_tab_order);
+        assert!(!load_options_from(&path).snap);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let fallback = load_options_from(Path::new("/sem/retorno.ron"));
+        assert_eq!(fallback, IdeOptions::default());
+    }
+
+    #[test]
+    fn align_selection_aligns_siblings_in_a_single_undo_step() {
+        let mut app = AetherIde::default();
+        let mut first = ComponentNode::new(ComponentType::Button).with_name("primeiro");
+        first.layout.x = 10.0;
+        let mut second = ComponentNode::new(ComponentType::Button).with_name("segundo");
+        second.layout.x = 50.0;
+        second.layout.y = 40.0;
+        app.doc.root.children.push(first.clone());
+        app.doc.root.children.push(second.clone());
+        app.selection.toggle(first.id);
+        app.selection.toggle(second.id);
+        let before = app.doc.to_ron().unwrap();
+        app.align_selection(AlignOp::Left);
+        assert_eq!(app.doc.root.find(first.id).unwrap().layout.x, 10.0);
+        assert_eq!(app.doc.root.find(second.id).unwrap().layout.x, 10.0);
+        assert_eq!(app.history.undo_count(), 1);
+        assert!(app.history.undo(&mut app.doc));
+        assert_eq!(app.doc.to_ron().unwrap(), before);
+    }
+
+    #[test]
+    fn align_selection_rejects_mixing_parents_and_single_nodes() {
+        let mut app = AetherIde::default();
+        let mut container = ComponentNode::new(ComponentType::Container);
+        let container_id = container.id;
+        let mut nested = ComponentNode::new(ComponentType::Button);
+        nested.layout.x = 8.0;
+        container.children.push(nested.clone());
+        let mut loose = ComponentNode::new(ComponentType::Button);
+        loose.layout.x = 64.0;
+        app.doc.root.children.push(container);
+        app.doc.root.children.push(loose.clone());
+        app.selection.toggle(container_id);
+        app.selection.toggle(nested.id);
+        app.align_selection(AlignOp::Left);
+        assert_eq!(
+            app.message,
+            "Selecione componentes do mesmo pai para alinhar."
+        );
+        app.selection.toggle(nested.id);
+        app.selection.deselect();
+        app.selection.select(loose.id);
+        app.message = String::new();
+        app.align_selection(AlignOp::Left);
+        assert_eq!(app.message, "");
+        assert_eq!(app.doc.root.find(loose.id).unwrap().layout.x, 64.0);
+        assert!(!app.history.can_undo());
     }
 }

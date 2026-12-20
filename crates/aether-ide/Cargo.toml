@@ -11,3 +11,5 @@ aether-codegen = { path = "../aether-codegen" }
 aether-widgets = { path = "../aether-widgets" }
 egui = { workspace = true }
 eframe = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }

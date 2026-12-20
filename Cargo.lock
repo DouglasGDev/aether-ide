@@ -153,6 +153,8 @@ dependencies = [
  "aether-widgets",
  "eframe",
  "egui",
+ "ron",
+ "serde",
 ]
 
 [[package]]

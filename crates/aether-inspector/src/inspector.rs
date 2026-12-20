@@ -1,6 +1,6 @@
 use aether_core::{
-    Color, ComponentId, ComponentNode, ComponentType, Dimension, PropertyValue, RUNTIME_EVENTS,
-    supported_events_for,
+    Color, ComponentId, ComponentNode, ComponentType, Dimension, EventHandler, PropertyValue,
+    RUNTIME_EVENTS, supported_events_for,
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
@@ -8,11 +8,20 @@ use aether_widgets::ui::{
 };
 use egui::{Response, RichText, Ui};
 
+/// Abas do Object Inspector no estilo Delphi: Propriedades e Eventos.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    #[default]
+    Properties,
+    Events,
+}
+
 #[derive(Default)]
 pub struct ObjectInspector {
     draft: Option<ComponentNode>,
     dirty: bool,
     pending_handler: Option<(ComponentId, String)>,
+    tab: InspectorTab,
 }
 
 impl ObjectInspector {
@@ -63,122 +72,206 @@ impl ObjectInspector {
         let mut changed = false;
         let mut commit = false;
         let mut pending_handler: Option<(ComponentId, String)> = None;
+        let tab = self.tab;
+        let mut new_tab = tab;
         ui.push_id(("component_properties", draft.id.0), |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
             ui.spacing_mut().interact_size.y = 28.0;
             ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
             draw_component_header(ui, draft);
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(tab == InspectorTab::Properties, "Propriedades")
+                    .clicked()
+                {
+                    new_tab = InspectorTab::Properties;
+                }
+                if ui
+                    .selectable_label(tab == InspectorTab::Events, "Eventos")
+                    .clicked()
+                {
+                    new_tab = InspectorTab::Events;
+                }
+            });
             ui.separator();
 
-            section(ui, "IDENTIDADE");
-            let label = field_label(ui, "Nome");
-            let name = draft.name.get_or_insert_with(String::new);
-            let response = text_field(ui, name, "name").labelled_by(label.id);
-            changed |= response.changed();
-            commit |= response.lost_focus();
-            ui.horizontal(|ui| {
-                field_label(ui, "Identificador");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            match tab {
+                InspectorTab::Properties => {
+                    section(ui, "IDENTIDADE");
+                    let label = field_label(ui, "Nome");
+                    let name = draft.name.get_or_insert_with(String::new);
+                    let response = text_field(ui, name, "name").labelled_by(label.id);
+                    changed |= response.changed();
+                    commit |= response.lost_focus();
+                    ui.horizontal(|ui| {
+                        field_label(ui, "Identificador");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("#{}", draft.id.0))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
+                        });
+                    });
+                    let response = compact_row(ui, "Visível", 32.0, |ui| {
+                        ui.add_enabled(!is_root, egui::Checkbox::without_text(&mut draft.visible))
+                    });
+                    changed |= response.changed();
+                    commit |= response.changed();
+
+                    section(ui, "GEOMETRIA");
+                    if is_root {
+                        ui.label(
+                            RichText::new("A geometria da raiz é definida pela tela.")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    } else {
+                        draw_geometry(ui, draft, &mut changed, &mut commit);
+                    }
+
+                    let mut content = Vec::new();
+                    let mut appearance = Vec::new();
+                    let mut state = Vec::new();
+                    for (key, value) in draft.properties.iter() {
+                        let entry = (key.clone(), value.clone());
+                        match key.as_str() {
+                            "font_size" | "foreground" | "background" | "enabled" => {
+                                appearance.push(entry)
+                            }
+                            "checked" | "selected" | "min" | "max" | "position" => {
+                                state.push(entry)
+                            }
+                            _ => content.push(entry),
+                        }
+                    }
+                    for (title, properties, empty_label) in [
+                        ("CONTEÚDO", content, "Sem propriedades de conteúdo."),
+                        ("ESTADO", state, "Sem propriedades de estado."),
+                        ("APARÊNCIA", appearance, "Sem propriedades de aparência."),
+                    ] {
+                        section(ui, title);
+                        if properties.is_empty() {
+                            ui.label(RichText::new(empty_label).size(12.0).color(MUTED));
+                        }
+                        for (key, mut value) in properties {
+                            let immediate = matches!(
+                                &value,
+                                PropertyValue::Boolean(_) | PropertyValue::Color(_)
+                            );
+                            let multiline = key == "items"
+                                || (key == "text" && draft.component_type == ComponentType::Memo);
+                            let response = ui
+                                .push_id(&key, |ui| {
+                                    property_editor(ui, &key, &mut value, multiline)
+                                })
+                                .inner;
+                            if let Some(response) = response {
+                                if response.changed() {
+                                    draft.properties.set(&key, value);
+                                    changed = true;
+                                    commit |= immediate;
+                                }
+                                commit |= response.lost_focus() || response.drag_stopped();
+                            }
+                        }
+                    }
+                }
+                InspectorTab::Events => {
+                    section(ui, "VÍNCULOS");
+                    if draft.events.is_empty() {
+                        ui.label(
+                            RichText::new("Nenhum evento vinculado ainda.")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    }
+                    let mut removed: Option<String> = None;
+                    for binding in &draft.events {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(event_name(&binding.event_name))
+                                    .size(12.0)
+                                    .color(TEXT),
+                            );
+                            ui.label(
+                                RichText::new(handler_name(&binding.handler))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(ACCENT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("Remover")
+                                        .on_hover_text("Desvincula o handler deste evento")
+                                        .clicked()
+                                    {
+                                        removed = Some(binding.event_name.clone());
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    if let Some(event) = removed
+                        && unbind_event(draft, &event)
+                    {
+                        changed = true;
+                        commit = true;
+                    }
+
+                    ui.add_space(6.0);
+                    section(ui, "DISPONÍVEIS");
+                    for event in supported_events_for(&format!("{:?}", draft.component_type)) {
+                        let bound = draft
+                            .events
+                            .iter()
+                            .any(|binding| binding.event_name == *event);
+                        let color = if bound { ACCENT } else { TEXT };
+                        let row = ui.horizontal(|ui| {
+                            ui.label(RichText::new(event_name(event)).size(12.0).color(color));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(*event).monospace().size(11.0).color(MUTED),
+                                    );
+                                },
+                            );
+                        });
+                        let live = RUNTIME_EVENTS.contains(event);
+                        let response = ui
+                            .interact(
+                                row.response.rect,
+                                ui.id().with(("event-row", *event)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_text(if live {
+                                "Duplo clique abre o handler Rust na janela de código"
+                            } else {
+                                "Este evento ainda não é disparado pelo runtime desktop"
+                            });
+                        if live
+                            && response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .double_clicked()
+                        {
+                            pending_handler = Some((draft.id, (*event).to_string()));
+                        }
+                    }
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("#{}", draft.id.0))
-                            .monospace()
+                        RichText::new("As funções Rust serão conectadas na geração de código.")
                             .size(11.0)
                             .color(MUTED),
                     );
-                });
-            });
-            let response = compact_row(ui, "Visível", 32.0, |ui| {
-                ui.add_enabled(!is_root, egui::Checkbox::without_text(&mut draft.visible))
-            });
-            changed |= response.changed();
-            commit |= response.changed();
-
-            section(ui, "GEOMETRIA");
-            if is_root {
-                ui.label(
-                    RichText::new("A geometria da raiz é definida pela tela.")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            } else {
-                draw_geometry(ui, draft, &mut changed, &mut commit);
-            }
-
-            let mut content = Vec::new();
-            let mut appearance = Vec::new();
-            let mut state = Vec::new();
-            for (key, value) in draft.properties.iter() {
-                let entry = (key.clone(), value.clone());
-                match key.as_str() {
-                    "font_size" | "foreground" | "background" | "enabled" => appearance.push(entry),
-                    "checked" | "selected" | "min" | "max" | "position" => state.push(entry),
-                    _ => content.push(entry),
                 }
             }
-            for (title, properties, empty_label) in [
-                ("CONTEÚDO", content, "Sem propriedades de conteúdo."),
-                ("ESTADO", state, "Sem propriedades de estado."),
-                ("APARÊNCIA", appearance, "Sem propriedades de aparência."),
-            ] {
-                section(ui, title);
-                if properties.is_empty() {
-                    ui.label(RichText::new(empty_label).size(12.0).color(MUTED));
-                }
-                for (key, mut value) in properties {
-                    let immediate =
-                        matches!(&value, PropertyValue::Boolean(_) | PropertyValue::Color(_));
-                    let multiline = key == "items"
-                        || (key == "text" && draft.component_type == ComponentType::Memo);
-                    let response = ui
-                        .push_id(&key, |ui| property_editor(ui, &key, &mut value, multiline))
-                        .inner;
-                    if let Some(response) = response {
-                        if response.changed() {
-                            draft.properties.set(&key, value);
-                            changed = true;
-                            commit |= immediate;
-                        }
-                        commit |= response.lost_focus() || response.drag_stopped();
-                    }
-                }
-            }
-
-            section(ui, "EVENTOS DISPONÍVEIS");
-            for event in supported_events_for(&format!("{:?}", draft.component_type)) {
-                let row = ui.horizontal(|ui| {
-                    ui.label(RichText::new(event_name(event)).size(12.0).color(TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(*event).monospace().size(11.0).color(MUTED));
-                    });
-                });
-                let live = RUNTIME_EVENTS.contains(event);
-                let response = ui
-                    .interact(
-                        row.response.rect,
-                        ui.id().with(("event-row", *event)),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_text(if live {
-                        "Duplo clique abre o handler Rust na janela de código"
-                    } else {
-                        "Este evento ainda não é disparado pelo runtime desktop"
-                    });
-                if live
-                    && response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .double_clicked()
-                {
-                    pending_handler = Some((draft.id, (*event).to_string()));
-                }
-            }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("As funções Rust serão conectadas na geração de código.")
-                    .size(11.0)
-                    .color(MUTED),
-            );
         });
+        self.tab = new_tab;
         self.pending_handler = pending_handler;
         self.dirty |= changed;
         commit |= ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -451,6 +544,22 @@ fn color_hex(color: Color) -> String {
     }
 }
 
+fn handler_name(handler: &EventHandler) -> String {
+    match handler {
+        EventHandler::CallFunction(name)
+        | EventHandler::RustCode(name)
+        | EventHandler::NavigateTo(name) => name.clone(),
+        EventHandler::SetProperty(id, key, _) => format!("#{}/{}", id.0, key),
+    }
+}
+
+/// Remove o vínculo de um evento do rascunho; `true` quando algo mudou.
+fn unbind_event(draft: &mut ComponentNode, event: &str) -> bool {
+    let before = draft.events.len();
+    draft.events.retain(|binding| binding.event_name != event);
+    draft.events.len() != before
+}
+
 fn event_name(event: &str) -> &str {
     match event {
         "onClick" => "Clique",
@@ -467,7 +576,10 @@ fn event_name(event: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_core::{CommandHistory, ComponentType, DesignDocument, UpdateComponentCommand};
+    use aether_core::{
+        CommandHistory, ComponentId, ComponentType, DesignDocument, EventBinding,
+        UpdateComponentCommand,
+    };
 
     #[test]
     fn color_hex_and_picker_use_document_srgba_channels() {
@@ -491,6 +603,7 @@ mod tests {
             draft: Some(node),
             dirty: true,
             pending_handler: None,
+            ..Default::default()
         };
         inspector
             .draft
@@ -512,6 +625,34 @@ mod tests {
         assert_eq!(
             doc.root.find(id).unwrap().properties.get("label"),
             Some(&PropertyValue::String("Antes".into()))
+        );
+    }
+
+    #[test]
+    fn unbind_event_removes_only_the_target_binding() {
+        let mut node = ComponentNode::new(ComponentType::Button);
+        node.events.push(EventBinding {
+            source: node.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("ok_on_click".into()),
+        });
+        node.events.push(EventBinding {
+            source: node.id,
+            event_name: "onLongPress".into(),
+            handler: EventHandler::CallFunction("ok_on_long_press".into()),
+        });
+        assert!(unbind_event(&mut node, "onClick"));
+        assert_eq!(node.events.len(), 1);
+        assert_eq!(node.events[0].event_name, "onLongPress");
+        assert!(!unbind_event(&mut node, "onClick"));
+        assert_eq!(handler_name(&EventHandler::CallFunction("f".into())), "f");
+        assert_eq!(
+            handler_name(&EventHandler::SetProperty(
+                ComponentId(7),
+                "text".into(),
+                PropertyValue::String("x".into())
+            )),
+            "#7/text"
         );
     }
 }

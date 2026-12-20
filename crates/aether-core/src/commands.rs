@@ -297,6 +297,55 @@ impl Command for UpdateComponentCommand {
     }
 }
 
+pub struct BatchCommand {
+    pub updates: Vec<ComponentNode>,
+    previous: Vec<Option<ComponentNode>>,
+}
+
+impl BatchCommand {
+    pub fn new(updates: Vec<ComponentNode>) -> Self {
+        Self {
+            updates,
+            previous: Vec::new(),
+        }
+    }
+}
+
+/// Aplica várias atualizações num único passo de undo/redo (alinhamentos e
+/// distribuições tocam vários irmãos de uma vez).
+impl Command for BatchCommand {
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.previous = self
+            .updates
+            .iter()
+            .map(|update| {
+                if !valid_subtree(&doc.root, update, Some(update.id)) {
+                    return None;
+                }
+                match find_node_mut(&mut doc.root, update.id) {
+                    Some(node) => Some(std::mem::replace(node, update.clone())),
+                    None => None,
+                }
+            })
+            .collect();
+    }
+
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        for (update, previous) in self.updates.iter().zip(&self.previous) {
+            if let (Some(previous), Some(node)) =
+                (previous, find_node_mut(&mut doc.root, update.id))
+            {
+                *node = previous.clone();
+            }
+        }
+        self.previous.clear();
+    }
+
+    fn description(&self) -> &str {
+        "Operação em lote"
+    }
+}
+
 fn find_node(node: &ComponentNode, id: ComponentId) -> Option<&ComponentNode> {
     if node.id == id {
         return Some(node);
@@ -1057,6 +1106,54 @@ mod tests {
         assert!(!history.can_redo());
         assert!(!history.undo(&mut doc));
         assert!(!history.redo(&mut doc));
+    }
+
+    #[test]
+    fn batch_command_applies_all_updates_and_restores_in_one_undo() {
+        let mut doc = make_doc();
+        let first = ComponentNode::new(ComponentType::Button).with_name("first");
+        let second = ComponentNode::new(ComponentType::Button).with_name("second");
+        let (first_id, second_id) = (first.id, second.id);
+        doc.root.children.push(first);
+        doc.root.children.push(second);
+        let before = doc.to_ron().unwrap();
+
+        let mut updated_first = doc.root.find(first_id).unwrap().clone();
+        updated_first.layout.x = 64.0;
+        let mut updated_second = doc.root.find(second_id).unwrap().clone();
+        updated_second.layout.x = 128.0;
+        let mut history = CommandHistory::new();
+        history.execute(
+            Box::new(BatchCommand::new(vec![updated_first, updated_second])),
+            &mut doc,
+        );
+        assert_eq!(doc.root.find(first_id).unwrap().layout.x, 64.0);
+        assert_eq!(doc.root.find(second_id).unwrap().layout.x, 128.0);
+        assert_eq!(history.undo_count(), 1);
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.to_ron().unwrap(), before);
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.root.find(first_id).unwrap().layout.x, 64.0);
+        assert_eq!(doc.root.find(second_id).unwrap().layout.x, 128.0);
+    }
+
+    #[test]
+    fn batch_command_skips_missing_nodes_without_breaking_the_others() {
+        let mut doc = make_doc();
+        let existing = ComponentNode::new(ComponentType::Button);
+        let existing_id = existing.id;
+        doc.root.children.push(existing);
+        let missing = ComponentNode::new(ComponentType::Text);
+        let mut updated = doc.root.find(existing_id).unwrap().clone();
+        updated.layout.x = 48.0;
+        let mut history = CommandHistory::new();
+        history.execute(
+            Box::new(BatchCommand::new(vec![updated, missing])),
+            &mut doc,
+        );
+        assert_eq!(doc.root.find(existing_id).unwrap().layout.x, 48.0);
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.root.find(existing_id).unwrap().layout.x, 0.0);
     }
 
     #[test]

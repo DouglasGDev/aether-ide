@@ -1,3 +1,4 @@
+pub mod align;
 pub mod commands;
 pub mod error;
 pub mod events;
@@ -8,6 +9,7 @@ pub mod properties;
 #[cfg(test)]
 mod tests;
 
+pub use align::*;
 pub use commands::*;
 pub use error::*;
 pub use events::*;

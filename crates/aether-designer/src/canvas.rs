@@ -10,7 +10,41 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::selection::Selection;
 
-const GRID: f32 = 8.0;
+/// Preferências do designer persistidas pelo IDE (Tools → Options do Delphi).
+#[derive(Debug, Clone)]
+pub struct CanvasOptions {
+    pub show_grid: bool,
+    pub snap: bool,
+    pub snap_px: f32,
+    pub show_tab_order: bool,
+}
+
+impl Default for CanvasOptions {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            snap: true,
+            snap_px: 8.0,
+            show_tab_order: false,
+        }
+    }
+}
+
+/// Componentes que recebem foco no runtime — a ordem de tabulação do canvas
+/// espelha `interactive()` do aether-runtime (ordem de pintura/árvore).
+fn tab_focusable(kind: &ComponentType) -> bool {
+    matches!(
+        kind,
+        ComponentType::Button
+            | ComponentType::CheckBox
+            | ComponentType::RadioButton
+            | ComponentType::Switch
+            | ComponentType::TextInput
+            | ComponentType::ComboBox
+            | ComponentType::ListView
+            | ComponentType::Slider
+    )
+}
 
 struct PlacedNode {
     id: ComponentId,
@@ -59,6 +93,7 @@ impl DesignerCanvas {
         doc: &mut DesignDocument,
         selection: &mut Selection,
         history: &mut CommandHistory,
+        options: &CanvasOptions,
     ) {
         let form_size =
             Vec2::new(doc.metadata.target_width, doc.metadata.target_height) * self.zoom;
@@ -84,11 +119,11 @@ impl DesignerCanvas {
             if gesture.resize {
                 let parent_size = gesture.parent.size() / self.zoom;
                 gesture.preview.layout.width = Dimension::Px(
-                    snap(original_size.x + delta.x)
+                    snap_to(original_size.x + delta.x, options)
                         .clamp(16.0, (parent_size.x - gesture.original.layout.x).max(16.0)),
                 );
                 gesture.preview.layout.height = Dimension::Px(
-                    snap(original_size.y + delta.y)
+                    snap_to(original_size.y + delta.y, options)
                         .clamp(16.0, (parent_size.y - gesture.original.layout.y).max(16.0)),
                 );
             } else {
@@ -96,6 +131,7 @@ impl DesignerCanvas {
                     Vec2::new(gesture.original.layout.x, gesture.original.layout.y) + delta,
                     original_size,
                     gesture.parent.size() / self.zoom,
+                    options,
                 );
                 gesture.preview.layout.x = position.x;
                 gesture.preview.layout.y = position.y;
@@ -132,16 +168,22 @@ impl DesignerCanvas {
             MUTED,
         );
         draw_rulers(&painter, canvas, form, self.zoom);
-        let grid_painter = painter.with_clip_rect(form);
-        let spacing = 16.0 * self.zoom;
-        let mut x = form.left() + spacing;
-        while x < form.right() {
-            let mut y = form.top() + spacing;
-            while y < form.bottom() {
-                grid_painter.circle_filled(Pos2::new(x, y), 0.65, Color32::from_rgb(227, 233, 237));
-                y += spacing;
+        if options.show_grid {
+            let grid_painter = painter.with_clip_rect(form);
+            let spacing = 16.0 * self.zoom;
+            let mut x = form.left() + spacing;
+            while x < form.right() {
+                let mut y = form.top() + spacing;
+                while y < form.bottom() {
+                    grid_painter.circle_filled(
+                        Pos2::new(x, y),
+                        0.65,
+                        Color32::from_rgb(227, 233, 237),
+                    );
+                    y += spacing;
+                }
+                x += spacing;
             }
-            x += spacing;
         }
         if doc.root.children.is_empty() {
             let icon =
@@ -184,16 +226,42 @@ impl DesignerCanvas {
                 self.zoom,
             );
         }
-        if let Some(selected) = selection.selected_id
+        if options.show_tab_order {
+            let mut order = 0;
+            for item in placed.iter() {
+                let Some(node) = doc.root.find(item.id) else {
+                    continue;
+                };
+                if item.parent.is_none() || !tab_focusable(&node.component_type) {
+                    continue;
+                }
+                order += 1;
+                let badge =
+                    Rect::from_min_size(item.rect.min + Vec2::new(-4.0, -4.0), Vec2::splat(16.0));
+                painter.circle_filled(badge.center(), 8.0, ACCENT);
+                painter.text(
+                    badge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    order.to_string(),
+                    egui::FontId::monospace(10.0),
+                    Color32::WHITE,
+                );
+            }
+        }
+        for selected in selection.ids() {
+            if let Some(item) = placed.iter().find(|p| p.id == *selected) {
+                painter.rect_stroke(
+                    item.rect,
+                    2.0,
+                    Stroke::new(1.5, ACCENT),
+                    StrokeKind::Outside,
+                );
+            }
+        }
+        if let Some(selected) = selection.primary()
             && let Some(item) = placed.iter().find(|p| p.id == selected)
         {
             let painter = painter.with_clip_rect(form.expand(6.0));
-            painter.rect_stroke(
-                item.rect,
-                2.0,
-                Stroke::new(1.5, ACCENT),
-                StrokeKind::Outside,
-            );
             if item.parent.is_some() {
                 painter.rect_filled(resize_handle(item.rect), 1.0, Color32::WHITE);
                 painter.rect_stroke(
@@ -244,6 +312,7 @@ impl DesignerCanvas {
                     (pos - parent.rect.min) / self.zoom,
                     size,
                     parent.rect.size() / self.zoom,
+                    options,
                 );
                 painter.rect_filled(
                     Rect::from_min_size(parent.rect.min + local * self.zoom, size * self.zoom),
@@ -255,11 +324,17 @@ impl DesignerCanvas {
         if let Some(payload) = response.dnd_release_payload::<ComponentType>()
             && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
         {
-            insert_at(doc, &placed, pos, self.zoom, &payload, selection, history);
+            insert_at(
+                doc, &placed, pos, self.zoom, &payload, selection, history, options,
+            );
         }
         if response.clicked() && self.gesture.is_none() {
             if let Some(item) = pointer.and_then(|pos| hit_test(&placed, pos)) {
-                selection.select(item.id);
+                if ui.input(|i| i.modifiers.ctrl) {
+                    selection.toggle(item.id);
+                } else {
+                    selection.select(item.id);
+                }
             } else {
                 selection.deselect();
             }
@@ -274,7 +349,7 @@ impl DesignerCanvas {
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
             let handle = selection
-                .selected_id
+                .primary()
                 .and_then(|id| placed.iter().find(|p| p.id == id))
                 .filter(|p| {
                     p.parent.is_some() && resize_handle(p.rect).expand(4.0).contains(press)
@@ -362,14 +437,18 @@ fn draw_rulers(painter: &egui::Painter, canvas: Rect, form: Rect, scale: f32) {
     }
 }
 
-fn snap(value: f32) -> f32 {
-    (value / GRID).round() * GRID
+fn snap_to(value: f32, options: &CanvasOptions) -> f32 {
+    if options.snap && options.snap_px > 0.0 {
+        (value / options.snap_px).round() * options.snap_px
+    } else {
+        value
+    }
 }
 
-fn bounded_position(position: Vec2, size: Vec2, parent: Vec2) -> Vec2 {
+fn bounded_position(position: Vec2, size: Vec2, parent: Vec2, options: &CanvasOptions) -> Vec2 {
     Vec2::new(
-        snap(position.x).clamp(0.0, (parent.x - size.x).max(0.0)),
-        snap(position.y).clamp(0.0, (parent.y - size.y).max(0.0)),
+        snap_to(position.x, options).clamp(0.0, (parent.x - size.x).max(0.0)),
+        snap_to(position.y, options).clamp(0.0, (parent.y - size.y).max(0.0)),
     )
 }
 
@@ -446,6 +525,7 @@ fn drop_parent<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_at(
     doc: &mut DesignDocument,
     placed: &[PlacedNode],
@@ -454,6 +534,7 @@ fn insert_at(
     component_type: &ComponentType,
     selection: &mut Selection,
     history: &mut CommandHistory,
+    options: &CanvasOptions,
 ) {
     let Some(parent) = drop_parent(doc, placed, pointer) else {
         return;
@@ -467,7 +548,12 @@ fn insert_at(
     let mut node = def.create_node();
     let parent_size = parent.rect.size() / scale;
     let size = Vec2::new(def.default_size.0, def.default_size.1).min(parent_size);
-    let position = bounded_position((pointer - parent.rect.min) / scale, size, parent_size);
+    let position = bounded_position(
+        (pointer - parent.rect.min) / scale,
+        size,
+        parent_size,
+        options,
+    );
     node.layout.x = position.x;
     node.layout.y = position.y;
     node.layout.width = Dimension::Px(size.x);
@@ -872,6 +958,7 @@ mod tests {
         doc.root.children.push(all_widget_defs()[0].create_node());
         let mut history = CommandHistory::new();
         let mut selection = Selection::new();
+        let options = CanvasOptions::default();
         insert_at(
             &mut doc,
             &placed(&DesignDocument::default()),
@@ -880,6 +967,7 @@ mod tests {
             &ComponentType::Button,
             &mut selection,
             &mut history,
+            &options,
         );
         assert_eq!(history.undo_count(), 0);
         let nodes = placed(&doc);
@@ -891,15 +979,66 @@ mod tests {
             &ComponentType::Button,
             &mut selection,
             &mut history,
+            &options,
         );
         let button = &doc.root.children[0].children[0];
         assert_eq!(button.layout.x, 120.0);
         assert_eq!(button.layout.y, 116.0);
-        assert_eq!(selection.selected_id, Some(button.id));
+        assert_eq!(selection.primary(), Some(button.id));
         assert!(history.undo(&mut doc));
         assert!(doc.root.children[0].children.is_empty());
         assert!(history.redo(&mut doc));
         assert_eq!(doc.root.children[0].children.len(), 1);
+    }
+
+    #[test]
+    fn snap_respects_options_and_can_be_disabled() {
+        let snapped = CanvasOptions::default();
+        assert_eq!(snap_to(13.0, &snapped), 16.0);
+        let coarse = CanvasOptions {
+            snap_px: 24.0,
+            ..Default::default()
+        };
+        assert_eq!(snap_to(35.0, &coarse), 24.0);
+        let off = CanvasOptions {
+            snap: false,
+            ..Default::default()
+        };
+        assert_eq!(snap_to(13.0, &off), 13.0);
+        let position = bounded_position(
+            Vec2::new(13.4, 20.2),
+            Vec2::new(40.0, 20.0),
+            Vec2::new(360.0, 640.0),
+            &off,
+        );
+        assert_eq!(position, Vec2::new(13.4, 20.2));
+    }
+
+    #[test]
+    fn tab_focusable_mirrors_runtime_interactive_set() {
+        for kind in [
+            ComponentType::Button,
+            ComponentType::CheckBox,
+            ComponentType::RadioButton,
+            ComponentType::Switch,
+            ComponentType::TextInput,
+            ComponentType::ComboBox,
+            ComponentType::ListView,
+            ComponentType::Slider,
+        ] {
+            assert!(tab_focusable(&kind), "{kind:?} deve receber foco");
+        }
+        for kind in [
+            ComponentType::Text,
+            ComponentType::Container,
+            ComponentType::Memo,
+            ComponentType::Image,
+            ComponentType::GroupBox,
+            ComponentType::ScrollView,
+            ComponentType::ProgressBar,
+        ] {
+            assert!(!tab_focusable(&kind), "{kind:?} não recebe foco");
+        }
     }
 
     #[test]

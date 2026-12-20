@@ -1,3 +1,3 @@
 pub mod inspector;
 
-pub use inspector::ObjectInspector;
+pub use inspector::{InspectorTab, ObjectInspector};
