@@ -479,11 +479,18 @@ fn constructor(kind: &ComponentType) -> &'static str {
     }
 }
 
+/// Número como literal Rust legível: inteiros ganham `.0`, frações usam no
+/// máximo quatro casas — precisão muito além da de um canal de cor de 8 bits.
 fn float(value: f32) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.1}")
+    if value.fract() == 0.0 || !value.is_finite() {
+        return format!("{value:.1}");
+    }
+    let text = format!("{value:.4}");
+    let text = text.trim_end_matches('0');
+    if text.ends_with('.') {
+        format!("{text}0")
     } else {
-        format!("{value}")
+        text.to_string()
     }
 }
 
@@ -680,6 +687,16 @@ mod tests {
     }
 
     #[test]
+    fn numeros_do_codigo_gerado_sao_legiveis() {
+        assert_eq!(float(24.0), "24.0");
+        assert_eq!(float(0.5), "0.5");
+        assert_eq!(float(0.42400002), "0.424");
+        assert_eq!(float(0.2187451), "0.2187");
+        assert_eq!(float(1.00004), "1.0");
+        assert_eq!(float(-3.75), "-3.75");
+    }
+
+    #[test]
     fn snake_case_handles_accents_digits_and_keywords() {
         assert_eq!(snake_case("Botão_1"), "botao_1");
         assert_eq!(snake_case("Tela Principal"), "tela_principal");
@@ -822,6 +839,10 @@ mod tests {
         doc.theme
             .set_color("primary", aether_core::Color::rgb(0.2, 0.4, 0.9));
         doc.styles.define("cartao", &["card", "p-4"]);
+        doc.mode = aether_core::ThemeMode::Dark;
+        doc.theme.derive_dark_colors();
+        doc.theme
+            .set_dark_color("surface", aether_core::Color::rgb(0.11, 0.15, 0.25));
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let runtime = manifest
             .parent()
