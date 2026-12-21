@@ -27,7 +27,7 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`. Trocar um token arrastando um slider é **um** passo de `Ctrl+Z` — o IDE fecha o gesto quando você para de mexer.
 4. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
 5. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
-6. **`cargo run`** no projeto gerado abre a tela no runtime nativo, com o estilo resolvido e os handlers ligados.
+6. **`F5`** gera o projeto e abre o app no runtime nativo num console próprio — estilo F9 do Delphi (`Ctrl+F5` para, `Ctrl+G` só regera). Por conta própria, `cargo run` no projeto gerado faz o mesmo caminho.
 
 ```sh
 # IDE
@@ -67,6 +67,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Customização estilo Delphi (abas Propriedades/Eventos, multi-seleção Ctrl+clique, alinhar/distribuir, copiar/colar/duplicar, setas movendo/esticando, ordem de pintura, Opções persistidas, ordem de tabulação) | ✅ |
 | Estilo: tokens de design + classes utilitárias nativas (cascata, variantes de estado, modo escuro, sombra) | ✅ |
 | Codegen (`ui.rs`/`main.rs`/`theme.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
+| Executar sem sair do IDE (`F5` gera e abre o app no runtime, `Ctrl+F5` para) | ✅ |
 | Janela "Ver código" com `handlers.rs` editável e `ui.rs` somente leitura | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |

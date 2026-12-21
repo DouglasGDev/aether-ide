@@ -128,6 +128,8 @@ struct AetherIde {
     styles_window: bool,
     style_gesture: Option<StyleGesture>,
     clipboard: Vec<(ComponentId, ComponentNode)>,
+    /// O `cargo run` do app gerado, enquanto a janela do console estiver viva.
+    run_child: Option<std::process::Child>,
     quadro: u64,
 }
 
@@ -176,6 +178,7 @@ impl Default for AetherIde {
             styles_window: false,
             style_gesture: None,
             clipboard: Vec::new(),
+            run_child: None,
             quadro: 0,
         }
     }
@@ -695,6 +698,68 @@ impl AetherIde {
                 false
             }
         }
+    }
+
+    /// O app gerado pode ser fechado pelo usuário; aqui o IDE percebe e libera o "Parar".
+    fn poll_run(&mut self) {
+        let vivo = self
+            .run_child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if !vivo && self.run_child.is_some() {
+            self.run_child = None;
+            self.message = "App encerrado — F5 roda de novo.".into();
+        }
+    }
+
+    /// Gera o projeto e abre o app no runtime nativo (F5).
+    fn run_project(&mut self) {
+        self.generate_project();
+        if self.message.starts_with("Não foi possível gerar") {
+            return;
+        }
+        let dir = project_dir(&self.file_path);
+        if !dir.join("Cargo.toml").exists() {
+            self.message = format!(
+                "Projeto gerado não encontrado em {} — salve o documento primeiro.",
+                dir.display()
+            );
+            return;
+        }
+        if self.run_child.is_some() {
+            self.stop_project();
+        }
+        match run_command(&dir).spawn() {
+            Ok(child) => {
+                self.run_child = Some(child);
+                self.message = format!("Rodando {} — Ctrl+F5 para parar.", dir.display());
+            }
+            Err(error) => {
+                self.message = format!("Não foi possível abrir o console do cargo run: {error}");
+            }
+        }
+    }
+
+    /// Mata a árvore do processo: o `cargo run` deixa um filho no Windows.
+    fn stop_project(&mut self) {
+        let Some(child) = self.run_child.as_mut() else {
+            self.message = "Nada rodando.".into();
+            return;
+        };
+        let pid = child.id().to_string();
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid, "/T", "/F"])
+                .output();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        self.run_child = None;
+        self.message = format!("Parado (pid {pid}).");
     }
 
     fn generate_project(&mut self) {
@@ -1470,6 +1535,20 @@ fn next_class_name(sheet: &StyleSheet) -> String {
 }
 
 /// Pasta do projeto gerado: ao lado do documento salvo, `<nome>_app`.
+/// O F9 do Delphi: `cargo run` no projeto gerado, em console próprio para o
+/// usuário ver o build e o stdout do app enquanto o IDE continua respondendo.
+fn run_command(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.arg("run").current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd
+}
+
 fn project_dir(file_path: &str) -> PathBuf {
     let path = Path::new(file_path);
     let stem = path
@@ -1554,6 +1633,7 @@ fn write_project(
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quadro += 1;
+        self.poll_run();
         let text_editing = ctx.wants_keyboard_input();
         let panel_frame = egui::Frame::new()
             .fill(SURFACE)
@@ -1779,6 +1859,42 @@ impl eframe::App for AetherIde {
                             {
                                 let _ = save_options(&self.options);
                             }
+                        });
+                        ui.menu_button("Executar", |ui| {
+                            if ui
+                                .button("Rodar      F5")
+                                .on_hover_text(
+                                    "Gera o projeto e abre o app no runtime nativo, com console de build.",
+                                )
+                                .clicked()
+                            {
+                                self.run_project();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.run_child.is_some(),
+                                    egui::Button::new("Parar      Ctrl+F5"),
+                                )
+                                .clicked()
+                            {
+                                self.stop_project();
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Gerar projeto  Ctrl+G").clicked() {
+                                self.generate_project();
+                                ui.close_menu();
+                            }
+                            ui.label(
+                                RichText::new(if self.run_child.is_some() {
+                                    "App em execução — o console mostra o build."
+                                } else {
+                                    "Nada rodando."
+                                })
+                                .size(10.5)
+                                .color(MUTED),
+                            );
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2189,6 +2305,14 @@ impl eframe::App for AetherIde {
             }
             if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
                 self.toggle_code();
+            }
+            let f5 = ctx.input(|i| i.key_pressed(egui::Key::F5).then_some(i.modifiers.ctrl));
+            if let Some(ctrl) = f5 {
+                if ctrl {
+                    self.stop_project();
+                } else {
+                    self.run_project();
+                }
             }
         }
         if let Some(id) = self.selection.primary()
@@ -2812,6 +2936,53 @@ mod tests {
         let restored = load_document(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(restored.to_ron().unwrap(), doc.to_ron().unwrap());
+    }
+
+    #[test]
+    fn console_de_execucao_aponta_para_o_projeto_gerado() {
+        let cmd = run_command(Path::new("examples/tela_demo_app"));
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(Path::new("examples/tela_demo_app"))
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args, vec!["run".to_string()]);
+    }
+
+    #[test]
+    fn rodar_e_parar_cuidam_do_estado_do_processo() {
+        let mut app = AetherIde::default();
+        app.stop_project();
+        assert!(app.message.starts_with("Nada rodando"));
+        assert!(app.run_child.is_none());
+        // Caminho inválido: gera falha, nada é aberto.
+        app.file_path = "Z:/sem_unidade/tela.aether".into();
+        app.run_project();
+        assert!(app.run_child.is_none());
+        assert!(
+            app.message.starts_with("Não foi possível gerar")
+                || app.message.contains("Projeto gerado não encontrado"),
+            "msg {}",
+            app.message
+        );
+        // Processo que já morreu libera o "Parar" no próximo frame.
+        let casca = if cfg!(windows) { "cmd" } else { "sh" };
+        let filho = std::process::Command::new(casca)
+            .args(if cfg!(windows) {
+                ["/C", "exit 0"]
+            } else {
+                ["-c", "exit 0"]
+            })
+            .spawn()
+            .expect("processo de teste");
+        app.run_child = Some(filho);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        app.poll_run();
+        assert!(app.run_child.is_none());
+        assert!(app.message.contains("App encerrado"), "msg {}", app.message);
     }
 
     #[test]
