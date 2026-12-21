@@ -24,7 +24,7 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 
 1. **Arraste** componentes da biblioteca para a prancheta (snap de 8 px, réguas, zoom).
 2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; a aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
-3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`.
+3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`. Trocar um token arrastando um slider é **um** passo de `Ctrl+Z` — o IDE fecha o gesto quando você para de mexer.
 4. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
 5. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
 6. **`cargo run`** no projeto gerado abre a tela no runtime nativo, com o estilo resolvido e os handlers ligados.
@@ -33,9 +33,25 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 # IDE
 cargo run --locked -p aether-ide
 
+# IDE já com um documento aberto
+cargo run --locked -p aether-ide -- examples/tela_demo.aether
+
+# só regerar o projeto Rust de um documento (sem abrir janela)
+cargo run --locked -q -p aether-ide -- --gerar examples/tela_demo.aether
+
 # projeto gerado
-cd tela_app && cargo run
+cd examples/tela_demo_app && cargo run
 ```
+
+No Windows, `rodar.bat` faz a volta completa — compila o workspace, regera os
+`examples/*_app` e abre o que você pedir:
+
+| Comando | O que roda |
+|---------|------------|
+| `rodar.bat` | build → gera os exemplos → abre o IDE com o primeiro exemplo |
+| `rodar.bat app` | abre o app gerado no runtime nativo (wgpu) |
+| `rodar.bat test` | os quatro gates + o contrato do codegen (o projeto gerado compila) |
+| `rodar.bat tudo` | gates → gera exemplos → IDE |
 
 Use uma instalação Rust atual com `rustfmt` e `clippy` e o linker da plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O lockfile é versionado para reproduzir as dependências do binário.
 
