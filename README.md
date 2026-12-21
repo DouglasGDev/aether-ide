@@ -43,14 +43,15 @@ cargo run --locked -q -p aether-ide -- --gerar examples/tela_demo.aether
 cd examples/tela_demo_app && cargo run
 ```
 
-No Windows, `rodar.bat` faz a volta completa — compila o workspace, regera os
-`examples/*_app` e abre o que você pedir:
+No Windows, `rodar.bat` faz a volta completa — compila o workspace, regera **todos** os
+`examples/*_app` (o laço varre `examples\*.aether`, então uma fase nova entra na cobertura sem editar o
+arquivo) e abre o que você pedir:
 
 | Comando | O que roda |
 |---------|------------|
 | `rodar.bat` | build → gera os exemplos → abre o IDE com o primeiro exemplo |
 | `rodar.bat app` | abre o app gerado no runtime nativo (wgpu) |
-| `rodar.bat test` | os quatro gates + o contrato do codegen (o projeto gerado compila) |
+| `rodar.bat test` | os quatro gates + o contrato do codegen + cada `examples\*_app` compilando no runtime |
 | `rodar.bat tudo` | gates → gera exemplos → IDE |
 
 Use uma instalação Rust atual com `rustfmt` e `clippy` e o linker da plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O lockfile é versionado para reproduzir as dependências do binário.
