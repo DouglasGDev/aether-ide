@@ -342,3 +342,128 @@ fn composite_desfaz_tudo_em_um_passo() {
     assert_eq!(doc.root.children.len(), 2);
     assert!(doc.root.find(id_um).is_some() && doc.root.find(id_dois).is_some());
 }
+
+#[test]
+fn projeto_novo_comeca_com_a_tela_principal() {
+    let projeto = AppProject::new("Pedido");
+    assert_eq!(projeto.name, "Pedido");
+    assert_eq!(projeto.screens.len(), 1);
+    assert_eq!(projeto.start, "TelaPrincipal");
+    assert_eq!(
+        projeto.file_of("TelaPrincipal"),
+        Some("tela_principal.aether")
+    );
+    assert!(projeto.is_start("TelaPrincipal"));
+    assert!(projeto.validate().is_ok());
+}
+
+#[test]
+fn adicionar_tela_da_nome_e_arquivo_livres() {
+    let mut projeto = AppProject::new("App");
+    let uma = projeto.add_screen("Pedido");
+    let duas = projeto.add_screen("Pedido");
+    assert_eq!(uma.name, "Pedido");
+    assert_eq!(duas.name, "Pedido2");
+    assert_eq!(duas.file, "pedido2.aether");
+    // Um arquivo já ocupado por outra tela empurra o sufixo do caminho.
+    projeto.screens[0].file = "pedido3.aether".into();
+    let tres = projeto.add_screen("Pedido");
+    assert_eq!(tres.name, "Pedido3");
+    assert_eq!(tres.file, "pedido3_2.aether");
+    assert_eq!(
+        projeto.names(),
+        ["TelaPrincipal", "Pedido", "Pedido2", "Pedido3"]
+    );
+    assert!(projeto.validate().is_ok());
+}
+
+#[test]
+fn renomear_tela_arrasta_o_arquivo_e_a_inicial() {
+    let mut projeto = AppProject::new("App");
+    let novo = projeto
+        .rename_screen("TelaPrincipal", "meu pedido")
+        .unwrap();
+    assert_eq!(novo, "MeuPedido");
+    assert_eq!(projeto.file_of("MeuPedido"), Some("meu_pedido.aether"));
+    // A inicial seguiu o nome: sem isso o app rodaria uma tela que não existe.
+    assert_eq!(projeto.start, "MeuPedido");
+    assert!(projeto.rename_screen("Inexistente", "X").is_err());
+    // O mesmo nome escrito de outro jeito é não fazer nada, não apelido novo.
+    assert_eq!(
+        projeto.rename_screen("MeuPedido", "meu pedido").unwrap(),
+        "MeuPedido"
+    );
+    assert_eq!(projeto.names(), ["MeuPedido"]);
+}
+
+#[test]
+fn renomear_para_o_nome_de_outra_tela_e_recusado() {
+    let mut projeto = AppProject::new("App");
+    projeto.add_screen("Cadastro");
+    assert!(projeto.rename_screen("TelaPrincipal", "Cadastro").is_err());
+    assert_eq!(projeto.names(), ["TelaPrincipal", "Cadastro"]);
+    // Trocar para o mesmo nome não é erro, é não fazer nada.
+    assert_eq!(
+        projeto.rename_screen("Cadastro", "Cadastro").unwrap(),
+        "Cadastro"
+    );
+}
+
+#[test]
+fn a_ultima_tela_nunca_sai_do_projeto() {
+    let mut projeto = AppProject::new("App");
+    assert!(projeto.remove_screen("TelaPrincipal").is_err());
+    assert_eq!(projeto.screens.len(), 1);
+    projeto.add_screen("Cadastro");
+    // Remover a inicial passa o bastão para a primeira que sobrou.
+    projeto.remove_screen("TelaPrincipal").unwrap();
+    assert_eq!(projeto.names(), ["Cadastro"]);
+    assert_eq!(projeto.start, "Cadastro");
+    assert!(projeto.remove_screen("Fantasma").is_err());
+}
+
+#[test]
+fn o_projeto_valida_o_que_o_codegen_precassa() {
+    let mut projeto = AppProject::new("App");
+    projeto.add_screen("Cadastro");
+    projeto.screens[1].file = "../fora.aether".into();
+    assert!(projeto.validate().is_err());
+    projeto.screens[1].file = "C:/absoluto.aether".into();
+    assert!(projeto.validate().is_err());
+    projeto.screens[1].file = "tela_principal.aether".into();
+    assert!(projeto.validate().is_err());
+    projeto.screens[1] = ScreenRef {
+        name: "Cadastro".into(),
+        file: "cadastro.aether".into(),
+    };
+    projeto.start = "Fantasma".into();
+    assert!(projeto.validate().is_err());
+    projeto.start = "Cadastro".into();
+    assert!(projeto.validate().is_ok());
+    projeto.version = 99;
+    assert!(projeto.validate().is_err());
+}
+
+#[test]
+fn ron_do_projeto_faz_roundtrip() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Pedido");
+    let texto = projeto.to_ron().unwrap();
+    let lido = AppProject::from_ron(&texto).unwrap();
+    assert_eq!(lido, projeto);
+    assert!(AppProject::from_ron("AppProject()").is_err());
+}
+
+#[test]
+fn nome_de_tela_vira_identificador() {
+    let projeto = AppProject::new("App");
+    assert_eq!(projeto.next_name("meu pedido"), "MeuPedido");
+    assert_eq!(projeto.next_name(""), "Tela");
+    assert_eq!(projeto.next_name("2"), "Tela2");
+    // Reservado do Rust não entra como nome, mesmo escrito à mão no arquivo.
+    assert!(!valid_screen_name("if"));
+    assert!(!valid_screen_name("2 Tela"));
+    assert!(valid_screen_name("TelaPedido"));
+    assert!(!valid_screen_name("tela-pedido"));
+    assert!(!valid_screen_name(""));
+}
