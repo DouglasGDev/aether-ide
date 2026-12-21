@@ -3,3 +3,7 @@
 *.pdb
 .DS_Store
 Thumbs.db
+
+# Projetos gerados pelo IDE (Ctrl+G / rodar.bat)
+/*_app/
+/examples/*_app/

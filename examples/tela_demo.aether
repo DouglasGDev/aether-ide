@@ -73,6 +73,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                classes: [
+                    "title",
+                    "text-primary",
+                ],
             ),
             (
                 id: (2),
@@ -112,6 +116,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                classes: [
+                    "caption",
+                    "text-marca",
+                ],
             ),
             (
                 id: (3),
@@ -151,6 +159,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                classes: [
+                    "input",
+                    "rounded-lg",
+                ],
             ),
             (
                 id: (4),
@@ -190,6 +202,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                classes: [
+                    "text-sm",
+                    "text-muted",
+                ],
             ),
             (
                 id: (5),
@@ -229,10 +245,58 @@
                 children: [],
                 events: [],
                 visible: true,
+                classes: [
+                    "estilo-entrar",
+                ],
+            ),
+            (
+                id: (7),
+                name: Some("Rodape"),
+                component_type: Text,
+                properties: (
+                    entries: {
+                        "text": String("Aether · runtime nativo wgpu"),
+                    },
+                ),
+                layout: (
+                    x: 24.0,
+                    y: 604.0,
+                    width: Px(312.0),
+                    height: Px(18.0),
+                    min_width: Auto,
+                    min_height: Auto,
+                    max_width: Auto,
+                    max_height: Auto,
+                    margin: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    padding: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    flex_direction: Row,
+                    justify_content: Start,
+                    align_items: Stretch,
+                    gap: 0.0,
+                ),
+                children: [],
+                events: [],
+                visible: true,
+                classes: [
+                    "rodape",
+                ],
             ),
         ],
         events: [],
         visible: true,
+        classes: [
+            "bg-background",
+        ],
     ),
     event_bindings: [],
     metadata: (
@@ -240,4 +304,42 @@
         target_height: 640.0,
         target_platform: Both,
     ),
+    theme: (
+        colors: {
+            "marca": (
+                r: 0.7607843,
+                g: 0.25490198,
+                b: 0.047058824,
+                a: 1.0,
+            ),
+            "primary": (
+                r: 0.06666667,
+                g: 0.40784314,
+                b: 0.37254903,
+                a: 1.0,
+            ),
+        },
+        dark_colors: {},
+        radii: {
+            "lg": 14.0,
+        },
+        font_sizes: {
+            "2xl": 26.0,
+        },
+        shadows: {},
+    ),
+    styles: (
+        classes: {
+            "estilo-entrar": [
+                "btn-primary",
+                "shadow-md",
+                "px-6",
+            ],
+            "rodape": [
+                "text-xs",
+                "text-muted",
+            ],
+        },
+    ),
+    mode: Light,
 )

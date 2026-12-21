@@ -340,25 +340,11 @@ impl AetherIde {
                                     }
                                 }
                             }
-                            FileAction::Open => match load_document(Path::new(&dialog.path)) {
-                                Ok(doc) => {
-                                    self.saved_document = doc.to_ron().unwrap();
-                                    self.doc = doc;
-                                    self.selection.deselect();
-                                    self.history.clear();
-                                    self.inspector = ObjectInspector::default();
-                                    self.canvas.cancel_gesture();
-                                    self.handlers_buffer = None;
-                                    self.handlers_dirty = false;
-                                    self.jump_fn = None;
-                                    self.file_path = dialog.path.clone();
-                                    self.message = format!("Projeto aberto: {}", dialog.path);
+                            FileAction::Open => {
+                                if self.open_document(&dialog.path) {
                                     keep = false;
                                 }
-                                Err(error) => {
-                                    self.message = format!("Não foi possível abrir: {error}")
-                                }
-                            },
+                            }
                         }
                     }
                     if ui.button("Cancelar").clicked() {
@@ -368,6 +354,31 @@ impl AetherIde {
             });
         if keep && open {
             self.file_dialog = Some(dialog);
+        }
+    }
+
+    /// Carrega um `.aether` e zera o estado de edição. Retorna `false` quando o
+    /// arquivo não pôde ser lido (a mensagem fica na barra de status).
+    fn open_document(&mut self, path: &str) -> bool {
+        match load_document(Path::new(path)) {
+            Ok(doc) => {
+                self.saved_document = doc.to_ron().unwrap();
+                self.doc = doc;
+                self.selection.deselect();
+                self.history.clear();
+                self.inspector = ObjectInspector::default();
+                self.canvas.cancel_gesture();
+                self.handlers_buffer = None;
+                self.handlers_dirty = false;
+                self.jump_fn = None;
+                self.file_path = path.to_string();
+                self.message = format!("Projeto aberto: {}", self.file_path);
+                true
+            }
+            Err(error) => {
+                self.message = format!("Não foi possível abrir: {error}");
+                false
+            }
         }
     }
 
@@ -1923,6 +1934,10 @@ fn load_document(path: &Path) -> Result<DesignDocument, String> {
 }
 
 fn main() -> eframe::Result<()> {
+    let startup = match parse_cli() {
+        Cli::Window(file) => file,
+        Cli::Exit(code) => std::process::exit(code),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Aether IDE")
@@ -1933,11 +1948,69 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Aether IDE",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             design::configure(&cc.egui_ctx);
-            Ok(Box::new(AetherIde::default()))
+            let mut app = AetherIde::default();
+            if let Some(path) = startup {
+                app.open_document(&path);
+            }
+            Ok(Box::new(app))
         }),
     )
+}
+
+#[derive(Debug)]
+enum Cli {
+    /// Abrir a janela, opcionalmente já com um documento carregado.
+    Window(Option<String>),
+    /// Modo sem janela: imprime o resultado e sai com este código.
+    Exit(i32),
+}
+
+fn parse_cli() -> Cli {
+    cli_action(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+/// `aether-ide [arquivo.aether]` abre a janela com o documento;
+/// `aether-ide --gerar arquivo.aether` só regera o projeto Rust ao lado do arquivo
+/// e sai — é como `rodar.bat` atualiza o app de exemplo sem depender de clique.
+fn cli_action(args: &[String]) -> Cli {
+    let mut generate = false;
+    let mut file: Option<String> = None;
+    for arg in args {
+        if arg == "--gerar" {
+            generate = true;
+        } else if file.is_none() {
+            file = Some(arg.clone());
+        }
+    }
+    let Some(path) = file else {
+        if generate {
+            eprintln!("Uso: aether-ide [--gerar] <arquivo.aether>");
+            return Cli::Exit(2);
+        }
+        return Cli::Window(None);
+    };
+    if !generate {
+        return Cli::Window(Some(path));
+    }
+    let doc = match load_document(Path::new(&path)) {
+        Ok(doc) => doc,
+        Err(error) => {
+            eprintln!("Não foi possível abrir {path}: {error}");
+            return Cli::Exit(1);
+        }
+    };
+    match write_project(&doc, &project_dir(&path), None) {
+        Ok((message, _)) => {
+            println!("{message}");
+            Cli::Exit(0)
+        }
+        Err(error) => {
+            eprintln!("Não foi possível gerar o projeto: {error}");
+            Cli::Exit(1)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1991,6 +2064,78 @@ mod tests {
             "x"
         );
         assert_eq!(project_dir("ja_app.aether").file_name().unwrap(), "ja_app");
+    }
+
+    #[test]
+    fn exemplo_do_repositorio_resolve_e_chega_no_codigo_gerado() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/tela_demo.aether"
+        );
+        let doc = load_document(Path::new(path)).expect("examples/tela_demo.aether legível");
+        let resolver = StyleResolver::new(&doc.theme, &doc.styles, doc.mode);
+        fn walk(node: &ComponentNode, r: &StyleResolver, mortos: &mut Vec<String>) -> usize {
+            mortos.extend(r.resolve_node(node).unknown.iter().cloned());
+            node.children
+                .iter()
+                .map(|c| walk(c, r, mortos))
+                .sum::<usize>()
+                + 1
+        }
+        let mut mortos = Vec::new();
+        let nodos = walk(&doc.root, &resolver, &mut mortos);
+        assert!(
+            nodos >= 7,
+            "exemplo deveria ter componentes suficientes, tem {nodos}"
+        );
+        assert!(mortos.is_empty(), "classes mortas no exemplo: {mortos:?}");
+        let ui = aether_codegen::ui_source(&doc);
+        let theme = aether_codegen::theme_source(&doc);
+        assert!(
+            ui.contains("estilo-entrar"),
+            "ui.rs perdeu a classe do botão"
+        );
+        assert!(
+            theme.contains("\"marca\""),
+            "theme.rs perdeu o token custom"
+        );
+    }
+
+    #[test]
+    fn cli_abre_janela_com_documento_ou_gera_sem_janela() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = DesignDocument::new("Tela CLI");
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Botao_1"));
+        let file = dir.join("tela.aether");
+        std::fs::write(&file, doc.to_ron().unwrap()).unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        assert!(matches!(cli_action(&[]), Cli::Window(None)));
+        assert!(
+            matches!(cli_action(std::slice::from_ref(&path)), Cli::Window(Some(p)) if p == path)
+        );
+        assert!(matches!(cli_action(&["--gerar".into()]), Cli::Exit(2)));
+
+        match cli_action(&["--gerar".into(), path.clone()]) {
+            Cli::Exit(0) => {
+                let ui = std::fs::read_to_string(dir.join("tela_app").join("src").join("ui.rs"))
+                    .expect("ui.rs do modo --gerar");
+                assert!(ui.contains("pub fn build() -> Widget"));
+                assert!(dir.join("tela_app").join("src").join("theme.rs").exists());
+            }
+            other => panic!("esperava Cli::Exit(0), veio {other:?}"),
+        }
+
+        let ausente = dir.join("inexistente.aether").to_string_lossy().to_string();
+        assert!(matches!(
+            cli_action(&["--gerar".into(), ausente]),
+            Cli::Exit(1)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
