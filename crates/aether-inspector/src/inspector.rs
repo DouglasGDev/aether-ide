@@ -665,6 +665,28 @@ fn draw_geometry(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, comm
             });
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Âncoras").size(12.0).color(MUTED));
+        for (label, flag) in [
+            ("esq", &mut node.anchors.left),
+            ("cima", &mut node.anchors.top),
+            ("dir", &mut node.anchors.right),
+            ("baixo", &mut node.anchors.bottom),
+        ] {
+            let response = ui.add(egui::Checkbox::new(
+                flag,
+                RichText::new(label).size(12.0).color(TEXT),
+            ));
+            *changed |= response.changed();
+            *commit |= response.changed();
+        }
+    })
+    .response
+    .on_hover_text(
+        "Delphi: o componente mantém a distância até as bordas marcadas quando o pai \
+         muda de tamanho. esq+cima fixa o canto, dir+baixo estica, nada marcado deixa \
+         o componente parado. Vale para o app em execução.",
+    );
 }
 
 fn property_name(key: &str) -> String {

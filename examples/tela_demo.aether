@@ -77,6 +77,7 @@
                     "title",
                     "text-primary",
                 ],
+                anchors: (left: true, top: true, right: true, bottom: false),
             ),
             (
                 id: (2),
@@ -290,6 +291,7 @@
                 classes: [
                     "rodape",
                 ],
+                anchors: (left: true, top: false, right: true, bottom: true),
             ),
         ],
         events: [],

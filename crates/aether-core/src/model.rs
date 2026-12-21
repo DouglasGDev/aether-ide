@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 
 use crate::events::EventBinding;
-use crate::layout::LayoutConstraints;
+use crate::layout::{Anchors, LayoutConstraints};
 use crate::properties::{PropertyMap, PropertyValue};
 use crate::style::{StyleSheet, Theme, ThemeMode};
 
@@ -61,6 +61,9 @@ pub struct ComponentNode {
     /// Classes utilitárias/nomeadas aplicadas ao componente, em ordem de cascata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// Âncoras estilo Delphi; sem nenhuma, o componente fica na posição do design.
+    #[serde(default, skip_serializing_if = "Anchors::is_none")]
+    pub anchors: Anchors,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -104,6 +107,7 @@ impl ComponentNode {
             events: Vec::new(),
             visible: true,
             classes: Vec::new(),
+            anchors: Anchors::default(),
         }
     }
 

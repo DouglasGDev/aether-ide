@@ -303,10 +303,24 @@ impl Runner {
         ((position.x as f32) / scale, (position.y as f32) / scale)
     }
 
-    /// Retângulos crus (design), pais e retângulos com o scroll aplicado.
+    /// Área útil da janela em coordenadas lógicas — onde o root e a tela vivem.
+    fn client_rect(&self) -> RectF {
+        let scale = self.scale();
+        let size = self.window.inner_size();
+        RectF::new(
+            0.0,
+            0.0,
+            (size.width as f32 / scale).max(1.0),
+            (size.height as f32 / scale).max(1.0),
+        )
+    }
+
+    /// Retângulos do design já com as âncoras aplicadas, pais, e os retângulos com scroll.
     fn rects(&self) -> (Vec<RectF>, Vec<usize>, Vec<RectF>) {
-        let raw = layout(&self.root);
+        let flat = widgets_of(&self.root);
+        let design = layout(&self.root);
         let parents = crate::layout::parents_of(&self.root);
+        let raw = crate::layout::apply_anchors(&design, &parents, &flat, self.client_rect());
         let scrolled = crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls);
         (raw, parents, scrolled)
     }
@@ -723,6 +737,7 @@ impl Runner {
         if self.gpu.is_none() {
             self.init_gpu();
         }
+        let (_raw, _parents, rects) = self.rects();
         let gpu = self.gpu.as_mut().expect("gpu inicializado");
         let scale = self.window.scale_factor() as f32;
         let size = self.window.inner_size();
@@ -734,11 +749,6 @@ impl Runner {
             },
         );
 
-        let rects = {
-            let raw = layout(&self.root);
-            let parents = crate::layout::parents_of(&self.root);
-            crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls)
-        };
         let flat = widgets_of(&self.root);
         let scene: Scene = scene::build(&self.root, &flat, &rects, &self.app, &self.inter);
 

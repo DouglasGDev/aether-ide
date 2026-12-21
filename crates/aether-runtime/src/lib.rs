@@ -20,8 +20,8 @@ pub use widget::{Widget, WidgetKind};
 
 pub mod prelude {
     pub use aether_core::{
-        Color, Edges, FontWeight, ResolvedStyle, Shadow, StyleSheet, StyleState, Theme, ThemeMode,
-        Variant,
+        Anchors, BoxF, Color, Edges, FontWeight, ResolvedStyle, Shadow, StyleSheet, StyleState,
+        Theme, ThemeMode, Variant,
     };
 
     pub use crate::app::{App, run, run_styled};

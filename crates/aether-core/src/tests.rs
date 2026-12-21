@@ -209,3 +209,74 @@ fn custom_component_type() {
         ComponentType::Custom("MyWidget".into())
     );
 }
+
+#[test]
+fn ancora_direita_empurra_e_ancoras_opostas_esticam() {
+    let filho = BoxF::new(200.0, 40.0, 120.0, 40.0);
+    let design = BoxF::new(0.0, 0.0, 360.0, 640.0);
+
+    let solta = Anchors::default();
+    assert_eq!(
+        solta.apply(filho, design, BoxF::new(0.0, 0.0, 560.0, 640.0)),
+        filho
+    );
+
+    let direita = Anchors {
+        right: true,
+        ..Anchors::default()
+    };
+    let movida = direita.apply(filho, design, BoxF::new(0.0, 0.0, 560.0, 640.0));
+    assert_eq!((movida.x, movida.width), (400.0, 120.0));
+
+    let largo = Anchors {
+        left: true,
+        right: true,
+        ..Anchors::default()
+    }
+    .apply(filho, design, BoxF::new(0.0, 0.0, 560.0, 640.0));
+    assert_eq!((largo.x, largo.width), (200.0, 320.0));
+
+    // Pai encolhe 100 px de altura: o que ancora embaixo sobe junto.
+    let baixo = Anchors {
+        bottom: true,
+        ..Anchors::default()
+    }
+    .apply(filho, design, BoxF::new(0.0, 0.0, 360.0, 540.0));
+    assert_eq!((baixo.y, baixo.height), (-60.0, 40.0));
+    assert!(Anchors::default().is_none());
+    assert!(direita.is_some());
+}
+
+#[test]
+fn ancora_move_junto_com_o_pai_deslocado() {
+    let filho = BoxF::new(240.0, 600.0, 80.0, 24.0);
+    let design = BoxF::new(20.0, 20.0, 360.0, 640.0);
+    // Pai desloca (40, 20) e cresce (100, 0): ainda encostado embaixo e à direita.
+    let atual = BoxF::new(60.0, 40.0, 460.0, 640.0);
+    let resolvido = Anchors {
+        right: true,
+        bottom: true,
+        ..Anchors::default()
+    }
+    .apply(filho, design, atual);
+    assert_eq!((resolvido.x, resolvido.y), (380.0, 620.0));
+}
+
+#[test]
+fn ancora_nao_aparece_no_documento_para_sem_ela() {
+    let mut doc = DesignDocument::default();
+    let node = ComponentNode::new(ComponentType::Button);
+    doc.root.children.push(node);
+    let ron = doc.to_ron().unwrap();
+    assert!(!ron.contains("anchors"));
+    let mut doc = DesignDocument::default();
+    let mut node = ComponentNode::new(ComponentType::Button);
+    node.anchors.left = true;
+    node.anchors.right = true;
+    doc.root.children.push(node);
+    let escrito = doc.to_ron().unwrap();
+    assert!(escrito.contains("anchors"));
+    let loaded = DesignDocument::from_ron(&escrito).unwrap();
+    let child = &loaded.root.children[0];
+    assert!(child.anchors.left && child.anchors.right && !child.anchors.bottom);
+}

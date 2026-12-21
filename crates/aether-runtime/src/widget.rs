@@ -1,4 +1,4 @@
-use aether_core::{Color, ComponentType, StyleDecl, StyleState};
+use aether_core::{Anchors, Color, ComponentType, StyleDecl, StyleState};
 
 /// Função de evento chamada pelo runtime. Handlers gerados vivem no
 /// `handlers.rs` do projeto do usuário e recebem o [`App`] mutável.
@@ -95,6 +95,8 @@ pub struct Widget {
     pub handlers: Vec<(&'static str, Handler)>,
     /// Classes utilitárias/nomeadas aplicadas ao widget.
     pub classes: Vec<String>,
+    /// Âncoras do design; `Anchors::default()` deixa o widget no lugar.
+    pub anchors: Anchors,
     /// Cascata resolvida por [`crate::StyleContext::resolve`]; consultada por frame.
     pub style: StyleState,
 }
@@ -112,6 +114,7 @@ impl Widget {
             children: Vec::new(),
             handlers: Vec::new(),
             classes: Vec::new(),
+            anchors: Anchors::default(),
             style: StyleState::default(),
         }
     }
@@ -167,6 +170,12 @@ impl Widget {
         self.y = y;
         self.width = width;
         self.height = height;
+        self
+    }
+
+    /// Âncoras estilo Delphi: como o widget se comporta quando o pai muda de tamanho.
+    pub fn anchors(mut self, value: Anchors) -> Self {
+        self.anchors = value;
         self
     }
 

@@ -52,6 +52,71 @@ pub enum FlexDirection {
     ColumnReverse,
 }
 
+/// Caixa em coordenadas de tela usada por [`Anchors::apply`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxF {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl BoxF {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+/// Âncoras estilo Delphi: o componente preserva a distância até as bordas marcadas
+/// quando o pai muda de tamanho. Sem âncora, ele fica onde foi desenhado.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct Anchors {
+    pub left: bool,
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Anchors {
+    pub fn is_none(&self) -> bool {
+        !(self.left || self.top || self.right || self.bottom)
+    }
+
+    pub fn is_some(&self) -> bool {
+        !self.is_none()
+    }
+
+    /// Resolve `child` (coordenadas de tela no design) para o pai em
+    /// `parent_atual`. `parent_design` é o retângulo do pai no documento.
+    pub fn apply(self, child: BoxF, parent_design: BoxF, parent_atual: BoxF) -> BoxF {
+        let desloc_x = parent_atual.x - parent_design.x;
+        let desloc_y = parent_atual.y - parent_design.y;
+        let cresce_x = parent_atual.width - parent_design.width;
+        let cresce_y = parent_atual.height - parent_design.height;
+        let mut out = child;
+        if self.right && !self.left {
+            out.x += cresce_x;
+        }
+        if self.bottom && !self.top {
+            out.y += cresce_y;
+        }
+        if self.left && self.right {
+            out.width = (child.width + cresce_x).max(0.0);
+        }
+        if self.top && self.bottom {
+            out.height = (child.height + cresce_y).max(0.0);
+        }
+        out.x += desloc_x;
+        out.y += desloc_y;
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum JustifyContent {
     #[default]

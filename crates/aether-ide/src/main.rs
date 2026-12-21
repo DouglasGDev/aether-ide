@@ -2313,6 +2313,19 @@ mod tests {
             theme.contains("\"marca\""),
             "theme.rs perdeu o token custom"
         );
+        assert!(
+            ui.contains("left: true, top: false, right: true, bottom: true"),
+            "ui.rs perdeu a âncora do rodapé"
+        );
+        let ron = doc.to_ron().unwrap();
+        let reaberto = DesignDocument::from_ron(&ron).expect("documento com âncoras relê");
+        let rodape = reaberto
+            .root
+            .children
+            .iter()
+            .find(|n| n.name.as_deref() == Some("Rodape"))
+            .expect("Rodape no exemplo");
+        assert!(rodape.anchors.bottom && !rodape.anchors.top);
     }
 
     #[test]

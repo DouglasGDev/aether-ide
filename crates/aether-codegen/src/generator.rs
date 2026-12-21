@@ -95,6 +95,13 @@ fn write_widget(
         float(w),
         float(h)
     ));
+    if node.anchors.is_some() {
+        let a = node.anchors;
+        out.push_str(&format!(
+            "{inner}.anchors(Anchors {{ left: {}, top: {}, right: {}, bottom: {} }})\n",
+            a.left, a.top, a.right, a.bottom
+        ));
+    }
     if !node.classes.is_empty() {
         let list = node
             .classes
@@ -688,6 +695,28 @@ mod tests {
     }
 
     #[test]
+    fn ancora_vai_para_o_codigo_e_preset_nao() {
+        let mut doc = DesignDocument::new("Tela");
+        let mut fixo = ComponentNode::new(ComponentType::Button).with_name("Fixo");
+        fixo.layout.width = Dimension::Px(120.0);
+        fixo.layout.height = Dimension::Px(44.0);
+        let mut rodape = ComponentNode::new(ComponentType::Text).with_name("Rodape");
+        rodape.layout.x = 12.0;
+        rodape.layout.y = 600.0;
+        rodape.layout.width = Dimension::Px(200.0);
+        rodape.layout.height = Dimension::Px(20.0);
+        rodape.anchors.bottom = true;
+        rodape.anchors.left = true;
+        doc.root.children.push(fixo);
+        doc.root.children.push(rodape);
+        let ui = ui_source(&doc);
+        assert_eq!(ui.matches(".anchors(Anchors {").count(), 1);
+        assert!(
+            ui.contains(".anchors(Anchors { left: true, top: false, right: false, bottom: true })")
+        );
+    }
+
+    #[test]
     fn numeros_do_codigo_gerado_sao_legiveis() {
         assert_eq!(float(24.0), "24.0");
         assert_eq!(float(0.5), "0.5");
@@ -857,6 +886,9 @@ mod tests {
         let mut doc = sample_doc();
         let mut styled = ComponentNode::new(ComponentType::Button).with_name("Entrar");
         styled.classes = vec!["btn-primary".into(), "shadow-md".into()];
+        styled.anchors.left = true;
+        styled.anchors.right = true;
+        styled.anchors.bottom = true;
         doc.root.children.push(styled);
         doc.theme
             .set_color("primary", aether_core::Color::rgb(0.2, 0.4, 0.9));
@@ -885,6 +917,11 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.content).unwrap();
         }
+        let ui = std::fs::read_to_string(out_dir.join("src").join("ui.rs")).unwrap();
+        assert!(
+            ui.contains(".anchors(Anchors { left: true, top: false, right: true, bottom: true })"),
+            "o projeto gerado perdeu a âncora"
+        );
         let status = Command::new("cargo")
             .args(["check", "--offline", "--quiet"])
             .current_dir(&out_dir)

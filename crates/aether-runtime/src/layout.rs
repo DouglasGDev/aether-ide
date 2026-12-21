@@ -6,6 +6,8 @@
 
 use taffy::prelude::*;
 
+use aether_core::BoxF;
+
 use crate::widget::Widget;
 
 /// Retângulo axis-aligned em coordenadas lógicas da tela.
@@ -41,6 +43,18 @@ impl RectF {
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+impl From<aether_core::BoxF> for RectF {
+    fn from(boxe: aether_core::BoxF) -> Self {
+        Self::new(boxe.x, boxe.y, boxe.width, boxe.height)
+    }
+}
+
+impl From<RectF> for aether_core::BoxF {
+    fn from(rect: RectF) -> Self {
+        Self::new(rect.x, rect.y, rect.width, rect.height)
     }
 }
 
@@ -93,6 +107,30 @@ pub fn apply_scroll(rects: &[RectF], parents: &[usize], scrolls: &[(usize, f32)]
 
 const NO_PARENT: usize = usize::MAX;
 
+/// Aplica as âncoras do design: `design` são os rects no tamanho do documento e
+/// `root_atual` é a área real (a janela). O root sempre preenche a área; os
+/// demais seguem as bordas marcadas no pai já resolvido — por isso a pré-ordem.
+pub fn apply_anchors(
+    design: &[RectF],
+    parents: &[usize],
+    widgets: &[&Widget],
+    root_atual: RectF,
+) -> Vec<RectF> {
+    let mut out = design.to_vec();
+    if out.is_empty() {
+        return out;
+    }
+    out[0] = root_atual;
+    for index in 1..out.len() {
+        let parent = parents[index];
+        let caixa = BoxF::from(design[index]);
+        let design_pai = BoxF::from(design[parent]);
+        let atual_pai = BoxF::from(out[parent]);
+        let resolvido = widgets[index].anchors.apply(caixa, design_pai, atual_pai);
+        out[index] = RectF::from(resolvido);
+    }
+    out
+}
 fn build(
     tree: &mut TaffyTree,
     widget: &Widget,
@@ -182,6 +220,7 @@ pub fn layout(root: &Widget) -> Vec<RectF> {
 mod tests {
     use super::*;
     use crate::widget::Widget;
+    use aether_core::Anchors;
 
     fn rect_of(widget: &Widget, name: &str) -> RectF {
         let mut flat = Vec::new();
@@ -221,5 +260,63 @@ mod tests {
             ]);
         let rect = rect_of(&root, "Btn");
         assert_eq!(rect, RectF::new(100.0, 150.0, 80.0, 30.0));
+    }
+
+    fn anchors_de(design: &[RectF], root: &Widget, area: RectF) -> Vec<RectF> {
+        let mut flat = Vec::new();
+        flatten(root, &mut flat);
+        apply_anchors(design, &parents_of(root), &flat, area)
+    }
+
+    #[test]
+    fn ancora_propaga_o_novo_tamanho_da_janela() {
+        let rodape = Widget::button("Rodape")
+            .rect(120.0, 580.0, 120.0, 40.0)
+            .anchors(Anchors {
+                left: true,
+                right: true,
+                bottom: true,
+                top: false,
+            });
+        let rotulo = Widget::text("Rotulo").rect(120.0, 20.0, 80.0, 20.0);
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .children(vec![rodape, rotulo]);
+        let design = layout(&root);
+        let maior = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 840.0));
+        assert_eq!(maior[0], RectF::new(0.0, 0.0, 560.0, 840.0));
+        // left+right esticam, bottom desce junto com a janela.
+        assert_eq!(maior[1], RectF::new(120.0, 780.0, 320.0, 40.0));
+        // Sem âncora, o rótulo continua no topo do design.
+        assert_eq!(maior[2], RectF::new(120.0, 20.0, 80.0, 20.0));
+        // Janela do tamanho exato do design não move nada.
+        let igual = anchors_de(&design, &root, RectF::new(0.0, 0.0, 360.0, 640.0));
+        assert_eq!(igual, design);
+    }
+
+    #[test]
+    fn ancora_filha_segue_o_container_ancorado() {
+        let dentro = Widget::button("Dentro")
+            .rect(180.0, 100.0, 60.0, 30.0)
+            .anchors(Anchors {
+                right: true,
+                ..Default::default()
+            });
+        let caixa = Widget::container("Caixa")
+            .rect(40.0, 40.0, 200.0, 120.0)
+            .anchors(Anchors {
+                left: true,
+                right: true,
+                ..Default::default()
+            })
+            .children(vec![dentro]);
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .children(vec![caixa]);
+        let design = layout(&root);
+        let largo = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 640.0));
+        assert_eq!(largo[1], RectF::new(40.0, 40.0, 400.0, 120.0));
+        // Botão a 20 px da borda direita da caixa: 440-60 = 380.
+        assert_eq!(largo[2], RectF::new(380.0, 100.0, 60.0, 30.0));
     }
 }
