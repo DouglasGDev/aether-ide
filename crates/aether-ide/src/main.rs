@@ -1,8 +1,9 @@
 use aether_core::{
     AddComponentCommand, AlignOp, BatchCommand, Color, Command, CommandHistory, ComponentId,
-    ComponentNode, ComponentType, CompositeCommand, DesignDocument, EventBinding, EventHandler,
-    RemoveComponentCommand, ResolvedStyle, Shadow, StyleResolver, StyleSheet, StyleSnapshot, Theme,
-    ThemeMode, UpdateComponentCommand, UpdateStyleDocCommand, apply_align, effective_size,
+    ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension, EventBinding,
+    EventHandler, MoveComponentCommand, RemoveComponentCommand, ResolvedStyle, Shadow,
+    StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode, UpdateComponentCommand,
+    UpdateStyleDocCommand, apply_align, effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -181,6 +182,13 @@ impl Default for AetherIde {
 }
 
 /// Nome de cópia livre: `_copia`, `_copia2`, … — o Delphi batiza igual ao duplicar.
+/// O que as setas do teclado fazem com a seleção: deslocar ou esticar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum NudgeOp {
+    Move { dx: f32, dy: f32 },
+    Resize { dw: f32, dh: f32 },
+}
+
 fn free_name(base: &str, usados: &mut HashSet<String>) -> String {
     let raiz = if base.is_empty() { "Componente" } else { base };
     let mut candidato = format!("{raiz}_copia");
@@ -371,6 +379,137 @@ impl AetherIde {
         }
         let total = self.paste_entries(&pego);
         self.message = format!("Duplicado: {total} componente(s) — Ctrl+Z desfaz.");
+    }
+
+    /// Desloca (seta) ou estica (Shift+seta) a selecao no passo do grid;
+    /// Ctrl+seta anda 1 px. Cada tecla e um passo de undo, como no Delphi.
+    fn nudge_selection(&mut self, op: NudgeOp, passo: f32) {
+        self.flush_inspector();
+        let contexto = self.layout_context();
+        let raiz = self.doc.root.id;
+        let mut updates: Vec<ComponentNode> = Vec::new();
+        for id in self.selection.ids() {
+            if *id == raiz {
+                continue;
+            }
+            let Some((node, _, _)) = contexto.get(id) else {
+                continue;
+            };
+            let mut node = node.clone();
+            match op {
+                NudgeOp::Move { dx, dy } => {
+                    node.layout.x += dx * passo;
+                    node.layout.y += dy * passo;
+                }
+                NudgeOp::Resize { dw, dh } => {
+                    if let Dimension::Px(largura) = node.layout.width {
+                        node.layout.width = Dimension::Px((largura + dw * passo).max(8.0));
+                    }
+                    if let Dimension::Px(altura) = node.layout.height {
+                        node.layout.height = Dimension::Px((altura + dh * passo).max(8.0));
+                    }
+                }
+            }
+            updates.push(node);
+        }
+        if updates.is_empty() {
+            self.message = "Selecione componentes para mexer com as setas.".into();
+            return;
+        }
+        self.history
+            .execute(Box::new(BatchCommand::new(updates)), &mut self.doc);
+        self.message = match op {
+            NudgeOp::Move { dx, dy: _ } if dx != 0.0 => {
+                format!("Movido {:+.0} px no eixo X — Ctrl+Z desfaz.", dx * passo)
+            }
+            NudgeOp::Move { dy, .. } => {
+                format!("Movido {:+.0} px no eixo Y — Ctrl+Z desfaz.", dy * passo)
+            }
+            NudgeOp::Resize { dw, dh: _ } if dw != 0.0 => {
+                format!("Largura ajustada em {} px.", dw * passo)
+            }
+            NudgeOp::Resize { dh, .. } => format!("Altura ajustada em {} px.", dh * passo),
+        };
+    }
+
+    /// Ordem de pintura do canvas: o ultimo filho do pai fica por cima.
+    fn order_selection(&mut self, frente: bool) {
+        self.flush_inspector();
+        let contexto = self.layout_context();
+        let raiz = self.doc.root.id;
+        // Em ordem de documento: o resultado nao depende da ordem dos cliques.
+        let mut ids: Vec<ComponentId> = Vec::new();
+        fn colher(
+            node: &ComponentNode,
+            selection: &Selection,
+            contexto: &HashMap<ComponentId, LayoutEntry>,
+            ids: &mut Vec<ComponentId>,
+        ) {
+            for child in &node.children {
+                if selection.is_selected(child.id)
+                    && contexto
+                        .get(&child.id)
+                        .and_then(|(_, pai, _)| *pai)
+                        .is_some()
+                {
+                    ids.push(child.id);
+                }
+                colher(child, selection, contexto, ids);
+            }
+        }
+        colher(&self.doc.root, &self.selection, &contexto, &mut ids);
+        ids.retain(|id| *id != raiz);
+        if ids.is_empty() {
+            self.message = "Selecione componentes para mudar a ordem.".into();
+            return;
+        }
+        // Enviadas para tras na ordem inversa: a pilha relativa do grupo permanece.
+        if !frente {
+            ids.reverse();
+        }
+        let partes: Vec<Box<dyn Command>> = ids
+            .iter()
+            .filter_map(|id| {
+                let pai = contexto.get(id)?.1?;
+                let index = if frente { usize::MAX } else { 0 };
+                Some(Box::new(MoveComponentCommand::new(*id, Some(pai), index)) as Box<dyn Command>)
+            })
+            .collect();
+        let total = partes.len();
+        let descricao = if frente {
+            "Trazer para a frente"
+        } else {
+            "Enviar para tras"
+        };
+        self.history.execute(
+            Box::new(CompositeCommand::new(descricao, partes)),
+            &mut self.doc,
+        );
+        self.message = format!(
+            "{} — {} componente(s); a ordem segue o canvas.",
+            descricao, total
+        );
+    }
+
+    /// Ctrl+A seleciona os componentes do topo da tela — os filhos diretos da raiz,
+    /// como no Delphi, onde "Select All" pega os objetos do formulario.
+    fn select_all(&mut self) {
+        let ids: Vec<ComponentId> = self
+            .doc
+            .root
+            .children
+            .iter()
+            .map(|child| child.id)
+            .collect();
+        if ids.is_empty() {
+            self.message = "A tela ainda nao tem componentes.".into();
+            return;
+        }
+        self.selection.deselect();
+        for id in &ids {
+            self.selection.toggle(*id);
+        }
+        self.message = format!("Selecionado: {} componente(s) do topo.", ids.len());
     }
 
     fn align_selection(&mut self, op: AlignOp) {
@@ -1545,6 +1684,40 @@ impl eframe::App for AetherIde {
                                     }
                                 }
                             });
+                            ui.separator();
+                            ui.add_enabled_ui(tem_selecao, |ui| {
+                                if ui
+                                    .button("Trazer p/ frente   Ctrl+Shift+F")
+                                    .on_hover_text(
+                                        "Ordem de pintura do canvas: o último filho do pai desenha por cima.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.order_selection(true);
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button("Enviar para trás    Ctrl+Shift+B")
+                                    .on_hover_text("Empurra a seleção para o fundo da pilha do pai.")
+                                    .clicked()
+                                {
+                                    self.order_selection(false);
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button("Selecionar tudo      Ctrl+A")
+                                    .on_hover_text("Pega os componentes do topo da tela.")
+                                    .clicked()
+                                {
+                                    self.select_all();
+                                    ui.close_menu();
+                                }
+                            });
+                            ui.label(
+                                RichText::new("Setas movem · Shift+setas esticam · Ctrl+seta = 1 px")
+                                    .size(10.5)
+                                    .color(MUTED),
+                            );
                         });
                         ui.menu_button("Ferramentas", |ui| {
                             if ui
@@ -1942,6 +2115,49 @@ impl eframe::App for AetherIde {
                 }
                 if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
                     self.duplicate_selection();
+                }
+                let seta = ctx.input(|i| {
+                    let eixo = |frente: egui::Key, tras: egui::Key| -> f32 {
+                        (i.key_pressed(frente) as i8 - i.key_pressed(tras) as i8) as f32
+                    };
+                    (
+                        eixo(egui::Key::ArrowRight, egui::Key::ArrowLeft),
+                        eixo(egui::Key::ArrowDown, egui::Key::ArrowUp),
+                        i.modifiers.shift,
+                        i.modifiers.ctrl,
+                    )
+                });
+                if seta.0 != 0.0 || seta.1 != 0.0 {
+                    let passo = if seta.3 {
+                        1.0
+                    } else {
+                        self.options.snap_px.max(1.0)
+                    };
+                    let op = if seta.2 {
+                        NudgeOp::Resize {
+                            dw: seta.0,
+                            dh: seta.1,
+                        }
+                    } else {
+                        NudgeOp::Move {
+                            dx: seta.0,
+                            dy: seta.1,
+                        }
+                    };
+                    self.nudge_selection(op, passo);
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::A)) {
+                    self.select_all();
+                }
+                if ctx
+                    .input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::F))
+                {
+                    self.order_selection(true);
+                }
+                if ctx
+                    .input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::B))
+                {
+                    self.order_selection(false);
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                     let ids: Vec<ComponentId> = self
@@ -2460,6 +2676,110 @@ mod tests {
         );
         assert_eq!(pego[0].1.id, id_grupo);
     }
+    #[test]
+    fn setas_movem_e_esticam_a_selecao_em_um_passo_cada() {
+        let mut app = AetherIde::default();
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        botao.layout.x = 100.0;
+        botao.layout.y = 100.0;
+        botao.layout.width = Dimension::Px(120.0);
+        botao.layout.height = Dimension::Px(44.0);
+        let id = botao.id;
+        app.doc.root.children.push(botao);
+        app.selection.select(id);
+        app.nudge_selection(NudgeOp::Move { dx: 1.0, dy: 0.0 }, 8.0);
+        let node = app.doc.root.find(id).unwrap();
+        assert_eq!(node.layout.x, 108.0);
+        assert_eq!(node.layout.y, 100.0);
+        assert!(app.message.contains("+8"));
+        // Ctrl+seta anda 1 px e cada tecla e um passo de undo.
+        app.nudge_selection(NudgeOp::Move { dx: 1.0, dy: 0.0 }, 1.0);
+        assert_eq!(app.doc.root.find(id).unwrap().layout.x, 109.0);
+        assert_eq!(app.history.undo_count(), 2);
+        app.nudge_selection(NudgeOp::Resize { dw: 0.0, dh: -1.0 }, 8.0);
+        let node = app.doc.root.find(id).unwrap();
+        assert_eq!(
+            (node.layout.width, node.layout.height),
+            (Dimension::Px(120.0), Dimension::Px(36.0))
+        );
+        assert_eq!(node.layout.x, 109.0);
+        while app.history.undo(&mut app.doc) {}
+        let node = app.doc.root.find(id).unwrap();
+        assert_eq!(
+            (node.layout.x, node.layout.y, node.layout.width),
+            (100.0, 100.0, Dimension::Px(120.0))
+        );
+    }
+
+    #[test]
+    fn seta_nao_mexe_em_quem_nao_tem_tamanho_fixo() {
+        let mut app = AetherIde::default();
+        let mut auto = ComponentNode::new(ComponentType::Container).with_name("Caixa");
+        auto.layout.width = Dimension::Px(200.0);
+        let id = auto.id;
+        app.doc.root.children.push(auto);
+        app.selection.select(id);
+        app.nudge_selection(NudgeOp::Resize { dw: 0.0, dh: 1.0 }, 8.0);
+        assert_eq!(
+            app.doc.root.find(id).unwrap().layout.height,
+            Dimension::Auto
+        );
+        app.nudge_selection(NudgeOp::Move { dx: 0.0, dy: 1.0 }, 8.0);
+        assert_eq!(app.doc.root.find(id).unwrap().layout.y, 8.0);
+        app.selection.deselect();
+        app.nudge_selection(NudgeOp::Move { dx: 1.0, dy: 0.0 }, 8.0);
+        assert!(app.message.starts_with("Selecione componentes"));
+        assert_eq!(app.history.undo_count(), 2);
+    }
+
+    #[test]
+    fn ordem_de_pintura_segue_os_filhos_do_pai() {
+        let mut app = AetherIde::default();
+        let mut ids = Vec::new();
+        for nome in ["Um", "Dois", "Tres"] {
+            let node = ComponentNode::new(ComponentType::Button).with_name(nome);
+            ids.push(node.id);
+            app.doc.root.children.push(node);
+        }
+        let ordem = |app: &AetherIde| -> Vec<ComponentId> {
+            app.doc.root.children.iter().map(|n| n.id).collect()
+        };
+        app.selection.select(ids[0]);
+        app.order_selection(true);
+        assert_eq!(ordem(&app), vec![ids[1], ids[2], ids[0]]);
+        assert!(app.history.undo(&mut app.doc));
+        assert_eq!(ordem(&app), ids);
+        // Grupo enviado para tras mantem a pilha relativa (Dois atras de Tres).
+        app.selection.deselect();
+        app.selection.toggle(ids[1]);
+        app.selection.toggle(ids[2]);
+        app.order_selection(false);
+        assert_eq!(ordem(&app), vec![ids[1], ids[2], ids[0]]);
+        assert_eq!(app.history.undo_count(), 1);
+        assert!(app.history.undo(&mut app.doc));
+        assert_eq!(ordem(&app), ids);
+    }
+
+    #[test]
+    fn selecionar_tudo_pega_so_o_topo_da_tela() {
+        let mut app = AetherIde::default();
+        let mut grupo = ComponentNode::new(ComponentType::Container).with_name("Grupo");
+        let filho = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let id_filho = filho.id;
+        grupo.children.push(filho);
+        let id_grupo = grupo.id;
+        app.doc.root.children.push(grupo);
+        app.doc
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Text));
+        app.select_all();
+        assert_eq!(app.selection.count(), 2);
+        assert!(app.selection.is_selected(id_grupo) && !app.selection.is_selected(id_filho));
+        let vazio = AetherIde::default();
+        assert_eq!(vazio.doc.root.children.len(), 0);
+    }
+
     #[test]
     fn new_document_resets_selection_history_and_dirty_flag() {
         let mut app = AetherIde::default();
