@@ -1,9 +1,9 @@
 use aether_core::{
-    AddComponentCommand, AlignOp, BatchCommand, Color, Command, CommandHistory, ComponentId,
-    ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension, EventBinding,
-    EventHandler, MoveComponentCommand, RemoveComponentCommand, ResolvedStyle, Shadow,
-    StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode, UpdateComponentCommand,
-    UpdateStyleDocCommand, apply_align, effective_size,
+    AddComponentCommand, AlignOp, AppProject, BatchCommand, Color, Command, CommandHistory,
+    ComponentId, ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension,
+    EventBinding, EventHandler, MoveComponentCommand, RemoveComponentCommand, ResolvedStyle,
+    ScreenRef, Shadow, StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode,
+    UpdateComponentCommand, UpdateStyleDocCommand, apply_align, effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -104,6 +104,27 @@ fn save_options(options: &IdeOptions) -> std::io::Result<()> {
 /// Entrada do contexto de layout: (nó, pai, tamanho resolvido do pai).
 type LayoutEntry = (ComponentNode, Option<ComponentId>, (f32, f32));
 
+/// O que fica de lado quando você troca de tela: cada form tem documento, undo,
+/// caminho e `handlers.rs` próprios — como as units do Delphi.
+struct ScreenState {
+    doc: DesignDocument,
+    saved: String,
+    history: CommandHistory,
+    file_path: String,
+    handlers: Option<String>,
+    handlers_dirty: bool,
+}
+
+/// O que o usuário pede clicando numa aba de tela.
+enum ScreenAction {
+    Select(String),
+    New,
+    Duplicate(String),
+    Rename(String),
+    Delete(String),
+    SetStart(String),
+}
+
 struct AetherIde {
     doc: DesignDocument,
     saved_document: String,
@@ -112,6 +133,18 @@ struct AetherIde {
     history: CommandHistory,
     inspector: ObjectInspector,
     file_path: String,
+    /// O projeto dono da tela ativa: lista de telas, ordem e tela inicial.
+    project: AppProject,
+    /// Caminho do `.aetherproj`; vazio enquanto o projeto nunca foi salvo como tal.
+    project_path: String,
+    /// Nome da tela do projeto que está nos campos ativos.
+    screen_active: String,
+    /// Telas abertas que não estão na frente, por nome.
+    stored: HashMap<String, ScreenState>,
+    /// Editando o nome de uma tela: (nome atual, texto do campo).
+    renaming: Option<(String, String)>,
+    confirm_delete_screen: Option<String>,
+    jamais_salvo: bool,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
     code_window: bool,
@@ -153,7 +186,7 @@ struct StyleGesture {
 
 impl Default for AetherIde {
     fn default() -> Self {
-        let doc = DesignDocument::new("Tela Principal");
+        let doc = DesignDocument::new("TelaPrincipal");
         Self {
             saved_document: doc.to_ron().unwrap(),
             doc,
@@ -162,6 +195,13 @@ impl Default for AetherIde {
             history: CommandHistory::new(),
             inspector: ObjectInspector::default(),
             file_path: "tela.aether".into(),
+            project: AppProject::new("AetherApp"),
+            project_path: String::new(),
+            screen_active: "TelaPrincipal".into(),
+            stored: HashMap::new(),
+            renaming: None,
+            confirm_delete_screen: None,
+            jamais_salvo: true,
             file_dialog: None,
             confirm_new: false,
             code_window: false,
@@ -596,7 +636,7 @@ impl AetherIde {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Caminho do arquivo .aether");
+                ui.label("Caminho do arquivo .aetherproj (projeto) ou .aether (uma tela)");
                 if ui
                     .add(egui::TextEdit::singleline(&mut dialog.path).desired_width(440.0))
                     .changed()
@@ -632,32 +672,26 @@ impl AetherIde {
                                     dialog.overwrite = true;
                                     return;
                                 }
-                                self.flush_inspector();
-                                self.flush_style_gesture();
-                                let result = self.doc.validate().and_then(|()| {
-                                    self.doc.to_ron().map_err(aether_core::AetherError::from)
-                                });
-                                match result {
-                                    Ok(ron) => match std::fs::write(&dialog.path, &ron) {
-                                        Ok(()) => {
-                                            self.saved_document = ron;
-                                            self.file_path = dialog.path.clone();
-                                            self.message =
-                                                format!("Projeto salvo: {}", dialog.path);
-                                            keep = false;
-                                        }
-                                        Err(error) => {
-                                            self.message =
-                                                format!("Não foi possível salvar: {error}")
-                                        }
-                                    },
+                                self.set_save_target(&dialog.path);
+                                match self.save_project() {
+                                    Ok(gravadas) => {
+                                        self.message = if self.project_path.is_empty() {
+                                            format!("Tela salva: {}", self.file_path)
+                                        } else {
+                                            format!(
+                                                "{gravadas} telas salvas em {} + manifesto",
+                                                self.project_folder().display()
+                                            )
+                                        };
+                                        keep = false;
+                                    }
                                     Err(error) => {
-                                        self.message = format!("Projeto inválido: {error}")
+                                        self.message = format!("Não foi possível salvar: {error}")
                                     }
                                 }
                             }
                             FileAction::Open => {
-                                if self.open_document(&dialog.path) {
+                                if self.open_any(&dialog.path) {
                                     keep = false;
                                 }
                             }
@@ -673,29 +707,605 @@ impl AetherIde {
         }
     }
 
+    /// Para onde o "Salvar projeto…" aponta: um `.aetherproj` adota o manifesto e
+    /// dá nome ao projeto; um `.aether` é só o arquivo da tela ativa.
+    fn set_save_target(&mut self, path: &str) {
+        let alvo = Path::new(path);
+        let manifesto = alvo
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("aetherproj"));
+        if manifesto {
+            if let Some(stem) = alvo.file_stem() {
+                self.project.name = stem.to_string_lossy().to_string();
+            }
+            self.project_path = path.to_string();
+            return;
+        }
+        if let Some(file) = alvo.file_name() {
+            let nome = file.to_string_lossy().to_string();
+            if let Some(i) = self.project.index_of(&self.screen_active) {
+                self.project.screens[i].file = nome;
+            }
+            self.file_path = path.to_string();
+        }
+    }
+
+    /// Dispatch do "Abrir" e do argumento da linha de comando: `.aetherproj` é o
+    /// projeto com várias telas; `.aether` continua sendo um documento sozinho.
+    fn open_any(&mut self, path: &str) -> bool {
+        if Path::new(path)
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("aetherproj"))
+        {
+            self.open_project_file(path)
+        } else {
+            self.open_document(path)
+        }
+    }
+
     /// Carrega um `.aether` e zera o estado de edição. Retorna `false` quando o
     /// arquivo não pôde ser lido (a mensagem fica na barra de status).
     fn open_document(&mut self, path: &str) -> bool {
         match load_document(Path::new(path)) {
             Ok(doc) => {
-                self.saved_document = doc.to_ron().unwrap();
-                self.doc = doc;
-                self.selection.deselect();
-                self.history.clear();
-                self.inspector = ObjectInspector::default();
-                self.canvas.cancel_gesture();
-                self.handlers_buffer = None;
-                self.handlers_dirty = false;
-                self.jump_fn = None;
-                self.style_gesture = None;
-                self.clipboard.clear();
-                self.file_path = path.to_string();
-                self.message = format!("Projeto aberto: {}", self.file_path);
+                self.begin_single_project(path, doc);
                 true
             }
             Err(error) => {
                 self.message = format!("Não foi possível abrir: {error}");
                 false
+            }
+        }
+    }
+
+    /// Projeto de uma tela só, sem manifesto — o comportamento de sempre. Salvar
+    /// apontando para um `.aetherproj` é o que transforma o documento em projeto.
+    fn begin_single_project(&mut self, path: &str, mut doc: DesignDocument) {
+        let raiz = Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !aether_core::valid_screen_name(&doc.name) {
+            doc.name = AppProject::new(&raiz).start.clone();
+        }
+        let nome = doc.name.clone();
+        let file = Path::new(path)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("{nome}.aether"));
+        let mut project = AppProject::new(&nome);
+        project.name = raiz;
+        project.start = nome.clone();
+        project.screens = vec![ScreenRef {
+            name: nome.clone(),
+            file,
+        }];
+        self.project = project;
+        self.project_path = String::new();
+        self.screen_active = nome;
+        self.stored.clear();
+        self.renaming = None;
+        self.confirm_delete_screen = None;
+        self.saved_document = doc.to_ron().unwrap_or_default();
+        self.doc = doc;
+        self.selection.deselect();
+        self.history = CommandHistory::new();
+        self.inspector = ObjectInspector::default();
+        self.canvas.cancel_gesture();
+        self.handlers_buffer = None;
+        self.handlers_dirty = false;
+        self.jump_fn = None;
+        self.style_gesture = None;
+        self.clipboard.clear();
+        self.file_path = path.to_string();
+        self.jamais_salvo = false;
+        self.message = format!("Projeto aberto: {}", self.file_path);
+    }
+
+    /// Abre um `.aetherproj`: o manifesto manda nas telas; a inicial vem para o
+    /// editor e as demais entram quando você clica na aba.
+    fn open_project_file(&mut self, path: &str) -> bool {
+        let texto = match std::fs::read_to_string(path) {
+            Ok(texto) => texto,
+            Err(error) => {
+                self.message = format!("Não foi possível abrir o projeto: {error}");
+                return false;
+            }
+        };
+        let project = match AppProject::from_ron(&texto) {
+            Ok(project) => project,
+            Err(error) => {
+                self.message = format!("Projeto inválido: {error}");
+                return false;
+            }
+        };
+        let inicial = project.start.clone();
+        self.project = project;
+        self.project_path = path.to_string();
+        self.stored.clear();
+        self.clipboard.clear();
+        self.renaming = None;
+        self.confirm_delete_screen = None;
+        self.jamais_salvo = false;
+        self.adopt_screen(&inicial);
+        self.reset_screen_editors();
+        self.message = format!(
+            "Projeto {} aberto — {} telas, inicial {inicial}.",
+            self.project.name,
+            self.project.screens.len()
+        );
+        true
+    }
+
+    // ---------- Projeto multi-tela (o form por unit do Delphi) ----------
+
+    /// Pasta dos arquivos do projeto: a do manifesto, ou a do documento aberto
+    /// enquanto ainda não há `.aetherproj`.
+    fn project_folder(&self) -> PathBuf {
+        let base = if self.project_path.is_empty() {
+            &self.file_path
+        } else {
+            &self.project_path
+        };
+        Path::new(base)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf()
+    }
+
+    fn screen_file(&self, nome: &str) -> String {
+        self.project
+            .file_of(nome)
+            .unwrap_or("tela.aether")
+            .to_string()
+    }
+
+    fn screen_path(&self, nome: &str) -> String {
+        self.project_folder()
+            .join(self.screen_file(nome))
+            .display()
+            .to_string()
+    }
+
+    /// Manda a tela ativa para o bolso, keyed pelo nome do projeto.
+    fn stash_active(&mut self) {
+        let nome = std::mem::take(&mut self.screen_active);
+        self.stored.insert(
+            nome,
+            ScreenState {
+                doc: std::mem::take(&mut self.doc),
+                saved: std::mem::take(&mut self.saved_document),
+                history: std::mem::take(&mut self.history),
+                file_path: std::mem::take(&mut self.file_path),
+                handlers: self.handlers_buffer.take(),
+                handlers_dirty: self.handlers_dirty,
+            },
+        );
+    }
+
+    /// Traz uma tela para os campos ativos: do bolso se já foi aberta, do arquivo
+    /// se ele existe, vazia se é a primeira vez. O nome do documento segue o
+    /// manifesto, que é a autoridade do projeto.
+    fn adopt_screen(&mut self, nome: &str) {
+        self.screen_active = nome.to_string();
+        if let Some(estado) = self.stored.remove(nome) {
+            self.doc = estado.doc;
+            self.saved_document = estado.saved;
+            self.history = estado.history;
+            self.file_path = estado.file_path;
+            self.handlers_buffer = estado.handlers;
+            self.handlers_dirty = estado.handlers_dirty;
+            return;
+        }
+        let caminho = self.screen_path(nome);
+        let mut doc = load_document(Path::new(&caminho))
+            .ok()
+            .unwrap_or_else(|| DesignDocument::new(nome));
+        doc.name = nome.to_string();
+        self.doc = doc;
+        self.saved_document = self.doc.to_ron().unwrap_or_default();
+        self.file_path = caminho;
+        self.history = CommandHistory::new();
+        self.handlers_buffer = None;
+        self.handlers_dirty = false;
+    }
+
+    /// O que é por tela e não pode atravessar a troca: seleção, arrasto em curso,
+    /// inspetor e o salto para a função do handler.
+    fn reset_screen_editors(&mut self) {
+        self.selection.deselect();
+        self.canvas.cancel_gesture();
+        self.inspector = ObjectInspector::default();
+        self.jump_fn = None;
+    }
+
+    fn switch_screen(&mut self, nome: &str) {
+        if !self.project.contains(nome) || self.screen_active == nome {
+            return;
+        }
+        self.flush_inspector();
+        self.flush_style_gesture();
+        self.stash_active();
+        self.adopt_screen(nome);
+        self.reset_screen_editors();
+        self.message = format!(
+            "Tela {nome} · {} telas no projeto",
+            self.project.screens.len()
+        );
+    }
+
+    fn add_screen(&mut self, base: &str) -> String {
+        self.flush_inspector();
+        self.flush_style_gesture();
+        let (lar, alt) = (
+            self.doc.metadata.target_width,
+            self.doc.metadata.target_height,
+        );
+        let tela = self.project.add_screen(base);
+        let nome = tela.name.clone();
+        self.stash_active();
+        // A tela nova herda o viewport da que estava na frente: a prancheta não
+        // muda de tamanho sozinha no meio do trabalho.
+        let mut doc = DesignDocument::new(&nome);
+        doc.metadata.target_width = lar;
+        doc.metadata.target_height = alt;
+        self.screen_active = nome.clone();
+        self.doc = doc;
+        self.saved_document = self.doc.to_ron().unwrap_or_default();
+        self.file_path = self.screen_path(&nome);
+        self.history = CommandHistory::new();
+        self.handlers_buffer = None;
+        self.handlers_dirty = false;
+        self.reset_screen_editors();
+        self.message = format!(
+            "Tela {nome} criada — Ctrl+S grava em {}",
+            self.screen_file(&nome)
+        );
+        nome
+    }
+
+    /// Duplica a tela inteira, conteúdo incluído. Os ids valem por documento,
+    /// então a cópia entra limpa.
+    fn duplicate_screen(&mut self, nome: &str) -> Option<String> {
+        self.flush_inspector();
+        self.flush_style_gesture();
+        let mut doc = if self.screen_active == nome {
+            self.doc.clone()
+        } else {
+            self.stored.get(nome)?.doc.clone()
+        };
+        let tela = self.project.clone_screen(nome)?;
+        let novo = tela.name.clone();
+        doc.name = novo.clone();
+        self.stash_active();
+        self.screen_active = novo.clone();
+        self.doc = doc;
+        self.saved_document = self.doc.to_ron().unwrap_or_default();
+        self.file_path = self.screen_path(&novo);
+        self.history = CommandHistory::new();
+        self.handlers_buffer = None;
+        self.handlers_dirty = false;
+        self.reset_screen_editors();
+        self.message = format!("Tela {novo} duplicada de {nome}");
+        Some(novo)
+    }
+
+    /// Tira a tela do projeto. O arquivo `.aether` fica onde está — no Delphi o
+    /// "Remove from project" também não apaga a unit do disco.
+    fn remove_screen(&mut self, nome: &str) -> bool {
+        self.flush_style_gesture();
+        if let Err(error) = self.project.remove_screen(nome) {
+            self.message = format!("Não foi possível remover a tela: {error}");
+            return false;
+        }
+        let era_ativa = self.screen_active == nome;
+        self.stored.remove(nome);
+        self.message = if era_ativa {
+            let alvo = self.project.screens[0].name.clone();
+            self.screen_active = String::new();
+            self.adopt_screen(&alvo);
+            self.reset_screen_editors();
+            format!("Tela {nome} removida — abrindo {alvo}. O arquivo ficou no disco.")
+        } else {
+            format!("Tela {nome} removida do projeto. O arquivo ficou no disco.")
+        };
+        true
+    }
+
+    fn set_start_screen(&mut self, nome: &str) {
+        match self.project.set_start(nome) {
+            Ok(()) => self.message = format!("Tela inicial: {nome} — o app abre por ela."),
+            Err(error) => self.message = format!("Tela inicial inválida: {error}"),
+        }
+    }
+
+    /// Troca o nome da tela e, junto, o arquivo — o `.aether` acompanha o form.
+    fn rename_screen(&mut self, old: &str, novo: &str) -> bool {
+        let definido = match self.project.rename_screen(old, novo) {
+            Ok(definido) => definido,
+            Err(error) => {
+                self.message = format!("Não foi possível renomear: {error}");
+                return false;
+            }
+        };
+        if definido == old {
+            self.message = format!("{old} já é o nome da tela.");
+            return false;
+        }
+        if let Some(mut estado) = self.stored.remove(old) {
+            estado.doc.name = definido.clone();
+            estado.file_path = self.screen_path(&definido);
+            self.stored.insert(definido.clone(), estado);
+        }
+        if self.screen_active == old {
+            self.doc.name = definido.clone();
+            self.file_path = self.screen_path(&definido);
+            self.screen_active = definido.clone();
+        }
+        self.message = format!(
+            "Tela renomeada para {definido} ({}).",
+            self.screen_file(&definido)
+        );
+        true
+    }
+
+    /// Ronda o nome digitado no inspetor: no Delphi, mexer na property Name do
+    /// form renomeia a unit. Nome em conflito não apaga o trabalho — a tela fica
+    /// com o nome antigo e só o título do documento acompanha a digitação.
+    fn sync_screen_name(&mut self, anterior: &str) {
+        let digitado = self.doc.name.clone();
+        if digitado == anterior || self.screen_active != anterior {
+            return;
+        }
+        self.rename_screen(anterior, &digitado);
+    }
+
+    /// RON da tela quando ela está na memória desta sessão; `None` para a tela que
+    /// nunca foi aberta — essa já está fiel no disco.
+    fn owned_ron(&self, nome: &str) -> Option<Result<String, String>> {
+        let doc = if nome == self.screen_active {
+            &self.doc
+        } else {
+            &self.stored.get(nome)?.doc
+        };
+        Some(
+            doc.validate()
+                .map_err(|error| error.to_string())
+                .and_then(|()| doc.to_ron().map_err(|error| error.to_string())),
+        )
+    }
+
+    /// Salva cada tela no seu arquivo e o manifesto quando ele existe. Um app com
+    /// dez telas sai inteiro de um Ctrl+S, como no Delphi.
+    fn save_project(&mut self) -> Result<usize, String> {
+        self.flush_inspector();
+        self.flush_style_gesture();
+        self.project.validate().map_err(|error| error.to_string())?;
+        let nomes: Vec<String> = self
+            .project
+            .screens
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        let mut gravadas = 0usize;
+        for nome in nomes {
+            let texto = match self.owned_ron(&nome) {
+                Some(Ok(texto)) => texto,
+                Some(Err(error)) => {
+                    self.message = format!("Projeto inválido: {error}");
+                    return Err(error);
+                }
+                None => continue,
+            };
+            let caminho = self.screen_path(&nome);
+            std::fs::write(&caminho, &texto).map_err(|error| format!("{caminho}: {error}"))?;
+            gravadas += 1;
+            if nome == self.screen_active {
+                self.saved_document = texto;
+            } else if let Some(estado) = self.stored.get_mut(&nome) {
+                estado.saved = texto;
+            }
+        }
+        if !self.project_path.is_empty() {
+            let manifesto = self.project.to_ron().map_err(|error| error.to_string())?;
+            std::fs::write(&self.project_path, manifesto).map_err(|error| error.to_string())?;
+        }
+        self.jamais_salvo = false;
+        Ok(gravadas)
+    }
+
+    /// Ctrl+S: grava onde o projeto já mora. Sem caminho definido, ou com várias
+    /// telas e nenhum manifesto, abre o diálogo para o usuário escolher a pasta.
+    fn save_shortcut(&mut self) {
+        if self.jamais_salvo || (self.project.screens.len() > 1 && self.project_path.is_empty()) {
+            self.request_file(FileAction::Save);
+            return;
+        }
+        match self.save_project() {
+            Ok(gravadas) => {
+                self.message = format!(
+                    "{gravadas} telas salvas em {}",
+                    self.project_folder().display()
+                );
+            }
+            Err(error) => self.message = format!("Não foi possível salvar: {error}"),
+        }
+    }
+
+    /// Sujo? Vale para a tela ativa e para qualquer uma guardada no bolso.
+    fn screen_is_dirty(&self, nome: &str) -> bool {
+        if nome == self.screen_active {
+            return self.is_dirty();
+        }
+        self.stored
+            .get(nome)
+            .is_some_and(|e| e.doc.to_ron().is_ok_and(|r| r != e.saved))
+    }
+
+    /// Abas de tela no topo da prancheta: trocar, criar, renomear, duplicar,
+    /// remover e escolher a inicial. A estrela marca a tela que abre o app.
+    fn draw_screen_tabs(&mut self, ui: &mut egui::Ui) -> Option<ScreenAction> {
+        let mut pedida: Option<ScreenAction> = None;
+        let telas: Vec<(String, bool)> = self
+            .project
+            .screens
+            .iter()
+            .map(|s| (s.name.clone(), self.project.is_start(&s.name)))
+            .collect();
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            for (nome, inicial) in telas {
+                let ativa = self.screen_active == nome;
+                let sucio = self.screen_is_dirty(&nome);
+                let sinal = if inicial { "* " } else { "" };
+                let ponto = if sucio { " ." } else { "" };
+                let arquivo = self.screen_file(&nome);
+                let resp = ui.add_sized(
+                    [64.0_f32.max(nome.len() as f32 * 6.4 + 18.0), 22.0],
+                    egui::SelectableLabel::new(
+                        ativa,
+                        RichText::new(format!("{sinal}{nome}{ponto}")).size(12.5),
+                    ),
+                );
+                resp.clone().on_hover_text(format!(
+                    "{nome} · {arquivo}{} · botão direito para o resto",
+                    if inicial { " · tela inicial" } else { "" }
+                ));
+                if resp.clicked() && !ativa {
+                    pedida = Some(ScreenAction::Select(nome.clone()));
+                }
+                let alvo = nome.clone();
+                resp.context_menu(|ui| {
+                    if ui.button("Editar").clicked() {
+                        pedida = Some(ScreenAction::Select(alvo.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("Renomear…").clicked() {
+                        pedida = Some(ScreenAction::Rename(alvo.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("Duplicar").clicked() {
+                        pedida = Some(ScreenAction::Duplicate(alvo.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("Definir como inicial").clicked() {
+                        pedida = Some(ScreenAction::SetStart(alvo.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("Remover do projeto…").clicked() {
+                        pedida = Some(ScreenAction::Delete(alvo.clone()));
+                        ui.close_menu();
+                    }
+                });
+            }
+        });
+        if ui
+            .button("+")
+            .on_hover_text("Nova tela (form) no projeto · Ctrl+S grava o arquivo")
+            .clicked()
+        {
+            pedida = Some(ScreenAction::New);
+        }
+        pedida
+    }
+
+    fn apply_screen_action(&mut self, acao: ScreenAction) {
+        match acao {
+            ScreenAction::Select(nome) => self.switch_screen(&nome),
+            ScreenAction::New => {
+                self.add_screen("Tela");
+            }
+            ScreenAction::Duplicate(nome) => {
+                self.duplicate_screen(&nome);
+            }
+            ScreenAction::Rename(nome) => {
+                self.renaming = Some((nome.clone(), nome));
+            }
+            ScreenAction::Delete(nome) => self.confirm_delete_screen = Some(nome),
+            ScreenAction::SetStart(nome) => self.set_start_screen(&nome),
+        }
+    }
+
+    /// Janela de renomear tela e a confirmacao antes de remover — remover tira do
+    /// projeto e nao apaga o `.aether` do disco.
+    fn show_screen_windows(&mut self, ctx: &egui::Context) {
+        if let Some((atual, editado)) = self.renaming.clone() {
+            let mut open = true;
+            let mut texto = editado;
+            let mut aplicar = false;
+            let mut fechar = false;
+            egui::Window::new(format!("Renomear tela — {atual}"))
+                .id(egui::Id::new("rename_screen"))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("Nome da tela e do arquivo .aether");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut texto)
+                            .desired_width(260.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Vira identificador Rust no código gerado: letras, números e _.",
+                        )
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Renomear").clicked() {
+                            aplicar = true;
+                            fechar = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            fechar = true;
+                        }
+                    });
+                });
+            if aplicar {
+                self.rename_screen(&atual, &texto);
+                self.renaming = None;
+            } else if open && !fechar {
+                self.renaming = Some((atual, texto));
+            } else {
+                self.renaming = None;
+            }
+        }
+        if let Some(nome) = self.confirm_delete_screen.clone() {
+            let mut open = true;
+            let mut sim = false;
+            let mut fechar = false;
+            let arquivo = self.screen_file(&nome);
+            egui::Window::new(format!("Remover tela — {nome}"))
+                .id(egui::Id::new("delete_screen"))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!("Tira a tela {nome} do projeto."));
+                    ui.label(
+                        RichText::new(format!(
+                            "O arquivo {arquivo} continua no disco com o conteúdo atual."
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Remover").clicked() {
+                            sim = true;
+                            fechar = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            fechar = true;
+                        }
+                    });
+                });
+            if sim {
+                self.remove_screen(&nome);
+            }
+            if fechar || !open {
+                self.confirm_delete_screen = None;
             }
         }
     }
@@ -772,7 +1382,11 @@ impl AetherIde {
             override_handlers.as_deref(),
         ) {
             Ok((message, merged_handlers)) => {
-                self.message = message;
+                self.message = if self.project.screens.len() > 1 {
+                    format!("{message} · uma tela por app até a navegação chegar")
+                } else {
+                    message
+                };
                 if let Some(handlers) = merged_handlers {
                     self.handlers_buffer = Some(handlers);
                     self.handlers_dirty = false;
@@ -1665,7 +2279,15 @@ impl eframe::App for AetherIde {
                                 self.request_file(FileAction::Open);
                                 ui.close_menu();
                             }
-                            if ui.button("Salvar projeto…     Ctrl+S").clicked() {
+                            if ui
+                                .button("Salvar tudo     Ctrl+S")
+                                .on_hover_text("Grava cada tela no arquivo do projeto.")
+                                .clicked()
+                            {
+                                self.save_shortcut();
+                                ui.close_menu();
+                            }
+                            if ui.button("Salvar projeto como…").clicked() {
                                 self.request_file(FileAction::Save);
                                 ui.close_menu();
                             }
@@ -1799,6 +2421,88 @@ impl eframe::App for AetherIde {
                                     .color(MUTED),
                             );
                         });
+                        ui.menu_button("Projeto", |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} telas · inicial {}",
+                                    self.project.name,
+                                    self.project.screens.len(),
+                                    self.project.start
+                                ))
+                                .size(10.5)
+                                .color(MUTED),
+                            );
+                            ui.separator();
+                            if ui
+                                .button("Nova tela")
+                                .on_hover_text(
+                                    "Um form novo no projeto, como File → New Form do Delphi",
+                                )
+                                .clicked()
+                            {
+                                self.add_screen("Tela");
+                                ui.close_menu();
+                            }
+                            let ativa = self.screen_active.clone();
+                            if ui.button("Duplicar tela").clicked() {
+                                self.duplicate_screen(&ativa);
+                                ui.close_menu();
+                            }
+                            if ui.button("Renomear tela…").clicked() {
+                                self.renaming = Some((ativa.clone(), ativa.clone()));
+                                ui.close_menu();
+                            }
+                            ui.add_enabled_ui(self.project.screens.len() > 1, |ui| {
+                                if ui.button("Remover tela…").clicked() {
+                                    self.confirm_delete_screen = Some(ativa.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                            if ui
+                                .button("Subir tela")
+                                .on_hover_text("Muda a ordem das abas e do manifesto.")
+                                .clicked()
+                            {
+                                self.project.move_screen(&ativa, -1);
+                                ui.close_menu();
+                            }
+                            if ui.button("Descer tela").clicked() {
+                                self.project.move_screen(&ativa, 1);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new("Tela inicial do app")
+                                    .size(10.5)
+                                    .color(MUTED),
+                            );
+                            let telas: Vec<String> =
+                                self.project.screens.iter().map(|t| t.name.clone()).collect();
+                            for nome in telas {
+                                let sel = self.project.is_start(&nome);
+                                if ui.selectable_label(sel, nome.clone()).clicked() {
+                                    self.set_start_screen(&nome);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            if ui
+                                .button("Salvar tudo     Ctrl+S")
+                                .on_hover_text("Grava cada tela no seu arquivo do projeto.")
+                                .clicked()
+                            {
+                                self.save_shortcut();
+                                ui.close_menu();
+                            }
+                            if ui.button("Salvar projeto…").clicked() {
+                                self.request_file(FileAction::Save);
+                                ui.close_menu();
+                            }
+                            if ui.button("Abrir projeto…").clicked() {
+                                self.request_file(FileAction::Open);
+                                ui.close_menu();
+                            }
+                        });
                         ui.menu_button("Ferramentas", |ui| {
                             if ui
                                 .button("Tema…")
@@ -1924,10 +2628,10 @@ impl eframe::App for AetherIde {
                         self.request_file(FileAction::Open);
                     }
                     if design::action(ui, Icon::Save, "Salvar", true, true)
-                        .on_hover_text("Salvar projeto · Ctrl+S")
+                        .on_hover_text("Salva todas as telas do projeto · Ctrl+S")
                         .clicked()
                     {
-                        self.request_file(FileAction::Save);
+                        self.save_shortcut();
                     }
                     if design::action(ui, Icon::Code, "Ver código", true, false)
                         .on_hover_text(
@@ -2112,7 +2816,9 @@ impl eframe::App for AetherIde {
                             )
                             .changed()
                         {
-                            self.doc.name = name;
+                            let anterior = self.doc.name.clone();
+                            self.doc.name = name.clone();
+                            self.sync_screen_name(&anterior);
                         }
                         ui.columns(2, |columns| {
                             let sizes = [
@@ -2173,13 +2879,9 @@ impl eframe::App for AetherIde {
                             let (icon, _) = ui
                                 .allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
                             design::paint_icon(ui.painter(), icon, Icon::Container, ACCENT);
-                            ui.label(egui::RichText::new(&self.doc.name).strong());
-                            if self.is_dirty() {
-                                let (dot, _) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(dot.center(), 3.0, ACCENT);
+                            let acao = self.draw_screen_tabs(ui);
+                            if let Some(acao) = acao {
+                                self.apply_screen_action(acao);
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2294,11 +2996,7 @@ impl eframe::App for AetherIde {
                 }
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
-                self.file_dialog = Some(FileDialog {
-                    action: FileAction::Save,
-                    path: self.file_path.clone(),
-                    overwrite: false,
-                });
+                self.save_shortcut();
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::G)) {
                 self.generate_project();
@@ -2321,6 +3019,7 @@ impl eframe::App for AetherIde {
             self.selection.deselect();
         }
         self.show_file_dialog(ctx);
+        self.show_screen_windows(ctx);
         self.show_theme_window(ctx);
         self.show_styles_window(ctx);
         if self.code_window {
@@ -2637,7 +3336,7 @@ fn main() -> eframe::Result<()> {
             design::configure(&cc.egui_ctx);
             let mut app = AetherIde::default();
             if let Some(path) = startup {
-                app.open_document(&path);
+                app.open_any(&path);
             }
             Ok(Box::new(app))
         }),
@@ -2678,6 +3377,18 @@ fn cli_action(args: &[String]) -> Cli {
     };
     if !generate {
         return Cli::Window(Some(path));
+    }
+    // Um `.aetherproj` ainda gera uma tela por vez: a união das telas num app só
+    // chega junto com a navegação.
+
+    if Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("aetherproj"))
+    {
+        eprintln!(
+            "O manifesto ainda não gera: aponte o --gerar para o .aether da tela que você quer."
+        );
+        return Cli::Exit(2);
     }
     let doc = match load_document(Path::new(&path)) {
         Ok(doc) => doc,
@@ -2902,6 +3613,195 @@ mod tests {
         assert!(app.selection.is_selected(id_grupo) && !app.selection.is_selected(id_filho));
         let vazio = AetherIde::default();
         assert_eq!(vazio.doc.root.children.len(), 0);
+    }
+
+    #[test]
+    fn trocar_de_tela_guarda_documento_e_undo_de_cada_uma() {
+        let mut app = AetherIde::default();
+        let botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        let id = botao.id;
+        app.history.execute(
+            Box::new(AddComponentCommand::new(None, botao, 0)),
+            &mut app.doc,
+        );
+        app.add_screen("Cadastro");
+        assert_eq!(app.screen_active, "Cadastro");
+        assert!(
+            app.doc.root.children.is_empty(),
+            "a tela nova começa limpa, como New Form"
+        );
+        assert!(!app.history.can_undo(), "o undo é por tela");
+        app.switch_screen("TelaPrincipal");
+        assert!(app.doc.root.find(id).is_some());
+        assert!(app.history.can_undo());
+        app.undo_step();
+        assert!(app.doc.root.children.is_empty());
+        assert!(!app.is_dirty(), "desfez até o arquivo salvo");
+        assert!(!app.screen_is_dirty("Cadastro"));
+        assert_eq!(app.screen_file("Cadastro"), "cadastro.aether");
+    }
+
+    #[test]
+    fn nova_tela_herda_o_viewport_e_ganha_arquivo_proprio() {
+        let mut app = AetherIde::default();
+        app.doc.metadata.target_width = 500.0;
+        app.doc.metadata.target_height = 900.0;
+        assert_eq!(app.add_screen("Pedido"), "Pedido");
+        assert_eq!(app.doc.metadata.target_width, 500.0);
+        assert_eq!(app.doc.metadata.target_height, 900.0);
+        assert!(app.file_path.ends_with("pedido.aether"));
+        assert_eq!(app.project.screens.len(), 2);
+        assert_eq!(app.project.start, "TelaPrincipal");
+        assert!(
+            app.stored.contains_key("TelaPrincipal"),
+            "quem sai da frente vai para o bolso"
+        );
+        assert_eq!(app.add_screen("Pedido"), "Pedido2");
+        assert!(app.stored.contains_key("Pedido"));
+    }
+
+    #[test]
+    fn renomear_tela_muda_o_arquivo_e_puxa_a_inicial() {
+        let mut app = AetherIde::default();
+        assert!(app.rename_screen("TelaPrincipal", "meu pedido"));
+        assert_eq!(app.doc.name, "MeuPedido");
+        assert_eq!(app.screen_file("MeuPedido"), "meu_pedido.aether");
+        assert!(app.file_path.ends_with("meu_pedido.aether"));
+        assert_eq!(app.project.start, "MeuPedido");
+        app.add_screen("Cadastro");
+        assert!(app.stored.contains_key("MeuPedido"));
+        // colidir com outra tela não renomeia nada
+        assert!(!app.rename_screen("MeuPedido", "Cadastro"));
+        assert!(app.stored.contains_key("MeuPedido"));
+        assert_eq!(app.screen_file("MeuPedido"), "meu_pedido.aether");
+    }
+
+    #[test]
+    fn renomear_tela_guardada_move_o_estado_junto() {
+        let mut app = AetherIde::default();
+        app.add_screen("Cadastro");
+        let chave = ComponentNode::new(ComponentType::Switch).with_name("Alertas");
+        let id = chave.id;
+        app.history.execute(
+            Box::new(AddComponentCommand::new(None, chave, 0)),
+            &mut app.doc,
+        );
+        app.switch_screen("TelaPrincipal");
+        assert!(app.rename_screen("Cadastro", "Pedido"));
+        let estado = app
+            .stored
+            .get("Pedido")
+            .expect("o estado acompanhou o nome");
+        assert_eq!(estado.doc.name, "Pedido");
+        assert!(estado.doc.root.find(id).is_some());
+        assert!(estado.file_path.ends_with("pedido.aether"));
+        assert!(!app.stored.contains_key("Cadastro"));
+    }
+
+    #[test]
+    fn a_ultima_tela_do_projeto_nao_sai() {
+        let mut app = AetherIde::default();
+        assert!(!app.remove_screen("TelaPrincipal"));
+        assert_eq!(app.project.screens.len(), 1);
+        app.add_screen("Cadastro");
+        assert!(app.remove_screen("Cadastro"));
+        assert_eq!(app.screen_active, "TelaPrincipal");
+        assert!(!app.stored.contains_key("Cadastro"));
+        assert_eq!(app.project.screens.len(), 1);
+    }
+
+    #[test]
+    fn o_projeto_salva_todas_as_telas_e_reabre_pelo_manifesto() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-proj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifesto = dir.join("loja.aetherproj").display().to_string();
+        let mut app = AetherIde::default();
+        app.set_save_target(&manifesto);
+        let botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        let id = botao.id;
+        app.history.execute(
+            Box::new(AddComponentCommand::new(None, botao, 0)),
+            &mut app.doc,
+        );
+        app.add_screen("Pedido");
+        app.history.execute(
+            Box::new(AddComponentCommand::new(
+                None,
+                ComponentNode::new(ComponentType::Switch).with_name("Alertas"),
+                0,
+            )),
+            &mut app.doc,
+        );
+        assert_eq!(app.save_project().unwrap(), 2, "as duas telas da memória");
+        assert!(dir.join("tela_principal.aether").exists());
+        assert!(dir.join("pedido.aether").exists());
+        let texto = std::fs::read_to_string(&manifesto).unwrap();
+        assert!(texto.contains("name: \"loja\""));
+        assert!(texto.contains("start: \"TelaPrincipal\""));
+        assert!(!app.is_dirty());
+        assert!(!app.screen_is_dirty("TelaPrincipal"));
+
+        let mut aberto = AetherIde::default();
+        assert!(aberto.open_project_file(&manifesto));
+        assert_eq!(aberto.project.screens.len(), 2);
+        assert_eq!(aberto.screen_active, aberto.project.start);
+        assert!(aberto.doc.root.find(id).is_some());
+        assert!(!aberto.is_dirty(), "veio igual ao arquivo");
+        aberto.switch_screen("Pedido");
+        assert_eq!(aberto.doc.root.children.len(), 1);
+        assert_eq!(aberto.doc.root.children[0].name.as_deref(), Some("Alertas"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn abrir_aether_ensa_de_um_documento_so_e_gera_o_de_sempre() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = DesignDocument::new("TelaDemo");
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Text).with_name("Titulo"));
+        let caminho = dir.join("tela_demo.aether");
+        std::fs::write(&caminho, doc.to_ron().unwrap()).unwrap();
+        let mut app = AetherIde::default();
+        assert!(app.open_any(&caminho.display().to_string()));
+        assert_eq!(app.project.name, "tela_demo");
+        assert_eq!(app.project.screens.len(), 1);
+        assert_eq!(app.screen_file("TelaDemo"), "tela_demo.aether");
+        assert!(app.project_path.is_empty());
+        assert_eq!(app.add_screen("Pedido"), "Pedido");
+        // vira projeto quando aponta para um manifesto
+        app.set_save_target(&dir.join("loja.aetherproj").display().to_string());
+        assert_eq!(app.project.name, "loja");
+        assert_eq!(app.save_project().unwrap(), 2);
+        assert!(dir.join("pedido.aether").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn digitar_o_nome_da_tela_renomeia_a_tela_do_projeto() {
+        let mut app = AetherIde::default();
+        app.doc.name = "Cadastro".into();
+        app.sync_screen_name("TelaPrincipal");
+        assert_eq!(app.screen_active, "Cadastro");
+        assert_eq!(app.project.start, "Cadastro");
+        assert!(app.screen_file("Cadastro").ends_with("cadastro.aether"));
+        // em conflito, o trabalho fica: a tela mantém o nome e o título aceita o texto
+        app.add_screen("Pedido");
+        app.switch_screen("Cadastro");
+        app.doc.name = "Pedido".into();
+        app.sync_screen_name("Cadastro");
+        assert_eq!(app.screen_active, "Cadastro");
+        assert_eq!(app.doc.name, "Pedido");
+        assert!(app.stored.contains_key("Pedido"));
+    }
+
+    #[test]
+    fn gerar_duas_telas_do_projeto_nao_aponta_para_o_manifesto() {
+        let args = vec!["--gerar".to_string(), "loja.aetherproj".to_string()];
+        assert!(matches!(cli_action(&args), Cli::Exit(2)));
     }
 
     #[test]

@@ -25,9 +25,10 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 1. **Arraste** componentes da biblioteca para a prancheta (snap de 8 px, réguas, zoom).
 2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; marque **Âncoras** (esq/cima/dir/baixo) para que o componente acompanhe o redimensionamento da janela — `esq+dir` estica, `baixo` gruda no rodapé, nada marcado deixa o componente parado, exatamente como no Delphi. A aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. **Ctrl+C**/**Ctrl+V**/**Ctrl+D** copiam, colam e duplicam a seleção (multi-seleção incluída): a cópia ganha ids e nomes novos (`Ok`, `Ok_copia`, `Ok_copia2`), cai 16 px abaixo do original e vem como **um** passo de undo. **Mexa pelo teclado**: as setas movem a seleção no passo do grid, `Shift+setas` esticam, `Ctrl+setas` anda 1 px, `Ctrl+A` seleciona o topo da tela e `Ctrl+Shift+F`/`Ctrl+Shift+B` trazem para a frente ou enviam para trás — a ordem dos filhos do pai é a ordem de pintura. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
 3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`. Trocar um token arrastando um slider é **um** passo de `Ctrl+Z` — o IDE fecha o gesto quando você para de mexer.
-4. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
-5. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
-6. **`F5`** gera o projeto e abre o app no runtime nativo num console próprio — estilo F9 do Delphi (`Ctrl+F5` para, `Ctrl+G` só regera). Por conta própria, `cargo run` no projeto gerado faz o mesmo caminho.
+4. **Várias telas num app** (como os forms do Delphi): o botão **+** na aba de telas, ou **Projeto → Nova tela**, cria um form novo limpo herdando o tamanho da prancheta. Cada tela tem nome próprio e arquivo `.aether` próprio; trocar de aba guarda o documento e o `Ctrl+Z` de cada uma. Botão direito na aba renomeia, duplica, define a **tela inicial** (★) ou remove do projeto — remover não apaga o arquivo do disco. **Ctrl+S** grava todas as telas e o manifesto `projeto.aetherproj`.
+5. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
+6. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
+7. **`F5`** gera o projeto e abre o app no runtime nativo num console próprio — estilo F9 do Delphi (`Ctrl+F5` para, `Ctrl+G` só regera). Por conta própria, `cargo run` no projeto gerado faz o mesmo caminho.
 
 ```sh
 # IDE
@@ -35,6 +36,9 @@ cargo run --locked -p aether-ide
 
 # IDE já com um documento aberto
 cargo run --locked -p aether-ide -- examples/tela_demo.aether
+
+# abrir um projeto multi-tela pelo manifesto
+cargo run --locked -p aether-ide -- loja/loja.aetherproj
 
 # só regerar o projeto Rust de um documento (sem abrir janela)
 cargo run --locked -q -p aether-ide -- --gerar examples/tela_demo.aether
@@ -56,6 +60,8 @@ arquivo) e abre o que você pedir:
 
 Use uma instalação Rust atual com `rustfmt` e `clippy` e o linker da plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O lockfile é versionado para reproduzir as dependências do binário.
 
+O manifesto do projeto é um arquivo RON simples (`name`, `start`, `screens[{name, file}]`) — abrir um `.aetherproj` pelo botão **Abrir** traz a tela inicial e as demais sob demanda.
+
 Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.aether) — abra pelo botão **Abrir**.
 
 ## O que já funciona
@@ -67,6 +73,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Customização estilo Delphi (abas Propriedades/Eventos, multi-seleção Ctrl+clique, alinhar/distribuir, copiar/colar/duplicar, setas movendo/esticando, ordem de pintura, Opções persistidas, ordem de tabulação) | ✅ |
 | Estilo: tokens de design + classes utilitárias nativas (cascata, variantes de estado, modo escuro, sombra) | ✅ |
 | Codegen (`ui.rs`/`main.rs`/`theme.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
+| Projeto multi-tela estilo Delphi (`projeto.aetherproj` + um `.aether` por tela, abas, tela inicial, salvar/abrir tudo) | ✅ |
 | Executar sem sair do IDE (`F5` gera e abre o app no runtime, `Ctrl+F5` para) | ✅ |
 | Janela "Ver código" com `handlers.rs` editável e `ui.rs` somente leitura | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
@@ -74,6 +81,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Runtime Android | 🚧 planejado |
 | Runtime iOS | 🚧 planejado |
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
+| Navegação entre telas gerada (`NavigateTo` ligado ao codegen/runtime) e conectores de banco de dados | 🚧 fases 19–20 |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
