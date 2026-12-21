@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use crate::{state::ComponentState, style::StyleContext, widget::Widget};
+use crate::data::Dataset;
+use crate::state::ComponentState;
+use crate::style::StyleContext;
+use crate::widget::{Widget, WidgetKind};
 
 /// Fábrica de uma tela do app: a árvore pronta + os tokens do documento dela.
 /// O `main.rs` gerado entrega uma lista dessas para o runtime abrir o projeto.
@@ -22,6 +25,8 @@ pub struct App {
     pub(crate) state: HashMap<String, ComponentState>,
     pub(crate) message: Option<String>,
     pub(crate) nav: Option<NavAction>,
+    /// Fontes abertas do projeto, por nome — o que os handlers mexem o cursor.
+    pub(crate) datasets: HashMap<String, Dataset>,
 }
 
 impl App {
@@ -30,6 +35,56 @@ impl App {
             state,
             message: None,
             nav: None,
+            datasets: HashMap::new(),
+        }
+    }
+
+    /// A fonte aberta, para ler o registro atual.
+    pub fn fonte(&self, nome: &str) -> Option<&Dataset> {
+        self.datasets.get(nome)
+    }
+
+    /// A fonte aberta, para mover o cursor e editar o registro.
+    pub fn fonte_mut(&mut self, nome: &str) -> Option<&mut Dataset> {
+        self.datasets.get_mut(nome)
+    }
+
+    /// O app tem dados? É o que faz a tela trocar de registro sozinha ao navegar.
+    pub fn tem_fontes(&self) -> bool {
+        !self.datasets.is_empty()
+    }
+
+    /// Alguma fonte mexeu desde a última vez? O Runner recoloca os valores na tela.
+    pub fn fontes_mudaram(&mut self) -> bool {
+        let mut mudou = false;
+        for dataset in self.datasets.values_mut() {
+            mudou |= dataset.mudou();
+        }
+        mudou
+    }
+
+    /// Escreve o registro atual nos widgets ligados — o que o `TDataSource` faz
+    /// quando o cursor anda ou um campo muda.
+    pub fn aplicar_ligacoes(&mut self, root: &Widget) {
+        let mut achados: Vec<Ligacao> = Vec::new();
+        coletar_ligacoes(root, &self.datasets, &mut achados);
+        for achado in achados {
+            match achado.kind {
+                WidgetKind::Text | WidgetKind::TextInput | WidgetKind::Memo => {
+                    self.set_text(&achado.nome, &achado.texto);
+                }
+                WidgetKind::CheckBox | WidgetKind::Switch => {
+                    let ligado = achado.logico.unwrap_or(false);
+                    self.set_checked(&achado.nome, ligado);
+                }
+                WidgetKind::Slider => {
+                    if let Some(valor) = achado.numero {
+                        let valor = valor.clamp(achado.min, achado.max);
+                        self.set_value(&achado.nome, valor);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -99,6 +154,36 @@ impl App {
     }
 }
 
+/// O que uma ligação resolveu no registro atual da fonte.
+struct Ligacao {
+    nome: String,
+    kind: WidgetKind,
+    texto: String,
+    numero: Option<f64>,
+    logico: Option<bool>,
+    min: f64,
+    max: f64,
+}
+
+fn coletar_ligacoes(widget: &Widget, datasets: &HashMap<String, Dataset>, out: &mut Vec<Ligacao>) {
+    if let Some((fonte, campo)) = &widget.bind
+        && let Some(dataset) = datasets.get(fonte)
+    {
+        out.push(Ligacao {
+            nome: widget.name.clone(),
+            kind: widget.kind,
+            texto: dataset.texto(campo),
+            numero: dataset.numero(campo),
+            logico: dataset.logico(campo),
+            min: widget.props.min,
+            max: widget.props.max,
+        });
+    }
+    for child in &widget.children {
+        coletar_ligacoes(child, datasets, out);
+    }
+}
+
 /// Preenche o estado inicial a partir dos valores declarados no design.
 pub(crate) fn seed_state(widget: &Widget, state: &mut HashMap<String, ComponentState>) {
     state.insert(
@@ -132,9 +217,21 @@ pub fn run_project(title: &str, start: &str, screens: &[(&str, ScreenFn)]) {
     crate::gpu::run_project(title, start, screens);
 }
 
+/// Igual a [`run_project`], mas com as fontes de dados do projeto abertas — é a
+/// entrada do `main.rs` gerado quando o manifesto declara alguma fonte.
+pub fn run_project_data(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: Vec<(&str, Dataset)>,
+) {
+    crate::gpu::run_project_data(title, start, screens, fontes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aether_core::{DataValue, FieldType};
 
     #[test]
     fn o_handler_pode_pedir_navegacao() {
@@ -171,5 +268,75 @@ mod tests {
         assert_eq!(app.checked("Check_2"), Some(true));
         app.message("pronto");
         assert_eq!(app.message.as_deref(), Some("pronto"));
+    }
+
+    fn pedidos() -> Dataset {
+        Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("pago", FieldType::Logico)
+            .coluna("total", FieldType::Decimal)
+            .linha(vec![
+                DataValue::texto("Ana"),
+                DataValue::logico(true),
+                DataValue::Decimal(90.0),
+            ])
+            .linha(vec![
+                DataValue::texto("Bruno"),
+                DataValue::logico(false),
+                DataValue::Decimal(15.0),
+            ])
+    }
+
+    #[test]
+    fn o_registro_atual_manda_no_widget_ligado() {
+        let mut root = Widget::container("Painel");
+        root.children
+            .push(Widget::text("Cliente").bind("pedido", "cliente"));
+        root.children
+            .push(Widget::check_box("Pago").bind("pedido", "pago"));
+        root.children.push(
+            Widget::slider("Desconto")
+                .range(0.0, 50.0)
+                .bind("pedido", "total"),
+        );
+        let mut state = HashMap::new();
+        seed_state(&root, &mut state);
+        assert_eq!(
+            state["Cliente"].text, "",
+            "o design ainda manda até aplicar"
+        );
+
+        let mut app = App::new(state);
+        app.datasets.insert("pedido".into(), pedidos());
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.text("Cliente"), Some("Ana"));
+        assert_eq!(app.checked("Pago"), Some(true));
+        assert_eq!(
+            app.value("Desconto"),
+            Some(50.0),
+            "fora do range, entra o teto"
+        );
+
+        app.fonte_mut("pedido").unwrap().proximo();
+        assert!(app.fontes_mudaram());
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.text("Cliente"), Some("Bruno"));
+        assert_eq!(app.checked("Pago"), Some(false));
+        assert_eq!(app.value("Desconto"), Some(15.0));
+        assert!(!app.fontes_mudaram(), "a mudança já foi consumida");
+    }
+
+    #[test]
+    fn ligacao_de_fonte_que_nao_existe_nao_toca_no_estado() {
+        let mut root = Widget::container("Painel");
+        root.children.push(
+            Widget::text("Cliente")
+                .text_value("do design")
+                .bind("some", "cliente"),
+        );
+        let mut app = App::new(HashMap::new());
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.text("Cliente"), None);
+        assert_eq!(root.children[0].props.text, "do design");
     }
 }

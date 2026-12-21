@@ -5,6 +5,7 @@
 //! `App`, `run`) é o contrato que o código gerado usa.
 
 pub mod app;
+pub mod data;
 pub mod gpu;
 pub mod interact;
 pub mod layout;
@@ -13,18 +14,20 @@ pub mod state;
 pub mod style;
 pub mod widget;
 
-pub use app::{App, NavAction, ScreenFn, run, run_project, run_styled};
+pub use app::{App, NavAction, ScreenFn, run, run_project, run_project_data, run_styled};
+pub use data::Dataset;
 pub use state::ComponentState;
 pub use style::StyleContext;
 pub use widget::{Widget, WidgetKind};
 
 pub mod prelude {
     pub use aether_core::{
-        Anchors, BoxF, Color, Edges, FontWeight, ResolvedStyle, Shadow, StyleSheet, StyleState,
-        Theme, ThemeMode, Variant,
+        Anchors, BoxF, Color, DataValue, Edges, FieldType, FontWeight, ResolvedStyle, Shadow,
+        StyleSheet, StyleState, Theme, ThemeMode, Variant,
     };
 
-    pub use crate::app::{App, ScreenFn, run, run_project, run_styled};
+    pub use crate::app::{App, ScreenFn, run, run_project, run_project_data, run_styled};
+    pub use crate::data::Dataset;
     pub use crate::state::ComponentState;
     pub use crate::style::StyleContext;
     pub use crate::widget::{Widget, WidgetKind};

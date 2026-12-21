@@ -1,5 +1,6 @@
 pub mod align;
 pub mod commands;
+pub mod data;
 pub mod error;
 pub mod events;
 pub mod layout;
@@ -13,6 +14,7 @@ mod tests;
 
 pub use align::*;
 pub use commands::*;
+pub use data::*;
 pub use error::*;
 pub use events::*;
 pub use layout::*;

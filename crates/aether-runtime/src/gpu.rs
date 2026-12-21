@@ -276,9 +276,16 @@ impl Runner {
         screens: Vec<(String, ScreenFn)>,
         current: String,
         states: HashMap<String, HashMap<String, crate::state::ComponentState>>,
+        fontes: HashMap<String, crate::data::Dataset>,
     ) -> Self {
         let mut app = App::new(HashMap::new());
         seed_state(&root, &mut app.state);
+        let tem_dados = !fontes.is_empty();
+        app.datasets = fontes;
+        if tem_dados {
+            // A tela já nasce mostrando o registro atual da fonte, não o texto do design.
+            app.aplicar_ligacoes(&root);
+        }
         Self {
             root,
             app,
@@ -311,6 +318,9 @@ impl Runner {
             {
                 handler(&mut self.app);
             }
+        }
+        if self.app.fontes_mudaram() {
+            self.app.aplicar_ligacoes(&self.root);
         }
         self.apply_nav();
         self.window.request_redraw();
@@ -358,10 +368,16 @@ impl Runner {
             seed_state(&root, &mut state);
         }
         let mensagem = self.app.message.take();
+        let datasets = std::mem::take(&mut self.app.datasets);
         self.app = App::new(state);
         self.app.message = mensagem;
+        // A fonte é do projeto, não da tela: voltar não recomeça o cursor.
+        self.app.datasets = datasets;
         self.current = nome;
         self.root = root;
+        if self.app.tem_fontes() {
+            self.app.aplicar_ligacoes(&self.root);
+        }
         self.inter = Interaction::default();
         self.buffers.clear();
     }
@@ -1059,6 +1075,8 @@ struct Application {
     root: Option<Widget>,
     screens: Vec<(String, ScreenFn)>,
     current: String,
+    /// Fontes abertas quando o manifesto do app declara dados.
+    fontes: HashMap<String, crate::data::Dataset>,
     runner: Option<Runner>,
 }
 
@@ -1094,6 +1112,7 @@ impl ApplicationHandler for Application {
             std::mem::take(&mut self.screens),
             std::mem::take(&mut self.current),
             HashMap::new(),
+            std::mem::take(&mut self.fontes),
         ));
     }
 
@@ -1139,6 +1158,30 @@ pub fn run(title: &str, root: Widget) {
 /// Abre a janela com o app inteiro do projeto: a tela inicial e o registro que
 /// o `goto`/`push`/`back` dos handlers consulta. Chamado pelo `main.rs` gerado.
 pub fn run_project(title: &str, start: &str, screens: &[(&str, ScreenFn)]) {
+    open_project(title, start, screens, HashMap::new());
+}
+
+/// Igual a [`run_project`], com as fontes do manifesto abertas — é a entrada do
+/// `main.rs` gerado quando o projeto declara dados.
+pub fn run_project_data(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: Vec<(&str, crate::data::Dataset)>,
+) {
+    let abertas: HashMap<String, crate::data::Dataset> = fontes
+        .into_iter()
+        .map(|(nome, dataset)| (nome.to_string(), dataset))
+        .collect();
+    open_project(title, start, screens, abertas);
+}
+
+fn open_project(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: HashMap<String, crate::data::Dataset>,
+) {
     let registro: Vec<(String, ScreenFn)> = screens
         .iter()
         .map(|(nome, build)| (nome.to_string(), *build))
@@ -1156,6 +1199,7 @@ pub fn run_project(title: &str, start: &str, screens: &[(&str, ScreenFn)]) {
         root: None,
         screens: registro,
         current: atual,
+        fontes,
         runner: None,
     };
     if let Err(error) = event_loop.run_app(&mut app) {
@@ -1173,6 +1217,7 @@ pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleCo
         root: Some(root),
         screens: Vec::new(),
         current: String::new(),
+        fontes: HashMap::new(),
         runner: None,
     };
     if let Err(error) = event_loop.run_app(&mut app) {

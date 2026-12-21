@@ -12,7 +12,7 @@ use crate::{AetherError, ComponentNode, DesignDocument, NavMode, NavTarget};
 pub const PROJECT_VERSION: u32 = 1;
 pub const PROJECT_EXTENSION: &str = "aetherproj";
 pub const SCREEN_EXTENSION: &str = "aether";
-const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 
 /// Palavras que o codegen não pode usar como identificador de tela.
 const RESERVED: &[&str] = &[
@@ -30,17 +30,26 @@ pub struct ScreenRef {
     pub file: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppProject {
     pub version: u32,
     pub name: String,
     /// Tela que abre quando o app roda — o form principal do Delphi.
     pub start: String,
     pub screens: Vec<ScreenRef>,
+    /// Fontes de dados compartilhadas pelas telas (fase 20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<crate::DataSource>,
 }
 
 /// Nome de tela precisa virar identificador Rust no código gerado.
 pub fn valid_screen_name(name: &str) -> bool {
+    valid_ident(name)
+}
+
+/// Nome que o codegen pode usar como identificador — fonte de dados e coluna passam
+/// por aqui também, só que em minúsculas.
+pub fn valid_ident(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_NAME || RESERVED.contains(&name) {
         return false;
     }
@@ -69,6 +78,11 @@ fn file_stem(name: &str) -> String {
         out.insert(0, '_');
     }
     out
+}
+
+/// `Meu Pedido` → `meu_pedido`: o identificador minúsculo de fonte e de coluna.
+pub fn snake_ident(base: &str) -> String {
+    file_stem(base)
 }
 
 /// Base legítima para identificador de tela: `meu pedido` → `MeuPedido`.
@@ -117,6 +131,7 @@ impl AppProject {
                 name: start,
                 file: format!("tela_principal.{SCREEN_EXTENSION}"),
             }],
+            sources: Vec::new(),
         }
     }
 
@@ -312,6 +327,7 @@ impl AppProject {
                 self.start
             )));
         }
+        self.validate_sources()?;
         Ok(())
     }
 }

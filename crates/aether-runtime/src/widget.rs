@@ -97,6 +97,8 @@ pub struct Widget {
     pub classes: Vec<String>,
     /// Âncoras do design; `Anchors::default()` deixa o widget no lugar.
     pub anchors: Anchors,
+    /// Ligação `(fonte, campo)` do design; o runtime escreve o valor da linha atual.
+    pub bind: Option<(String, String)>,
     /// Cascata resolvida por [`crate::StyleContext::resolve`]; consultada por frame.
     pub style: StyleState,
 }
@@ -115,6 +117,7 @@ impl Widget {
             handlers: Vec::new(),
             classes: Vec::new(),
             anchors: Anchors::default(),
+            bind: None,
             style: StyleState::default(),
         }
     }
@@ -176,6 +179,12 @@ impl Widget {
     /// Âncoras estilo Delphi: como o widget se comporta quando o pai muda de tamanho.
     pub fn anchors(mut self, value: Anchors) -> Self {
         self.anchors = value;
+        self
+    }
+
+    /// Liga o widget a um campo de fonte de dados, como `DataSource` + `DataField`.
+    pub fn bind(mut self, fonte: &str, campo: &str) -> Self {
+        self.bind = Some((fonte.to_string(), campo.to_string()));
         self
     }
 

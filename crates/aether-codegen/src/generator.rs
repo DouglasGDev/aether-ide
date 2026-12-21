@@ -121,6 +121,13 @@ fn write_widget(
     if !node.visible {
         out.push_str(&format!("{inner}.enabled(false)\n"));
     }
+    if let Some(bind) = &node.data_bind {
+        out.push_str(&format!(
+            "{inner}.bind({}, {})\n",
+            rust_string(&bind.fonte),
+            rust_string(&bind.campo)
+        ));
+    }
     write_events(node, prefixes, &inner, out);
     if !node.children.is_empty() {
         out.push_str(&format!("{inner}.children(vec![\n"));
@@ -269,24 +276,51 @@ fn write_events(
         let bound = node.events.iter().find(|binding| {
             binding.event_name == *event
                 && (matches!(binding.handler, EventHandler::CallFunction(_))
-                    || binding.nav.is_some())
+                    || binding.nav.is_some()
+                    || binding.cursor.is_some())
         });
         let handler = match bound.map(|binding| &binding.handler) {
             Some(EventHandler::CallFunction(function)) => function.clone(),
             _ => handler_name(&prefix, event),
         };
         let method = event_method(event);
-        match bound.and_then(|binding| binding.nav.as_ref()) {
-            None => out.push_str(&format!("{inner}.{method}(crate::handlers::{handler})\n")),
-            Some(target) => {
-                let goto = match target.mode {
-                    NavMode::Back => "app.back();".to_string(),
-                    NavMode::Replace => format!("app.goto({});", rust_string(&target.screen)),
-                    NavMode::Push => format!("app.push({});", rust_string(&target.screen)),
+        let goto = bound
+            .and_then(|binding| binding.nav.as_ref())
+            .map(|target| match target.mode {
+                NavMode::Back => "app.back();".to_string(),
+                NavMode::Replace => format!("app.goto({});", rust_string(&target.screen)),
+                NavMode::Push => format!("app.push({});", rust_string(&target.screen)),
+            });
+        let cursor = bound
+            .and_then(|binding| binding.cursor.as_ref())
+            .map(|acao| {
+                let op = match acao.op {
+                    aether_core::CursorOp::Primeiro => "primeiro()",
+                    aether_core::CursorOp::Anterior => "anterior()",
+                    aether_core::CursorOp::Proximo => "proximo()",
+                    aether_core::CursorOp::Ultimo => "ultimo()",
+                    aether_core::CursorOp::Acrescentar => "acrescentar()",
+                    aether_core::CursorOp::Postar => "postar()",
+                    aether_core::CursorOp::Reverter => "reverter()",
                 };
-                out.push_str(&format!(
-                    "{inner}.{method}(|app| {{\n{inner}    crate::handlers::{handler}(app);\n{inner}    {goto}\n{inner}}})\n"
-                ));
+                format!(
+                    "if let Some(fonte) = app.fonte_mut({}) {{ fonte.{op}; }}",
+                    rust_string(&acao.fonte)
+                )
+            });
+        match (goto, cursor) {
+            (None, None) => {
+                out.push_str(&format!("{inner}.{method}(crate::handlers::{handler})\n"))
+            }
+            (goto, cursor) => {
+                let mut corpo = format!("{inner}    crate::handlers::{handler}(app);\n");
+                if let Some(cursor) = cursor {
+                    corpo.push_str(&format!("{inner}    {cursor}\n"));
+                }
+                if let Some(goto) = goto {
+                    corpo.push_str(&format!("{inner}    {goto}\n"));
+                }
+                out.push_str(&format!("{inner}.{method}(|app| {{\n{corpo}{inner}}})\n"));
             }
         }
     }
@@ -744,12 +778,14 @@ pub fn generate_project(
     });
     files.push(GeneratedFile {
         path: "src/main.rs".into(),
-        content: format!(
-            "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\nmod handlers;\nmod screens;\n\nfn main() {{\n    aether_runtime::run_project({}, {}, &[\n{registros}    ]);\n}}\n",
-            rust_string(&project.name),
-            rust_string(&project.start)
-        ),
+        content: main_rs_project(&project.name, &project.start, &registros, &project.sources),
     });
+    if !project.sources.is_empty() {
+        files.push(GeneratedFile {
+            path: "src/data.rs".into(),
+            content: data_rs(&project.sources),
+        });
+    }
     files.push(GeneratedFile {
         path: "Cargo.toml".into(),
         content: cargo_toml(config),
@@ -759,6 +795,85 @@ pub fn generate_project(
         content: handlers_rs(&stubs),
     });
     Ok(files)
+}
+
+/// O `main.rs` do app: com fontes declaradas ele pede o registro de dados ao runtime;
+/// sem fontes sai exatamente como antes.
+fn main_rs_project(
+    nome: &str,
+    start: &str,
+    registros: &str,
+    sources: &[aether_core::DataSource],
+) -> String {
+    let mods = if sources.is_empty() {
+        "mod handlers;\nmod screens;\n".to_string()
+    } else {
+        "mod data;\nmod handlers;\nmod screens;\n".to_string()
+    };
+    let chamada = if sources.is_empty() {
+        format!(
+            "    aether_runtime::run_project({}, {}, &[\n{registros}    ]);",
+            rust_string(nome),
+            rust_string(start)
+        )
+    } else {
+        format!(
+            "    aether_runtime::run_project_data({}, {}, &[\n{registros}    ], data::fontes());",
+            rust_string(nome),
+            rust_string(start)
+        )
+    };
+    format!(
+        "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n{mods}\nfn main() {{\n{chamada}\n}}\n"
+    )
+}
+
+/// O `src/data.rs` do app: as fontes do manifesto abertas como `Dataset`.
+fn data_rs(sources: &[aether_core::DataSource]) -> String {
+    use aether_core::DataValue as V;
+    let mut out = String::new();
+    out.push_str("// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n");
+    out.push_str("// Os dados vivem no manifesto: quem edita as linhas é o painel Dados do IDE.\n");
+    out.push_str("#![allow(dead_code)]\n\n");
+    out.push_str("use aether_runtime::prelude::*;\n\n");
+    out.push_str(
+        "/// As fontes do projeto, por nome — é assim que a tela ligada acha o registro.\n",
+    );
+    out.push_str("pub fn fontes() -> Vec<(&'static str, Dataset)> {\n    vec![\n");
+    for fonte in sources {
+        out.push_str(&format!(
+            "        (\n            {},\n            Dataset::novo({})\n",
+            rust_string(&fonte.nome),
+            rust_string(&fonte.nome)
+        ));
+        for campo in &fonte.campos {
+            out.push_str(&format!(
+                "                .coluna({}, FieldType::{:?})\n",
+                rust_string(&campo.nome),
+                campo.tipo
+            ));
+        }
+        for linha in &fonte.linhas {
+            let valores: Vec<String> = linha
+                .iter()
+                .map(|valor| match valor {
+                    V::Texto(t) => format!("DataValue::texto({})", rust_string(t)),
+                    V::Inteiro(i) => format!("DataValue::Inteiro({i})"),
+                    V::Decimal(d) => format!("DataValue::decimal({d:?})"),
+                    V::Data(t) => format!("DataValue::data({})", rust_string(t)),
+                    V::Logico(b) => format!("DataValue::logico({b})"),
+                    V::Vazio => "DataValue::Vazio".to_string(),
+                })
+                .collect();
+            out.push_str(&format!(
+                "                .linha(vec![{}])\n",
+                valores.join(", ")
+            ));
+        }
+        out.push_str("        ),\n");
+    }
+    out.push_str("    ]\n}\n");
+    out
 }
 
 fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
@@ -892,6 +1007,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("entrar_on_click".into()),
             nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+            cursor: None,
         });
         doc.root.children.push(button);
         let ui = ui_source(&doc);
@@ -913,6 +1029,7 @@ mod tests {
                 event_name: "onClick".into(),
                 handler: EventHandler::CallFunction("salvar".into()),
                 nav: None,
+                cursor: None,
             });
             doc.root.children.push(button);
         }
@@ -935,6 +1052,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("entrar_on_click".into()),
             nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+            cursor: None,
         });
         primeira.root.children.push(botao);
         let mut segunda = DesignDocument::new("Cadastro");
@@ -974,12 +1092,138 @@ mod tests {
         assert!(primeira_rs.contains("app.push(\"Cadastro\");"));
     }
 
+    /// A fonte do manifesto chega no app como registro aberto e a ligação da tela
+    /// como `.bind(fonte, campo)` — o par `TClientDataSet` + `TDataSource`.
+    #[test]
+    fn projeto_com_fonte_gera_o_registro_e_a_ligacao() {
+        use aether_core::{DataBind, DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        let mut fonte = DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_field("itens", FieldType::Inteiro)
+            .with_field("total", FieldType::Decimal)
+            .with_field("pago", FieldType::Logico)
+            .with_field("emitido", FieldType::Data)
+            .with_origem("dados/pedidos.csv");
+        fonte.push_bruto(&["Ana", "2", "10,50", "sim", "2026-12-21"]);
+        fonte.push_bruto(&["Bruno", "", "15", "", ""]);
+        project.sources.push(fonte);
+        let mut tela = DesignDocument::new("TelaPrincipal");
+        let mut rotulo = ComponentNode::new(ComponentType::Text).with_name("Cliente");
+        rotulo.data_bind = Some(DataBind {
+            fonte: "pedido".into(),
+            campo: "cliente".into(),
+        });
+        tela.root.children.push(rotulo);
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &tela)],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        let data = content(&files, "src/data.rs");
+        assert!(data.contains("pub fn fontes() -> Vec<(&'static str, Dataset)>"));
+        assert!(data.contains("Dataset::novo(\"pedido\")"));
+        assert!(data.contains(".coluna(\"total\", FieldType::Decimal)"));
+        assert!(
+            data.contains(
+                ".linha(vec![DataValue::texto(\"Ana\"), DataValue::Inteiro(2), DataValue::decimal(10.5), DataValue::logico(true), DataValue::data(\"2026-12-21\")])"
+            ),
+            "o texto do CSV entra pelo tipo da coluna: {data}"
+        );
+        assert!(
+            data.contains(
+                ".linha(vec![DataValue::texto(\"Bruno\"), DataValue::Vazio, DataValue::decimal(15.0), DataValue::Vazio, DataValue::Vazio])"
+            ),
+            "célula vazia é Vazio, nunca zero: {data}"
+        );
+        let main = content(&files, "src/main.rs");
+        assert!(main.contains("mod data;\nmod handlers;\nmod screens;\n"));
+        assert!(main.contains("aether_runtime::run_project_data("));
+        assert!(main.contains("data::fontes());"));
+        assert!(
+            content(&files, "src/screens/tela_principal.rs")
+                .contains(".bind(\"pedido\", \"cliente\")")
+        );
+    }
+
+    /// Sem fonte declarada o app sai byte a byte como antes da Fase 20.
+    #[test]
+    fn projeto_sem_fonte_nao_ganha_codigo_de_dados() {
+        let project = AppProject::new("loja");
+        let tela = DesignDocument::new("TelaPrincipal");
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &tela)],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            !files.iter().any(|file| file.path == "src/data.rs"),
+            "projeto sem fonte não tem src/data.rs"
+        );
+        let main = content(&files, "src/main.rs");
+        assert!(main.contains("mod handlers;\nmod screens;\n"));
+        assert!(main.contains("aether_runtime::run_project("));
+        assert!(!main.contains("run_project_data"));
+    }
+
+    /// O botão de cursor declarado no designer vira chamada no registro — os
+    /// `First/Next/Prior/Last/Post` do `TDataSource`, sem escrever handler.
+    #[test]
+    fn acao_de_cursor_vira_chamada_na_acao() {
+        use aether_core::{CursorAction, CursorOp};
+        let mut doc = DesignDocument::new("Pedido");
+        let mut proximo = ComponentNode::new(ComponentType::Button).with_name("Proximo");
+        proximo.events.push(EventBinding {
+            source: proximo.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("proximo_on_click".into()),
+            nav: None,
+            cursor: Some(CursorAction::novo("pedido", CursorOp::Proximo)),
+        });
+        let mut salvar = ComponentNode::new(ComponentType::Button).with_name("Salvar");
+        salvar.events.push(EventBinding {
+            source: salvar.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("salvar_on_click".into()),
+            nav: Some(aether_core::NavTarget::to("Cardapio", NavMode::Replace)),
+            cursor: Some(CursorAction::novo("pedido", CursorOp::Postar)),
+        });
+        doc.root.children.push(proximo);
+        doc.root.children.push(salvar);
+        let ui = ui_source(&doc);
+        assert!(
+            ui.contains("if let Some(fonte) = app.fonte_mut(\"pedido\") { fonte.proximo(); }"),
+            "{ui}"
+        );
+        assert!(ui.contains("fonte.postar();"));
+        assert!(ui.contains("app.goto(\"Cardapio\");"));
+        // o cursor anda antes de trocar de tela: postar é parte da ação de sair
+        let posto = ui.find("fonte.postar();").unwrap();
+        let goto = ui.find("app.goto(\"Cardapio\");").unwrap();
+        assert!(posto < goto, "{ui}");
+    }
+
     #[test]
     fn generated_multi_screen_project_passes_cargo_check() {
+        use aether_core::{DataBind, DataSource, FieldType};
         use std::path::PathBuf;
         use std::process::Command;
         let mut project = AppProject::new("loja");
         project.add_screen("Cadastro");
+        let mut fonte = DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_field("total", FieldType::Decimal);
+        fonte.push_bruto(&["Ana", "90"]);
+        fonte.push_bruto(&["Bruno", "15"]);
+        project.sources.push(fonte);
         let mut primeira = DesignDocument::new("TelaPrincipal");
         let mut botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
         botao.events.push(EventBinding {
@@ -987,11 +1231,28 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("entrar_on_click".into()),
             nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+            cursor: None,
         });
         primeira.root.children.push(botao);
         let mut segunda = DesignDocument::new("Cadastro");
-        let voltar = ComponentNode::new(ComponentType::Button).with_name("Voltar");
+        let mut voltar = ComponentNode::new(ComponentType::Button).with_name("Voltar");
+        voltar.events.push(EventBinding {
+            source: voltar.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("voltar_on_click".into()),
+            nav: Some(aether_core::NavTarget::back()),
+            cursor: Some(aether_core::CursorAction::novo(
+                "pedido",
+                aether_core::CursorOp::Anterior,
+            )),
+        });
         segunda.root.children.push(voltar);
+        let mut cliente = ComponentNode::new(ComponentType::Text).with_name("Cliente");
+        cliente.data_bind = Some(DataBind {
+            fonte: "pedido".into(),
+            campo: "cliente".into(),
+        });
+        segunda.root.children.push(cliente);
         segunda.styles.define("cartao", &["card", "p-4"]);
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let runtime = manifest
@@ -1012,6 +1273,10 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(
+            content(&files, "src/main.rs").contains("aether_runtime::run_project_data("),
+            "o app com fonte tem que abrir o registro no runtime"
+        );
         for file in &files {
             let path = out_dir.join(&file.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1162,6 +1427,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("aumentar".into()),
             nav: None,
+            cursor: None,
         });
         doc.root.children.push(button);
         let ui = ui_source(&doc);
@@ -1364,6 +1630,7 @@ mod tests {
             event_name: "onChange".into(),
             handler: EventHandler::CallFunction("avisar".into()),
             nav: None,
+            cursor: None,
         });
         bound.root.children.push(switch);
         let switch_id = bound.root.children[0].id;

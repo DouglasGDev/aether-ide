@@ -64,6 +64,9 @@ pub struct ComponentNode {
     /// Âncoras estilo Delphi; sem nenhuma, o componente fica na posição do design.
     #[serde(default, skip_serializing_if = "Anchors::is_none")]
     pub anchors: Anchors,
+    /// Ligação a um campo de fonte de dados (`DataSource` + `DataField` do Delphi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_bind: Option<crate::DataBind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,6 +111,7 @@ impl ComponentNode {
             visible: true,
             classes: Vec::new(),
             anchors: Anchors::default(),
+            data_bind: None,
         }
     }
 
@@ -179,6 +183,15 @@ impl ComponentNode {
 
     pub fn with_child(mut self, child: ComponentNode) -> Self {
         self.children.push(child);
+        self
+    }
+
+    /// Liga o componente a um campo de fonte de dados, como `DataSource`+`DataField`.
+    pub fn com_ligacao(mut self, fonte: &str, campo: &str) -> Self {
+        self.data_bind = Some(crate::DataBind {
+            fonte: fonte.to_string(),
+            campo: campo.to_string(),
+        });
         self
     }
 }

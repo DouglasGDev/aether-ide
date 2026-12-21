@@ -55,6 +55,9 @@ pub struct EventBinding {
     /// Navegação amarrada ao mesmo evento — roda depois da função Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav: Option<NavTarget>,
+    /// Cursor da fonte mexido pelo mesmo evento — o botão do DBNavigator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<crate::CursorAction>,
 }
 
 impl EventBinding {
@@ -64,11 +67,17 @@ impl EventBinding {
             event_name: event_name.to_string(),
             handler,
             nav: None,
+            cursor: None,
         }
     }
 
     pub fn going_to(mut self, target: NavTarget) -> Self {
         self.nav = Some(target);
+        self
+    }
+
+    pub fn moving_cursor(mut self, action: crate::CursorAction) -> Self {
+        self.cursor = Some(action);
         self
     }
 }
