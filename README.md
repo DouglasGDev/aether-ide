@@ -68,12 +68,12 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Codegen (`ui.rs`/`main.rs`/`theme.rs`/`Cargo.toml` + mesclagem de `handlers.rs`) | ✅ |
 | Janela "Ver código" com `handlers.rs` editável e `ui.rs` somente leitura | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
-| Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
+| Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
 | Runtime Android | 🚧 planejado |
 | Runtime iOS | 🚧 planejado |
 | Layout responsivo, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
-O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress`/`onScroll` ainda não são disparados pelo runtime.
+O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
 
 ## Arquitetura
 
