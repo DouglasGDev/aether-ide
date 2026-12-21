@@ -470,8 +470,36 @@ aether/
 6. **IDE:** painel **Dados** (esquema, primeiras linhas, "usar em…" liga a seleção ao campo) e o
    manifesto `.aetherproj` grava as fontes junto com a lista de telas.
 
-**Entregável:** app multi-tela gerado que lista linhas de um SQLite/CSV real, navega pelo cursor e
-grava a edição ao clicar em Salvar.
+**Entregável:** app multi-tela gerado com linhas de uma fonte real, cursor navegável por botão
+declarado no design e edição gravada ao clicar em Salvar. Conectores externos (SQLite/REST) ficam na
+Fase 21; a Fase 20 entrega a base que eles alimentam — o mesmo `Dataset` com cursor vivo.
+
+**O que a Fase 20 entregou:**
+
+1. `aether-core/data.rs`: `FieldType` (Texto | Inteiro | Decimal | Data | Logico), `DataValue` com
+   `Vazio` como NULL, `DataField`, `DataSource { nome, campos, linhas, origem }` e `DataBind
+   { fonte, campo }`. As linhas moram no manifesto `.aetherproj` — CSV é a porta de entrada, com
+   `from_csv`/`para_csv` em parser puro (nenhuma dependência nova) e cabeçalho torto sanitizado em
+   identificador válido.
+2. `CursorOp` (Primeiro | Anterior | Próximo | Último | Acrescentar | Postar | Reverter) e
+   `CursorAction { fonte, op }` dentro do `EventBinding`: o botão do `DBNavigator` virou uma
+   declaração no evento, sem linha nenhuma de handler. Campo `cursor:` é opcional, então vínculo
+   velho de `.aether` continua lendo.
+3. `aether-runtime`: `Dataset` com cursor + `edit/post/apply` e `App::aplicar_ligacoes()` — cada
+   `Widget::bind` puxa o valor do registro atual e escreve de volta; mudar o cursor pede repaint.
+4. Codegen: `src/data.rs` com `pub fn fontes() -> Vec<(&'static str, Dataset)>`, `run_project_data`
+   tomando as fontes, `.bind(...)` nos componentes ligados e, no evento, primeiro a função Rust,
+   depois o movimento de cursor, depois a navegação. Projeto sem fonte gera **byte idêntico** ao
+   antes (teste dedicado).
+5. Inspetor: seção **Dados** na aba Propriedades (fonte + coluna, só para os componentes que aceitam
+   ligação) e botão de cursor no menu de contexto de cada evento da aba Eventos.
+6. IDE: menu **Projeto → Fontes de dados…** abre o painel com lista de fontes, esquema, registros
+   editáveis, importar/exportar CSV, contagem de ligações por coluna, lista de ligações quebradas e
+   desfazer de um nível que também religa as telas. Renomear ou apagar uma fonte propaga para todas
+   as telas do projeto em vez de deixar vínculo pendurado.
+7. `examples/loja`: duas fontes (`pedido`, `cardapio`) com CSVs em `examples/loja/dados/`, campos
+   ligados, `Confirmar` postando o registro e botões `<<`/`>>`/`Próximo item` movendo o cursor — o
+   `rodar.bat test` gera o app e compila o resultado, então o exemplo publicado é teste, não vitrine.
 
 **Nível de risco:** Médio. O cursor e a repaint são nossos; os conectores são crates maduras. REST
 em runtime nativo é o item com mais arestas (bloqueio de thread) e pode entrar depois do SQLite.

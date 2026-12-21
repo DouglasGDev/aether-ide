@@ -88,7 +88,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Runtime Android | 🚧 planejado |
 | Runtime iOS | 🚧 planejado |
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
-| Conectores de banco de dados (fonte de dados, ligação componente↔campo, dataset gerado) | 🚧 fase 20 |
+| Fontes de dados estilo `TDataSource` (esquema + registros no manifesto, CSV entra e sai, painel **Fontes de dados**, ligação componente↔campo, cursor no botão) | ✅ |
+| Conectores externos (SQLite, REST) alimentando a mesma fonte | 🚧 fase 21 |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
