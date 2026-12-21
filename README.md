@@ -23,7 +23,7 @@ A tela é um documento (`.aether`, RON) versionável; a geração é determinís
 ## Fluxo de trabalho
 
 1. **Arraste** componentes da biblioteca para a prancheta (snap de 8 px, réguas, zoom).
-2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; a aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
+2. **Configure** identidade, geometria, conteúdo, estado e aparência no inspector; marque **Âncoras** (esq/cima/dir/baixo) para que o componente acompanhe o redimensionamento da janela — `esq+dir` estica, `baixo` gruda no rodapé, nada marcado deixa o componente parado, exatamente como no Delphi. A aba **Eventos** lista os handlers já vinculados e permite removê-los. **Ctrl+clique** seleciona vários componentes e a barra/-menu **Alinhar** distribui ou alinha irmãos em um único passo de undo/redo. Desfaz/refaz com `Ctrl+Z`/`Ctrl+Y`. As **Opções do IDE** (grid, snap, ordem de tabulação) persistem entre sessões.
 3. **Estilize sem CSS**: a aba **Estilo** do inspetor aceita classes utilitárias com autocomplete (`bg-primary`, `rounded-lg`, `p-4`, `shadow-md`, `hover:bg-blue-700`, `dark:text-white`, `bg-[#3366cc]`), **Ferramentas → Tema…** edita os tokens do projeto (cores por modo, raios, fontes, sombras) e **Ferramentas → Biblioteca de estilos…** agrupa utilitários em classes nomeadas que você aplica à seleção. A cascata é `padrão do tipo → classe → utilitário → propriedade inline`. Trocar um token arrastando um slider é **um** passo de `Ctrl+Z` — o IDE fecha o gesto quando você para de mexer.
 4. **Duplo clique** em um componente (ou em um evento no inspector) abre `handlers.rs` já na função do evento — estilo Delphi.
 5. **`Ctrl+G`** gera o projeto Rust ao lado do arquivo salvo (`<nome>_app/`): `Cargo.toml`, `src/main.rs`, `src/ui.rs`, `src/theme.rs` e `src/handlers.rs`.
@@ -71,7 +71,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
 | Runtime Android | 🚧 planejado |
 | Runtime iOS | 🚧 planejado |
-| Layout responsivo, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
+| Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
+| Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
 
@@ -79,7 +80,7 @@ O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px
 
 | Crate | Responsabilidade |
 |-------|------------------|
-| `aether-core` | Documento, propriedades, geometria, cascata de estilo (tokens + utilitários), comandos e serialização |
+| `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos e serialização |
 | `aether-designer` | Canvas, palette, seleção e preview |
 | `aether-inspector` | Editores de propriedade, estilo (classes) e eventos |
 | `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
