@@ -1,0 +1,19 @@
+(
+    version: 1,
+    name: "loja",
+    start: "Cardapio",
+    screens: [
+        (
+            name: "Cardapio",
+            file: "cardapio.aether",
+        ),
+        (
+            name: "Pedido",
+            file: "pedido.aether",
+        ),
+        (
+            name: "Sobre",
+            file: "sobre.aether",
+        ),
+    ],
+)

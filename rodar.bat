@@ -9,9 +9,11 @@ rem  apps de examples\*.aether, então contempla tudo que é alterado no
 rem  workspace sem precisar editar este arquivo.
 rem
 rem  rodar.bat            abre o IDE com o primeiro exemplo carregado
+rem  rodar.bat projeto    abre o IDE com o projeto multi-tela (examples\*\*.aetherproj)
 rem  rodar.bat app        abre o app gerado no runtime nativo (wgpu)
+rem  rodar.bat app loja   abre por nome: examples\loja_app ou examples\loja\loja_app
 rem  rodar.bat test       quatro gates + contrato do codegen + cada exemplo
-rem                       gerado compila no runtime
+rem                       gerado compila no runtime (tela única e multi-tela)
 rem  rodar.bat tudo       gates → gera exemplos → IDE
 rem =====================================================================
 set MODO=%~1
@@ -22,9 +24,10 @@ tasklist /FI "IMAGENAME eq aether-ide.exe" | findstr /i /c:"aether-ide.exe" 1>NU
 if %ERRORLEVEL%==0 echo Aviso: o IDE ja esta aberto - feche a janela antiga para rodar o codigo novo.
 if /i "%MODO%"=="test" goto gates_only
 if /i "%MODO%"=="app" goto preparar_app
+if /i "%MODO%"=="projeto" goto projeto
 if /i "%MODO%"=="tudo" goto tudo
 if /i "%MODO%"=="ide" goto ide
-echo Modo desconhecido: "%MODO%" — use ide, app, test ou tudo.
+echo Modo desconhecido: "%MODO%" — use ide, projeto, app, test ou tudo.
 exit /b 2
 :ide
 echo [1/3] Compilando o workspace...
@@ -34,6 +37,18 @@ call :gerar_exemplos || goto falhou
 echo [3/3] Abrindo o IDE com %EXEMPLO%...
 start "" cargo run --locked -q -p aether-ide -- %EXEMPLO%
 goto fim
+:projeto
+echo [1/3] Compilando o workspace...
+cargo build --locked --workspace || goto falhou
+echo [2/3] Regerando os projetos de exemplo...
+call :gerar_exemplos || goto falhou
+if not defined PROJETO (
+  echo Nenhum examples\*\*.aetherproj encontrado - salve um projeto pelo IDE antes.
+  goto falhou
+)
+echo [3/3] Abrindo o IDE com %PROJETO%...
+start "" cargo run --locked -q -p aether-ide -- %PROJETO%
+goto fim
 :tudo
 call :gates_only || goto falhou
 call :gerar_exemplos || goto falhou
@@ -42,7 +57,11 @@ goto fim
 :preparar_app
 call :gerar_exemplos || goto falhou
 :app
-for %%f in ("%EXEMPLO%") do set APP=%%~dpnf_app
+rem "rodar.bat app loja" escolhe pelo nome; sem argumento fica o exemplo clássico.
+set APP=
+if not "%2"=="" if exist "examples\%2_app\Cargo.toml" set APP=examples\%2_app
+if not "%2"=="" if exist "examples\%2\%2_app\Cargo.toml" set APP=examples\%2\%2_app
+if "%APP%"=="" for %%f in ("%EXEMPLO%") do set APP=%%~dpnf_app
 if not exist "%APP%\Cargo.toml" (
   echo Projeto gerado %APP% não encontrado.
   goto falhou
@@ -80,16 +99,18 @@ exit /b 0
 
 :apps_compilam
 set CONTADOS=0
-for /d %%d in (examples\*_app) do (
+rem Cada app gerado, com ou sem pasta de projeto: dir /s devolve o caminho cheio.
+for /f "delims=" %%d in ('dir /b /s /ad examples\*_app 2^>nul') do (
   if exist "%%d\Cargo.toml" (
     set /a CONTADOS+=1
     call :check_app "%%d" || exit /b 1
   )
 )
 if "%CONTADOS%"=="0" (
-  echo Nenhum examples\*_app encontrado - rode rodar.bat ide antes.
+  echo Nenhum examples\*_app encontrado - rode rodar.bat ide ou projeto antes.
   exit /b 1
 )
+echo   %CONTADOS% apps gerados compilam no runtime.
 exit /b 0
 
 :check_app
@@ -106,9 +127,17 @@ echo   %~1 compila.
 exit /b 0
 :gerar_exemplos
 set EXEMPLO=
+set PROJETO=
 for %%f in (examples\*.aether) do (
   if not defined EXEMPLO set EXEMPLO=%%f
   cargo run --locked -q -p aether-ide -- --gerar "%%f" || exit /b 1
+)
+rem Cada manifesto gera o app inteiro: um módulo por tela e um handlers.rs só.
+for /d %%d in (examples\*) do (
+  for %%f in ("%%d\*.aetherproj") do (
+    if not defined PROJETO set PROJETO=%%f
+    cargo run --locked -q -p aether-ide -- --gerar "%%f" || exit /b 1
+  )
 )
 if not defined EXEMPLO (
   echo Nenhum examples\*.aether encontrado — salve um pelo IDE antes.

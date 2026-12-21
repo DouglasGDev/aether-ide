@@ -7,3 +7,6 @@ Thumbs.db
 # Projetos gerados pelo IDE (Ctrl+G / rodar.bat)
 /*_app/
 /examples/*_app/
+
+# App gerado de um projeto multi-tela fica dentro da pasta do projeto
+/examples/*/*_app/
