@@ -295,6 +295,7 @@ fn renew_troca_ids_e_remonta_referencias_internas() {
             "checked".into(),
             PropertyValue::Boolean(true),
         ),
+        nav: None,
     });
     let (id_pai, id_filho) = (pai.id, filho.id);
     pai.children.push(filho);
@@ -341,6 +342,101 @@ fn composite_desfaz_tudo_em_um_passo() {
     assert!(history.redo(&mut doc));
     assert_eq!(doc.root.children.len(), 2);
     assert!(doc.root.find(id_um).is_some() && doc.root.find(id_dois).is_some());
+}
+
+#[test]
+fn a_navegacao_da_acao_sobrevive_ao_arquivo() {
+    let mut doc = DesignDocument::new("Tela");
+    let mut botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+    botao.events.push(EventBinding {
+        source: botao.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("entrar_on_click".into()),
+        nav: Some(NavTarget::to("Cadastro", NavMode::Push)),
+    });
+    let id = botao.id;
+    doc.root.children.push(botao);
+    let texto = doc.to_ron().unwrap();
+    assert!(texto.contains("nav:") && texto.contains("Cadastro"));
+    let lido = DesignDocument::from_ron(&texto).unwrap();
+    let alvo = lido.root.find(id).unwrap();
+    let binding = &alvo.events[0];
+    assert_eq!(binding.nav.as_ref().unwrap().mode, NavMode::Push);
+    assert_eq!(binding.nav.as_ref().unwrap().screen, "Cadastro");
+    // sem destino, o arquivo continua igual ao de sempre
+    let mut so_codigo = DesignDocument::new("Tela");
+    let mut outro = ComponentNode::new(ComponentType::Button).with_name("Ok");
+    outro.events.push(EventBinding {
+        source: outro.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("ok_on_click".into()),
+        nav: None,
+    });
+    so_codigo.root.children.push(outro);
+    assert!(!so_codigo.to_ron().unwrap().contains("nav:"));
+    assert!(DesignDocument::from_ron(&so_codigo.to_ron().unwrap()).is_ok());
+}
+
+#[test]
+fn o_fluxo_do_app_lista_as_acoes_em_ordem_de_arvore() {
+    let mut doc = DesignDocument::new("Tela");
+    let mut grupo = ComponentNode::new(ComponentType::Container).with_name("Rodape");
+    let mut voltar = ComponentNode::new(ComponentType::Button).with_name("Voltar");
+    voltar.events.push(EventBinding {
+        source: voltar.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("voltar_on_click".into()),
+        nav: Some(NavTarget::back()),
+    });
+    grupo.children.push(voltar);
+    let mut entrar = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+    entrar.events.push(EventBinding {
+        source: entrar.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("entrar_on_click".into()),
+        nav: Some(NavTarget::to("Cadastro", NavMode::Replace)),
+    });
+    let neutro = ComponentNode::new(ComponentType::Text).with_name("Titulo");
+    doc.root.children.push(entrar);
+    doc.root.children.push(neutro);
+    doc.root.children.push(grupo);
+    let flows = nav_flows(&doc);
+    assert_eq!(flows.len(), 2, "so quem tem destino aparece");
+    assert_eq!(flows[0].component, "Entrar");
+    assert_eq!(flows[0].event, "onClick");
+    assert_eq!(flows[0].target.target(), Some("Cadastro"));
+    assert_eq!(flows[1].component, "Voltar");
+    assert_eq!(flows[1].target.target(), None, "voltar nao nomeia tela");
+}
+
+#[test]
+fn o_projeto_aponta_o_botao_que_vai_para_tela_inexistente() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Cadastro");
+    let mut doc = DesignDocument::new("TelaPrincipal");
+    let mut botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+    botao.events.push(EventBinding {
+        source: botao.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("entrar_on_click".into()),
+        nav: Some(NavTarget::to("Pagamento", NavMode::Replace)),
+    });
+    let mut voltar = ComponentNode::new(ComponentType::Button).with_name("Cancelar");
+    voltar.events.push(EventBinding {
+        source: voltar.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::CallFunction("cancelar_on_click".into()),
+        nav: Some(NavTarget::back()),
+    });
+    doc.root.children.push(botao);
+    doc.root.children.push(voltar);
+    let flows = nav_flows(&doc);
+    let quebrados = projeto.dangling_navs(&flows);
+    assert_eq!(quebrados.len(), 1);
+    assert_eq!(quebrados[0].component, "Entrar");
+    assert_eq!(quebrados[0].target.screen, "Pagamento");
+    projeto.add_screen("Pagamento");
+    assert!(projeto.dangling_navs(&flows).is_empty());
 }
 
 #[test]

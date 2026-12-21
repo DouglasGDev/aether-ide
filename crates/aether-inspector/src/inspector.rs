@@ -1,6 +1,6 @@
 use aether_core::{
     Color, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
-    PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
+    NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
     builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
     parse_class_list, supported_events_for,
 };
@@ -56,6 +56,8 @@ impl<'a> StyleHints<'a> {
 #[derive(Default)]
 pub struct ObjectInspector {
     draft: Option<ComponentNode>,
+    /// Telas do projeto — a lista que o evento pode escolher como destino.
+    pub screens: Vec<String>,
     dirty: bool,
     pending_handler: Option<(ComponentId, String)>,
     tab: InspectorTab,
@@ -414,7 +416,9 @@ impl ObjectInspector {
                         );
                     }
                     let mut removed: Option<String> = None;
-                    for binding in &draft.events {
+                    let mut navs: Vec<Option<NavTarget>> =
+                        draft.events.iter().map(|b| b.nav.clone()).collect();
+                    for (index, binding) in draft.events.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(event_name(&binding.event_name))
@@ -427,6 +431,7 @@ impl ObjectInspector {
                                     .size(11.0)
                                     .color(ACCENT),
                             );
+                            nav_button(ui, &mut navs[index], &self.screens.clone());
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -441,7 +446,15 @@ impl ObjectInspector {
                             );
                         });
                     }
-                    if let Some(event) = removed
+                    if navs.iter().enumerate().any(|(index, nav)| {
+                        *nav != draft.events[index].nav
+                    }) {
+                        for (index, nav) in navs.into_iter().enumerate() {
+                            draft.events[index].nav = nav;
+                        }
+                        changed = true;
+                        commit = true;
+                    } else if let Some(event) = removed
                         && unbind_event(draft, &event)
                     {
                         changed = true;
@@ -770,6 +783,68 @@ fn property_editor(
     }
 }
 
+/// Botão que mostra e muda para onde a ação vai: nenhuma tela, trocar,
+/// empilhar ou voltar — o "Form2.Show" do designer.
+fn nav_button(ui: &mut Ui, nav: &mut Option<NavTarget>, screens: &[String]) {
+    let rotulo = match nav.as_ref() {
+        Some(target) => match target.mode {
+            NavMode::Back => "→ voltar".into(),
+            NavMode::Replace => format!("→ {}", target.screen),
+            NavMode::Push => format!("→ {}", target.screen),
+        },
+        None => "ir…".into(),
+    };
+    let cor = if nav.is_some() { ACCENT } else { MUTED };
+    let resposta = ui
+        .small_button(RichText::new(rotulo).size(11.0).color(cor))
+        .on_hover_text("Para onde esta ação leva o app");
+    resposta.context_menu(|ui| {
+        if ui.button("Sem navegação").clicked() {
+            *nav = None;
+            ui.close_menu();
+        }
+        if ui.button("← Voltar").clicked() {
+            *nav = Some(NavTarget::back());
+            ui.close_menu();
+        }
+        if !screens.is_empty() {
+            ui.separator();
+        }
+        for screen in screens {
+            if ui.button(format!("Abrir {screen}")).clicked() {
+                *nav = Some(NavTarget::to(screen, NavMode::Replace));
+                ui.close_menu();
+            }
+            if ui
+                .button(format!("Empilhar {screen}"))
+                .on_hover_text("Deixa a tela atual no histórico (volta com Voltar).")
+                .clicked()
+            {
+                *nav = Some(NavTarget::to(screen, NavMode::Push));
+                ui.close_menu();
+            }
+        }
+    });
+    let pilha = nav
+        .as_ref()
+        .is_some_and(|target| target.mode == NavMode::Push);
+    if nav
+        .as_ref()
+        .is_some_and(|target| target.mode != NavMode::Back)
+        && ui
+            .small_button(RichText::new(if pilha { "empilhada" } else { "no lugar" }).size(10.0))
+            .on_hover_text("Alterna entre trocar a tela atual e guardá-la no histórico")
+            .clicked()
+        && let Some(target) = nav.as_mut()
+    {
+        target.mode = if pilha {
+            NavMode::Replace
+        } else {
+            NavMode::Push
+        };
+    }
+}
+
 fn dimension_text(dimension: &Dimension) -> String {
     match dimension {
         Dimension::Px(value) => format!("{value} px"),
@@ -780,9 +855,7 @@ fn dimension_text(dimension: &Dimension) -> String {
 
 fn handler_name(handler: &EventHandler) -> String {
     match handler {
-        EventHandler::CallFunction(name)
-        | EventHandler::RustCode(name)
-        | EventHandler::NavigateTo(name) => name.clone(),
+        EventHandler::CallFunction(name) | EventHandler::RustCode(name) => name.clone(),
         EventHandler::SetProperty(id, key, _) => format!("#{}/{}", id.0, key),
     }
 }
@@ -858,11 +931,13 @@ mod tests {
             source: node.id,
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("ok_on_click".into()),
+            nav: None,
         });
         node.events.push(EventBinding {
             source: node.id,
             event_name: "onLongPress".into(),
             handler: EventHandler::CallFunction("ok_on_long_press".into()),
+            nav: None,
         });
         assert!(unbind_event(&mut node, "onClick"));
         assert_eq!(node.events.len(), 1);

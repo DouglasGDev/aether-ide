@@ -13,7 +13,7 @@ pub mod state;
 pub mod style;
 pub mod widget;
 
-pub use app::{App, run, run_styled};
+pub use app::{App, NavAction, ScreenFn, run, run_project, run_styled};
 pub use state::ComponentState;
 pub use style::StyleContext;
 pub use widget::{Widget, WidgetKind};
@@ -24,7 +24,7 @@ pub mod prelude {
         Theme, ThemeMode, Variant,
     };
 
-    pub use crate::app::{App, run, run_styled};
+    pub use crate::app::{App, ScreenFn, run, run_project, run_styled};
     pub use crate::state::ComponentState;
     pub use crate::style::StyleContext;
     pub use crate::widget::{Widget, WidgetKind};

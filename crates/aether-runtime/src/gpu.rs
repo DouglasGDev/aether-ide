@@ -18,7 +18,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::{
-    app::{App, seed_state},
+    app::{App, NavAction, ScreenFn, seed_state},
     interact::{self, Fired, Interaction},
     layout::{RectF, flatten, layout},
     scene::{self, Scene, Shape},
@@ -251,6 +251,13 @@ pub struct Runner {
     root: Widget,
     app: App,
     inter: Interaction,
+    /// Registro do `main.rs` gerado: nome da tela → fábrica. Vazio no app de
+    /// tela única, onde não tem para onde ir.
+    screens: Vec<(String, ScreenFn)>,
+    current: String,
+    stack: Vec<String>,
+    /// O que cada tela tinha quando foi trocada — voltar não recomeça limpo.
+    states: HashMap<String, HashMap<String, crate::state::ComponentState>>,
     gpu: Option<Gpu>,
     buffers: HashMap<String, TextCache>,
     shift: bool,
@@ -263,13 +270,23 @@ pub struct Runner {
 }
 
 impl Runner {
-    fn new(root: Widget, window: Arc<Window>) -> Self {
+    fn new(
+        root: Widget,
+        window: Arc<Window>,
+        screens: Vec<(String, ScreenFn)>,
+        current: String,
+        states: HashMap<String, HashMap<String, crate::state::ComponentState>>,
+    ) -> Self {
         let mut app = App::new(HashMap::new());
         seed_state(&root, &mut app.state);
         Self {
             root,
             app,
             inter: Interaction::default(),
+            screens,
+            current,
+            stack: Vec::new(),
+            states,
             gpu: None,
             buffers: HashMap::new(),
             shift: false,
@@ -295,7 +312,58 @@ impl Runner {
                 handler(&mut self.app);
             }
         }
+        self.apply_nav();
         self.window.request_redraw();
+    }
+
+    /// Atende o `goto`/`push`/`back` que um handler pediu: troca a árvore, os
+    /// tokens e o estado, e limpa o que estava em cima da mesa.
+    fn apply_nav(&mut self) {
+        let Some(action) = self.app.nav.take() else {
+            return;
+        };
+        if self.screens.is_empty() {
+            if !matches!(action, NavAction::Back) {
+                self.app.message =
+                    Some("o app tem uma tela só — gere o projeto para navegar".into());
+            }
+            return;
+        }
+        let nome = match &action {
+            NavAction::Back => match self.stack.pop() {
+                Some(nome) => nome,
+                None => return,
+            },
+            NavAction::Goto(nome) | NavAction::Push(nome) => nome.clone(),
+        };
+        let Some(build) = self
+            .screens
+            .iter()
+            .find(|(screen, _)| *screen == nome)
+            .map(|(_, build)| *build)
+        else {
+            self.app.message = Some(format!("tela fora do projeto: {nome}"));
+            return;
+        };
+        if matches!(action, NavAction::Push(_)) {
+            self.stack.retain(|screen| *screen != nome);
+            self.stack.push(self.current.clone());
+        }
+        let (mut root, context) = build();
+        context.resolve(&mut root);
+        self.states
+            .insert(self.current.clone(), std::mem::take(&mut self.app.state));
+        let mut state = self.states.get(&nome).cloned().unwrap_or_default();
+        if state.is_empty() {
+            seed_state(&root, &mut state);
+        }
+        let mensagem = self.app.message.take();
+        self.app = App::new(state);
+        self.app.message = mensagem;
+        self.current = nome;
+        self.root = root;
+        self.inter = Interaction::default();
+        self.buffers.clear();
     }
 
     fn pointer_logical(&self, position: PhysicalPosition<f64>) -> (f32, f32) {
@@ -989,6 +1057,8 @@ impl Runner {
 struct Application {
     title: String,
     root: Option<Widget>,
+    screens: Vec<(String, ScreenFn)>,
+    current: String,
     runner: Option<Runner>,
 }
 
@@ -997,7 +1067,20 @@ impl ApplicationHandler for Application {
         if self.runner.is_some() {
             return;
         }
-        let root = self.root.take().expect("root da tela");
+        let root = match self.root.take() {
+            Some(root) => root,
+            None => {
+                let build = self
+                    .screens
+                    .iter()
+                    .find(|(screen, _)| *screen == self.current)
+                    .expect("a tela inicial está no registro")
+                    .1;
+                let (mut root, context) = build();
+                context.resolve(&mut root);
+                root
+            }
+        };
         let attributes = Window::default_attributes()
             .with_title(self.title.clone())
             .with_inner_size(Size::Logical(LogicalSize::new(
@@ -1005,7 +1088,13 @@ impl ApplicationHandler for Application {
                 root.height.max(320.0) as f64,
             )));
         let window = Arc::new(event_loop.create_window(attributes).expect("janela winit"));
-        self.runner = Some(Runner::new(root, window));
+        self.runner = Some(Runner::new(
+            root,
+            window,
+            std::mem::take(&mut self.screens),
+            std::mem::take(&mut self.current),
+            HashMap::new(),
+        ));
     }
 
     fn window_event(
@@ -1047,6 +1136,33 @@ pub fn run(title: &str, root: Widget) {
     run_styled(title, root, &crate::style::StyleContext::default());
 }
 
+/// Abre a janela com o app inteiro do projeto: a tela inicial e o registro que
+/// o `goto`/`push`/`back` dos handlers consulta. Chamado pelo `main.rs` gerado.
+pub fn run_project(title: &str, start: &str, screens: &[(&str, ScreenFn)]) {
+    let registro: Vec<(String, ScreenFn)> = screens
+        .iter()
+        .map(|(nome, build)| (nome.to_string(), *build))
+        .collect();
+    let atual = registro
+        .iter()
+        .find(|(nome, _)| nome == start)
+        .or(registro.first())
+        .expect("o projeto precisa de ao menos uma tela")
+        .0
+        .clone();
+    let event_loop = EventLoop::new().expect("winit event loop");
+    let mut app = Application {
+        title: title.to_string(),
+        root: None,
+        screens: registro,
+        current: atual,
+        runner: None,
+    };
+    if let Err(error) = event_loop.run_app(&mut app) {
+        eprintln!("aether-runtime: event loop: {error}");
+    }
+}
+
 /// Igual a [`run`], mas com os tokens e a biblioteca de classes do documento —
 /// é o que o `main.rs` gerado chama.
 pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleContext) {
@@ -1055,6 +1171,8 @@ pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleCo
     let mut app = Application {
         title: title.to_string(),
         root: Some(root),
+        screens: Vec::new(),
+        current: String::new(),
         runner: None,
     };
     if let Err(error) = event_loop.run_app(&mut app) {

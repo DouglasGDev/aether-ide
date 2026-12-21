@@ -7,6 +7,8 @@
 pub mod generator;
 
 pub use generator::{
-    CodegenConfig, GeneratedFile, default_event_handler, generate, handler_for_event,
-    handler_stubs, handlers_source, merge_handlers, snake_case, theme_source, ui_source,
+    CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_project,
+    handler_for_event, handler_stubs, handlers_source, merge_handlers, merge_handlers_project,
+    project_handler_stubs, project_handlers_source, screen_module, snake_case, theme_source,
+    ui_source,
 };

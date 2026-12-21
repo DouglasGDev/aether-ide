@@ -3,17 +3,79 @@ use serde::{Deserialize, Serialize};
 use crate::model::ComponentId;
 use crate::properties::PropertyValue;
 
+/// Para onde uma ação leva o app. `Voltar` despe o histórico, igual ao
+/// `Close` de um form modal no Delphi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavMode {
+    /// Mostra a tela no lugar da atual.
+    Replace,
+    /// Mostra a tela guardando a atual no histórico.
+    Push,
+    /// Volta para a tela de onde veio.
+    Back,
+}
+
+/// Destino declarado no designer: cada ação sabe para onde vai.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavTarget {
+    pub screen: String,
+    pub mode: NavMode,
+}
+
+impl NavTarget {
+    pub fn to(screen: &str, mode: NavMode) -> Self {
+        Self {
+            screen: screen.to_string(),
+            mode,
+        }
+    }
+
+    pub fn back() -> Self {
+        Self {
+            screen: String::new(),
+            mode: NavMode::Back,
+        }
+    }
+
+    /// Nome da tela de destino; vazio quando a ação só volta.
+    pub fn target(&self) -> Option<&str> {
+        match self.mode {
+            NavMode::Back => None,
+            _ if self.screen.is_empty() => None,
+            _ => Some(self.screen.as_str()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventBinding {
     pub source: ComponentId,
     pub event_name: String,
     pub handler: EventHandler,
+    /// Navegação amarrada ao mesmo evento — roda depois da função Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav: Option<NavTarget>,
+}
+
+impl EventBinding {
+    pub fn new(source: ComponentId, event_name: &str, handler: EventHandler) -> Self {
+        Self {
+            source,
+            event_name: event_name.to_string(),
+            handler,
+            nav: None,
+        }
+    }
+
+    pub fn going_to(mut self, target: NavTarget) -> Self {
+        self.nav = Some(target);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EventHandler {
     RustCode(String),
-    NavigateTo(String),
     SetProperty(ComponentId, String, PropertyValue),
     CallFunction(String),
 }

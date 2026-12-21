@@ -1,6 +1,6 @@
 use aether_core::{
-    ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
-    PropertyValue, RUNTIME_EVENTS, supported_events_for,
+    AppProject, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
+    NavMode, PropertyValue, RUNTIME_EVENTS, supported_events_for,
 };
 use std::collections::HashSet;
 
@@ -66,9 +66,15 @@ fn build_ui_source(doc: &DesignDocument) -> String {
         doc.name, doc.metadata.target_width as i64, doc.metadata.target_height as i64
     ));
     out.push_str("pub fn build() -> Widget {\n");
-    let prefixes = prefix_map(doc);
-    write_widget(&doc.root, 1, doc, &prefixes, &mut out);
+    out.push_str(&build_body(doc, &prefix_map(doc)));
     out.push_str("}\n");
+    out
+}
+
+/// Corpo de `fn build()`: a árvore de widgets com retângulos, estilo e eventos.
+fn build_body(doc: &DesignDocument, prefixes: &std::collections::BTreeMap<u64, String>) -> String {
+    let mut out = String::new();
+    write_widget(&doc.root, 1, doc, prefixes, &mut out);
     out
 }
 
@@ -261,25 +267,42 @@ fn write_events(
             continue;
         }
         let bound = node.events.iter().find(|binding| {
-            binding.event_name == *event && matches!(binding.handler, EventHandler::CallFunction(_))
+            binding.event_name == *event
+                && (matches!(binding.handler, EventHandler::CallFunction(_))
+                    || binding.nav.is_some())
         });
-        let handler = match bound {
-            Some(binding) => match &binding.handler {
-                EventHandler::CallFunction(function) => function.clone(),
-                _ => unreachable!(),
-            },
-            None => handler_name(&prefix, event),
+        let handler = match bound.map(|binding| &binding.handler) {
+            Some(EventHandler::CallFunction(function)) => function.clone(),
+            _ => handler_name(&prefix, event),
         };
-        out.push_str(&format!(
-            "{inner}.{}(crate::handlers::{handler})\n",
-            event_method(event)
-        ));
+        let method = event_method(event);
+        match bound.and_then(|binding| binding.nav.as_ref()) {
+            None => out.push_str(&format!("{inner}.{method}(crate::handlers::{handler})\n")),
+            Some(target) => {
+                let goto = match target.mode {
+                    NavMode::Back => "app.back();".to_string(),
+                    NavMode::Replace => format!("app.goto({});", rust_string(&target.screen)),
+                    NavMode::Push => format!("app.push({});", rust_string(&target.screen)),
+                };
+                out.push_str(&format!(
+                    "{inner}.{method}(|app| {{\n{inner}    crate::handlers::{handler}(app);\n{inner}    {goto}\n{inner}}})\n"
+                ));
+            }
+        }
     }
 }
 
 /// Prefixo snake_case único por componente, em ordem de árvore.
 fn prefix_map(doc: &DesignDocument) -> std::collections::BTreeMap<u64, String> {
-    let mut used: HashSet<String> = HashSet::new();
+    prefix_map_with(doc, &mut HashSet::new())
+}
+
+/// A mesma mapa dividindo os nomes já usados — é assim que duas telas com um
+/// botão "Entrar" saem com `entrar_on_click` e `entrar_on_click_2` distintos.
+fn prefix_map_with(
+    doc: &DesignDocument,
+    used: &mut HashSet<String>,
+) -> std::collections::BTreeMap<u64, String> {
     let mut map = std::collections::BTreeMap::new();
     fn walk(
         node: &ComponentNode,
@@ -292,7 +315,7 @@ fn prefix_map(doc: &DesignDocument) -> std::collections::BTreeMap<u64, String> {
             walk(child, used, map);
         }
     }
-    walk(&doc.root, &mut used, &mut map);
+    walk(&doc.root, used, &mut map);
     map
 }
 
@@ -543,9 +566,25 @@ pub fn theme_source(doc: &DesignDocument) -> String {
     out.push_str("// Os tokens do documento têm prioridade sobre a escala padrão do runtime.\n");
     out.push_str("#![allow(dead_code)]\n\n");
     out.push_str("use aether_runtime::prelude::*;\n\n");
+    out.push_str(&theme_fn(doc));
+    out
+}
+
+/// `fn context()` com os tokens, as classes nomeadas e o modo do documento.
+fn theme_fn(doc: &DesignDocument) -> String {
+    let mut out = String::new();
     out.push_str("/// Tokens de design, classes nomeadas e modo do documento.\n");
     out.push_str("pub fn context() -> StyleContext {\n");
-    out.push_str("    let mut theme = Theme::default();\n");
+    let mexe = !doc.theme.colors.is_empty()
+        || !doc.theme.dark_colors.is_empty()
+        || !doc.theme.radii.is_empty()
+        || !doc.theme.font_sizes.is_empty()
+        || !doc.theme.shadows.is_empty();
+    out.push_str(if mexe {
+        "    let mut theme = Theme::default();\n"
+    } else {
+        "    let theme = Theme::default();\n"
+    });
     for (name, color) in &doc.theme.colors {
         out.push_str(&format!(
             "    theme.set_color({}, {});\n",
@@ -610,15 +649,130 @@ pub fn theme_source(doc: &DesignDocument) -> String {
     out
 }
 
+/// Uma tela do projeto para a geração: nome do manifesto + documento da tela.
+pub type ProjectScreen<'a> = (&'a str, &'a DesignDocument);
+
+/// (módulo Rust, prefixos de handler) de cada tela, únicos dentro do projeto —
+/// é isso que impede duas telas com botão "Entrar" de escrever a mesma função
+/// em `handlers.rs`.
+fn project_names(
+    screens: &[ProjectScreen<'_>],
+) -> Vec<(String, std::collections::BTreeMap<u64, String>)> {
+    let mut usados: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (nome, doc) in screens {
+        let modulo = unique_snake(nome, &mut usados);
+        let prefixes = prefix_map_with(doc, &mut usados);
+        out.push((modulo, prefixes));
+    }
+    out
+}
+
+/// Stubs de handler do projeto inteiro, com os nomes que os módulos gerados usam.
+pub fn project_handler_stubs(screens: &[ProjectScreen<'_>]) -> Vec<(String, Vec<String>)> {
+    let mut stubs = Vec::new();
+    for ((_, doc), (_, prefixes)) in screens.iter().zip(project_names(screens)) {
+        collect_stubs(&doc.root, &prefixes, &mut stubs);
+    }
+    stubs
+}
+
+/// Nome do módulo Rust que uma tela do projeto ganha.
+pub fn screen_module(name: &str) -> String {
+    unique_snake(name, &mut HashSet::new())
+}
+
+/// Projeto inteiro: um app só com todas as telas do manifesto e o registro que
+/// o `app.goto`/`app.push`/`app.back` consulta. O caminho de tela única
+/// ([`generate`]) continua byte por byte como era.
+pub fn generate_project(
+    project: &AppProject,
+    screens: &[ProjectScreen<'_>],
+    config: &CodegenConfig,
+) -> Result<Vec<GeneratedFile>, String> {
+    project.validate().map_err(|error| error.to_string())?;
+    if screens.is_empty() {
+        return Err("o projeto não tem telas para gerar".into());
+    }
+    let modulos = project_names(screens);
+    let mut files: Vec<GeneratedFile> = Vec::new();
+    let mut stubs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut registro: Vec<(&str, &str)> = Vec::new();
+    for ((nome, doc), (modulo, prefixes)) in screens.iter().zip(modulos.iter()) {
+        doc.validate().map_err(|error| error.to_string())?;
+        collect_stubs(&doc.root, prefixes, &mut stubs);
+        registro.push((nome, modulo.as_str()));
+        let mut corpo = String::new();
+        corpo.push_str("// Gerado pelo Aether IDE a partir do design — não edite este arquivo.\n");
+        corpo.push_str("// A lógica do app vive em src/handlers.rs.\n");
+        corpo.push_str("#![allow(dead_code)]\n\n");
+        corpo.push_str("use aether_runtime::prelude::*;\n\n");
+        corpo.push_str(&format!(
+            "/// Tela {nome} — {} × {} px.\n",
+            doc.metadata.target_width as i64, doc.metadata.target_height as i64
+        ));
+        corpo.push_str(
+            "pub fn screen() -> (Widget, StyleContext) {\n    (build(), context())\n}\n\n",
+        );
+        corpo.push_str("fn build() -> Widget {\n");
+        corpo.push_str(&build_body(doc, prefixes));
+        corpo.push_str("}\n\n");
+        corpo.push_str(&theme_fn(doc));
+        files.push(GeneratedFile {
+            path: format!("src/screens/{modulo}.rs"),
+            content: corpo,
+        });
+    }
+    let lista = registro
+        .iter()
+        .map(|(_, modulo)| format!("pub mod {modulo};\n"))
+        .collect::<String>();
+    let registros = registro
+        .iter()
+        .map(|(nome, modulo)| {
+            format!(
+                "        ({}, screens::{modulo}::screen),\n",
+                rust_string(nome)
+            )
+        })
+        .collect::<String>();
+    files.push(GeneratedFile {
+        path: "src/screens/mod.rs".into(),
+        content: format!(
+            "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n{lista}"
+        ),
+    });
+    files.push(GeneratedFile {
+        path: "src/main.rs".into(),
+        content: format!(
+            "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\nmod handlers;\nmod screens;\n\nfn main() {{\n    aether_runtime::run_project({}, {}, &[\n{registros}    ]);\n}}\n",
+            rust_string(&project.name),
+            rust_string(&project.start)
+        ),
+    });
+    files.push(GeneratedFile {
+        path: "Cargo.toml".into(),
+        content: cargo_toml(config),
+    });
+    files.push(GeneratedFile {
+        path: "src/handlers.rs".into(),
+        content: handlers_rs(&stubs),
+    });
+    Ok(files)
+}
+
 fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
     let mut out = String::new();
     out.push_str("//! Handlers da tela — este arquivo é seu.\n");
     out.push_str("//! O Aether IDE acrescenta novos stubs no final, mas nunca reescreve\n");
     out.push_str("//! o código que existe acima.\n");
     out.push_str("\nuse aether_runtime::prelude::*;\n");
+    let mut escritas: HashSet<&str> = HashSet::new();
     for (_, names) in stubs {
         for name in names {
-            out.push_str(&stub_fn(name));
+            if escritas.insert(name.as_str()) {
+                out.push_str(&stub_fn(name));
+            }
         }
     }
     out
@@ -649,10 +803,240 @@ pub fn merge_handlers(existing: &str, doc: &DesignDocument) -> String {
     out
 }
 
+/// `handlers.rs` de um app multi-tela que ainda não existe: os stubs do projeto.
+pub fn project_handlers_source(screens: &[ProjectScreen<'_>]) -> String {
+    handlers_rs(&project_handler_stubs(screens))
+}
+
+/// Como [`merge_handlers`], mas para o `handlers.rs` de um app multi-tela: a
+/// numeração vem do conjunto do projeto, então o stub bate com o código gerado.
+pub fn merge_handlers_project(existing: &str, screens: &[ProjectScreen<'_>]) -> String {
+    let mut out = existing.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let mut vistas: HashSet<String> = HashSet::new();
+    for (_, names) in project_handler_stubs(screens) {
+        for name in names {
+            if !vistas.insert(name.clone()) {
+                continue;
+            }
+            let marker = format!("fn {name}(");
+            if !out.contains(&marker) {
+                out.push_str(&stub_fn(&name));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_core::{ComponentNode, DesignDocument, PropertyValue};
+    use aether_core::{ComponentNode, DesignDocument, EventBinding, PropertyValue};
+
+    #[test]
+    fn merge_handlers_project_keeps_user_code_and_uses_project_names() {
+        let mut project = AppProject::new("loja");
+        project.add_screen("Cadastro");
+        let mut primeira = DesignDocument::new("TelaPrincipal");
+        primeira
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        let mut segunda = DesignDocument::new("Cadastro");
+        segunda
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        let telas = [("TelaPrincipal", &primeira), ("Cadastro", &segunda)];
+        let existing =
+            "pub fn entrar_on_click(app: &mut App) {\n    app.message(\"meu código\");\n}\n";
+        let merged = merge_handlers_project(existing, &telas);
+        assert!(merged.contains("meu código"), "o código do usuário fica");
+        assert!(merged.contains("pub fn entrar_2_on_click(app: &mut App)"));
+        assert_eq!(
+            merged
+                .matches("pub fn entrar_on_click(app: &mut App)")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn project_handlers_source_uses_the_project_wide_names() {
+        let mut project = AppProject::new("loja");
+        project.add_screen("Cadastro");
+        let mut primeira = DesignDocument::new("TelaPrincipal");
+        primeira
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        let mut segunda = DesignDocument::new("Cadastro");
+        segunda
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        let telas = [("TelaPrincipal", &primeira), ("Cadastro", &segunda)];
+        let fonte = project_handlers_source(&telas);
+        assert!(fonte.contains("pub fn entrar_on_click(app: &mut App)"));
+        assert!(fonte.contains("pub fn entrar_2_on_click(app: &mut App)"));
+    }
+
+    #[test]
+    fn navigation_target_becomes_generated_screen_switch() {
+        let mut doc = DesignDocument::new("TelaPrincipal");
+        let mut button = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        button.events.push(EventBinding {
+            source: button.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("entrar_on_click".into()),
+            nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+        });
+        doc.root.children.push(button);
+        let ui = ui_source(&doc);
+        assert!(
+            ui.contains(".on_click(|app| {"),
+            "o clique precisa virar callback: {ui}"
+        );
+        assert!(ui.contains("crate::handlers::entrar_on_click(app);"));
+        assert!(ui.contains("app.push(\"Cadastro\");"));
+    }
+
+    #[test]
+    fn shared_handler_name_gets_a_single_stub() {
+        let mut doc = DesignDocument::new("Tela");
+        for nome in ["Um", "Dois"] {
+            let mut button = ComponentNode::new(ComponentType::Button).with_name(nome);
+            button.events.push(EventBinding {
+                source: button.id,
+                event_name: "onClick".into(),
+                handler: EventHandler::CallFunction("salvar".into()),
+                nav: None,
+            });
+            doc.root.children.push(button);
+        }
+        let handlers = handlers_source(&doc);
+        assert_eq!(
+            handlers.matches("pub fn salvar(app: &mut App)").count(),
+            1,
+            "botões na mesma função geram uma função só: {handlers}"
+        );
+    }
+
+    #[test]
+    fn generate_project_wires_every_screen_into_one_app() {
+        let mut project = AppProject::new("loja");
+        project.add_screen("Cadastro");
+        let mut primeira = DesignDocument::new("TelaPrincipal");
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        botao.events.push(EventBinding {
+            source: botao.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("entrar_on_click".into()),
+            nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+        });
+        primeira.root.children.push(botao);
+        let mut segunda = DesignDocument::new("Cadastro");
+        segunda
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &primeira), ("Cadastro", &segunda)],
+            &CodegenConfig {
+                project_name: "loja".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&"src/screens/tela_principal.rs"));
+        assert!(paths.contains(&"src/screens/cadastro.rs"));
+        assert!(paths.contains(&"src/screens/mod.rs"));
+        assert!(!paths.contains(&"src/theme.rs"), "o tema vive na tela");
+        let main = content(&files, "src/main.rs");
+        assert!(main.contains("aether_runtime::run_project("));
+        assert!(main.contains("\"loja\""));
+        assert!(main.contains("(\"Cadastro\", screens::cadastro::screen),"));
+        assert!(content(&files, "src/screens/mod.rs").contains("pub mod cadastro;"));
+        // duas telas com botão "Entrar" não podem colidir no handlers.rs
+        let handlers = content(&files, "src/handlers.rs");
+        assert!(handlers.contains("pub fn entrar_on_click(app: &mut App)"));
+        assert!(handlers.contains("pub fn entrar_2_on_click(app: &mut App)"));
+        assert!(
+            content(&files, "src/screens/cadastro.rs").contains("entrar_2_on_click"),
+            "a segunda tela usa o próprio nome"
+        );
+        let primeira_rs = content(&files, "src/screens/tela_principal.rs");
+        assert!(primeira_rs.contains("pub fn screen() -> (Widget, StyleContext)"));
+        assert!(primeira_rs.contains("app.push(\"Cadastro\");"));
+    }
+
+    #[test]
+    fn generated_multi_screen_project_passes_cargo_check() {
+        use std::path::PathBuf;
+        use std::process::Command;
+        let mut project = AppProject::new("loja");
+        project.add_screen("Cadastro");
+        let mut primeira = DesignDocument::new("TelaPrincipal");
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        botao.events.push(EventBinding {
+            source: botao.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::CallFunction("entrar_on_click".into()),
+            nav: Some(aether_core::NavTarget::to("Cadastro", NavMode::Push)),
+        });
+        primeira.root.children.push(botao);
+        let mut segunda = DesignDocument::new("Cadastro");
+        let voltar = ComponentNode::new(ComponentType::Button).with_name("Voltar");
+        segunda.root.children.push(voltar);
+        segunda.styles.define("cartao", &["card", "p-4"]);
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = manifest
+            .parent()
+            .unwrap()
+            .join("aether-runtime")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let out_dir = std::env::temp_dir().join("aether-codegen-projeto");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &primeira), ("Cadastro", &segunda)],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: runtime,
+            },
+        )
+        .unwrap();
+        for file in &files {
+            let path = out_dir.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.content).unwrap();
+        }
+        let status = Command::new("cargo")
+            .args(["check", "--offline", "--quiet"])
+            .current_dir(&out_dir)
+            .env(
+                "CARGO_TARGET_DIR",
+                std::env::temp_dir().join("aether-codegen-projeto-target"),
+            )
+            .status()
+            .expect("cargo disponível");
+        assert!(status.success(), "o app multi-tela gerado não compila");
+    }
+
+    fn content(files: &[GeneratedFile], path: &str) -> String {
+        files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("faltou o arquivo gerado: {path}"))
+            .content
+            .clone()
+    }
 
     fn sample_doc() -> DesignDocument {
         let mut doc = DesignDocument::new("Tela Principal");
@@ -777,6 +1161,7 @@ mod tests {
             source: button.id,
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("aumentar".into()),
+            nav: None,
         });
         doc.root.children.push(button);
         let ui = ui_source(&doc);
@@ -978,6 +1363,7 @@ mod tests {
             source: switch.id,
             event_name: "onChange".into(),
             handler: EventHandler::CallFunction("avisar".into()),
+            nav: None,
         });
         bound.root.children.push(switch);
         let switch_id = bound.root.children[0].id;

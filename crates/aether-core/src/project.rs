@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::AetherError;
+use crate::{AetherError, ComponentNode, DesignDocument, NavMode, NavTarget};
 
 pub const PROJECT_VERSION: u32 = 1;
 pub const PROJECT_EXTENSION: &str = "aetherproj";
@@ -319,5 +319,48 @@ impl AppProject {
 impl Default for AppProject {
     fn default() -> Self {
         Self::new("AetherApp")
+    }
+}
+
+/// Uma ação do app com destino: componente, evento e para onde ele vai.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavFlow {
+    pub component: String,
+    pub event: String,
+    pub target: NavTarget,
+}
+
+/// Destinos declarados num documento, em ordem de árvore.
+pub fn nav_flows(doc: &DesignDocument) -> Vec<NavFlow> {
+    fn walk(node: &ComponentNode, out: &mut Vec<NavFlow>) {
+        for binding in &node.events {
+            if let Some(target) = &binding.nav {
+                out.push(NavFlow {
+                    component: node.name.clone().unwrap_or_default(),
+                    event: binding.event_name.clone(),
+                    target: target.clone(),
+                });
+            }
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&doc.root, &mut out);
+    out
+}
+
+impl AppProject {
+    /// Destinos que apontam para fora do projeto — o aviso que o designer
+    /// mostra antes de o app nascer com um botão quebrado.
+    pub fn dangling_navs<'a>(&self, flows: &'a [NavFlow]) -> Vec<&'a NavFlow> {
+        flows
+            .iter()
+            .filter(|flow| match flow.target.mode {
+                NavMode::Back => false,
+                _ => !self.contains(flow.target.screen.as_str()),
+            })
+            .collect()
     }
 }

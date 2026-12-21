@@ -115,6 +115,15 @@ struct ScreenState {
     handlers_dirty: bool,
 }
 
+/// Uma ação com destino de navegação, com a tela de onde ela sai.
+#[derive(Clone)]
+struct NavRow {
+    screen: String,
+    flow: aether_core::NavFlow,
+    /// `true` quando o destino não é nenhuma tela do projeto.
+    solto: bool,
+}
+
 /// O que o usuário pede clicando numa aba de tela.
 enum ScreenAction {
     Select(String),
@@ -144,6 +153,11 @@ struct AetherIde {
     /// Editando o nome de uma tela: (nome atual, texto do campo).
     renaming: Option<(String, String)>,
     confirm_delete_screen: Option<String>,
+    /// Janela "Navegação do app": o mapa de telas e de destinos.
+    nav_window: bool,
+    /// Última varredura de navegação, validade medida em quadros.
+    nav_snapshot: Vec<NavRow>,
+    nav_refresh: u64,
     jamais_salvo: bool,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
@@ -201,6 +215,9 @@ impl Default for AetherIde {
             stored: HashMap::new(),
             renaming: None,
             confirm_delete_screen: None,
+            nav_window: false,
+            nav_snapshot: Vec::new(),
+            nav_refresh: 0,
             jamais_salvo: true,
             file_dialog: None,
             confirm_new: false,
@@ -792,8 +809,7 @@ impl AetherIde {
         self.history = CommandHistory::new();
         self.inspector = ObjectInspector::default();
         self.canvas.cancel_gesture();
-        self.handlers_buffer = None;
-        self.handlers_dirty = false;
+        self.clear_handlers_buffer();
         self.jump_fn = None;
         self.style_gesture = None;
         self.clipboard.clear();
@@ -854,6 +870,115 @@ impl AetherIde {
             .to_path_buf()
     }
 
+    /// Com o manifesto, o `handlers.rs` é do app inteiro; sem ele cada documento
+    /// tem o seu, e a troca de tela precisa trocar o buffer junto.
+    fn shared_project(&self) -> bool {
+        !self.project_path.is_empty() || self.project.screens.len() > 1
+    }
+
+    /// Pasta do app gerado: `<projeto>_app` ao lado do manifesto. Sem manifesto e
+    /// com uma tela só continua sendo `<arquivo>_app` ao lado do `.aether`.
+    fn app_dir(&self) -> PathBuf {
+        if !self.shared_project() {
+            return project_dir(&self.file_path);
+        }
+        app_dir_of(&self.project.name, &self.project_folder())
+    }
+
+    /// Toda tela do projeto com o documento de cada uma: a da frente é a que está
+    /// em edição, as outras vêm do bolso da sessão ou do arquivo.
+    fn project_docs(&self) -> Vec<(String, DesignDocument)> {
+        let mut out = Vec::new();
+        for tela in &self.project.screens {
+            let nome = tela.name.clone();
+            let doc = if nome == self.screen_active {
+                self.doc.clone()
+            } else if let Some(estado) = self.stored.get(&nome) {
+                estado.doc.clone()
+            } else {
+                let caminho = self.screen_path(&nome);
+                let mut doc = load_document(Path::new(&caminho))
+                    .ok()
+                    .unwrap_or_else(|| DesignDocument::new(&nome));
+                doc.name = nome.clone();
+                doc
+            };
+            out.push((nome, doc));
+        }
+        out
+    }
+
+    /// As ações com destino do projeto inteiro, marcando as que apontam para fora.
+    fn nav_rows(&self) -> Vec<NavRow> {
+        let telas: Vec<&str> = self
+            .project
+            .screens
+            .iter()
+            .map(|tela| tela.name.as_str())
+            .collect();
+        let mut out = Vec::new();
+        for (screen, doc) in self.project_docs() {
+            for flow in aether_core::nav_flows(&doc) {
+                let solto = !matches!(flow.target.mode, aether_core::NavMode::Back)
+                    && !telas.contains(&flow.target.screen.as_str());
+                out.push(NavRow {
+                    screen: screen.clone(),
+                    flow,
+                    solto,
+                });
+            }
+        }
+        out
+    }
+
+    /// Abre o `handlers.rs` do app quando o projeto é multi-tela, o do documento
+    /// quando é uma tela só.
+    fn project_handlers_source(&self) -> String {
+        if !self.shared_project() {
+            return aether_codegen::handlers_source(&self.doc);
+        }
+        let docs = self.project_docs();
+        let telas: Vec<aether_codegen::ProjectScreen<'_>> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        aether_codegen::project_handlers_source(&telas)
+    }
+
+    /// Mescla o buffer com os stubs que o app inteiro precisa.
+    fn merge_handlers_buffer(&self, buffer: &str) -> String {
+        if !self.shared_project() {
+            return aether_codegen::merge_handlers(buffer, &self.doc);
+        }
+        let docs = self.project_docs();
+        let telas: Vec<aether_codegen::ProjectScreen<'_>> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        aether_codegen::merge_handlers_project(buffer, &telas)
+    }
+
+    /// As telas que uma ação pode alcançar: todas menos a que está na frente.
+    fn other_screens(&self) -> Vec<String> {
+        if self.project.screens.len() < 2 {
+            return Vec::new();
+        }
+        self.project
+            .screens
+            .iter()
+            .map(|tela| tela.name.clone())
+            .filter(|nome| *nome != self.screen_active)
+            .collect()
+    }
+
+    /// Um `handlers.rs` em edição não some quando você troca de aba.
+    fn clear_handlers_buffer(&mut self) {
+        if !self.shared_project() {
+            self.handlers_buffer = None;
+            self.handlers_dirty = false;
+        }
+    }
+
     fn screen_file(&self, nome: &str) -> String {
         self.project
             .file_of(nome)
@@ -871,6 +996,11 @@ impl AetherIde {
     /// Manda a tela ativa para o bolso, keyed pelo nome do projeto.
     fn stash_active(&mut self) {
         let nome = std::mem::take(&mut self.screen_active);
+        let bolso = if self.shared_project() {
+            (None, false)
+        } else {
+            (self.handlers_buffer.take(), self.handlers_dirty)
+        };
         self.stored.insert(
             nome,
             ScreenState {
@@ -878,8 +1008,8 @@ impl AetherIde {
                 saved: std::mem::take(&mut self.saved_document),
                 history: std::mem::take(&mut self.history),
                 file_path: std::mem::take(&mut self.file_path),
-                handlers: self.handlers_buffer.take(),
-                handlers_dirty: self.handlers_dirty,
+                handlers: bolso.0,
+                handlers_dirty: bolso.1,
             },
         );
     }
@@ -894,8 +1024,10 @@ impl AetherIde {
             self.saved_document = estado.saved;
             self.history = estado.history;
             self.file_path = estado.file_path;
-            self.handlers_buffer = estado.handlers;
-            self.handlers_dirty = estado.handlers_dirty;
+            if !self.shared_project() {
+                self.handlers_buffer = estado.handlers;
+                self.handlers_dirty = estado.handlers_dirty;
+            }
             return;
         }
         let caminho = self.screen_path(nome);
@@ -907,8 +1039,7 @@ impl AetherIde {
         self.saved_document = self.doc.to_ron().unwrap_or_default();
         self.file_path = caminho;
         self.history = CommandHistory::new();
-        self.handlers_buffer = None;
-        self.handlers_dirty = false;
+        self.clear_handlers_buffer();
     }
 
     /// O que é por tela e não pode atravessar a troca: seleção, arrasto em curso,
@@ -955,8 +1086,7 @@ impl AetherIde {
         self.saved_document = self.doc.to_ron().unwrap_or_default();
         self.file_path = self.screen_path(&nome);
         self.history = CommandHistory::new();
-        self.handlers_buffer = None;
-        self.handlers_dirty = false;
+        self.clear_handlers_buffer();
         self.reset_screen_editors();
         self.message = format!(
             "Tela {nome} criada — Ctrl+S grava em {}",
@@ -984,8 +1114,7 @@ impl AetherIde {
         self.saved_document = self.doc.to_ron().unwrap_or_default();
         self.file_path = self.screen_path(&novo);
         self.history = CommandHistory::new();
-        self.handlers_buffer = None;
-        self.handlers_dirty = false;
+        self.clear_handlers_buffer();
         self.reset_screen_editors();
         self.message = format!("Tela {novo} duplicada de {nome}");
         Some(novo)
@@ -1310,6 +1439,163 @@ impl AetherIde {
         }
     }
 
+    /// O mapa de navegação do app: cada tela, cada ação que troca de tela e para
+    /// onde ela vai. Destino fora do projeto aparece marcado — é o "Form not found"
+    /// do Delphi, porém visto antes de rodar.
+    fn show_nav_window(&mut self, ctx: &egui::Context) {
+        if !self.nav_window {
+            return;
+        }
+        if self.quadro >= self.nav_refresh {
+            self.nav_refresh = self.quadro + 24;
+            self.nav_snapshot = self.nav_rows();
+        }
+        let inicial = self.project.start.clone();
+        let nomes: Vec<String> = self
+            .project
+            .screens
+            .iter()
+            .map(|tela| tela.name.clone())
+            .collect();
+        let linhas = self.nav_snapshot.clone();
+        let mut vistos: HashSet<String> = HashSet::new();
+        let soltos: Vec<String> = linhas
+            .iter()
+            .filter(|linha| linha.solto)
+            .map(|linha| linha.flow.target.screen.clone())
+            .filter(|nome| vistos.insert(nome.clone()))
+            .collect();
+        let mut aberto = true;
+        egui::Window::new(format!("Navegação do app — {}", self.project.name))
+            .id(egui::Id::new("nav_window"))
+            .default_size([640.0, 460.0])
+            .open(&mut aberto)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} ações mudam de tela · tela inicial {inicial}",
+                        linhas.len()
+                    ))
+                    .size(11.5)
+                    .color(MUTED),
+                );
+                if nomes.len() < 2 {
+                    ui.label(
+                        RichText::new(
+                            "Um app com uma tela só não tem para onde ir: use Projeto › Nova tela.",
+                        )
+                        .size(11.5)
+                        .color(ACCENT),
+                    );
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for nome in &nomes {
+                            let aqui: Vec<&NavRow> = linhas
+                                .iter()
+                                .filter(|linha| &linha.screen == nome)
+                                .collect();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{nome}{}",
+                                    if nome == &inicial { " · inicial" } else { "" }
+                                ))
+                                .strong()
+                                .size(12.5),
+                            );
+                            if aqui.is_empty() {
+                                ui.label(
+                                    RichText::new("nenhuma ação troca de tela")
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                                continue;
+                            }
+                            for linha in aqui {
+                                let modo = match linha.flow.target.mode {
+                                    aether_core::NavMode::Back => "volta para",
+                                    aether_core::NavMode::Replace => "troca por",
+                                    aether_core::NavMode::Push => "empilha",
+                                };
+                                let destino = match linha.flow.target.mode {
+                                    aether_core::NavMode::Back => "a tela anterior".to_string(),
+                                    _ => linha.flow.target.screen.clone(),
+                                };
+                                let origem = if linha.flow.component.is_empty() {
+                                    "componente sem nome"
+                                } else {
+                                    linha.flow.component.as_str()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if linha.solto { "⚠" } else { "·" })
+                                            .size(12.0)
+                                            .color(if linha.solto { ACCENT } else { MUTED }),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {} {modo} {destino}",
+                                            origem, linha.flow.event
+                                        ))
+                                        .size(11.5)
+                                        .color(TEXT),
+                                    );
+                                    if linha.solto {
+                                        ui.label(
+                                            RichText::new("fora do projeto")
+                                                .size(10.5)
+                                                .color(ACCENT),
+                                        );
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                if !soltos.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Destinos que ainda não são tela do projeto:")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        for nome in &soltos {
+                            if ui
+                                .button(format!("Criar {nome}"))
+                                .on_hover_text("Cria a tela que estas ações procuram.")
+                                .clicked()
+                            {
+                                self.add_screen(nome);
+                                self.nav_refresh = 0;
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Gerar o app     Ctrl+G")
+                        .on_hover_text("Escreve o app inteiro: um módulo por tela.")
+                        .clicked()
+                    {
+                        self.generate_project();
+                        self.nav_refresh = 0;
+                    }
+                    if ui
+                        .button("Rodar     F5")
+                        .on_hover_text("Abre o app com todas as telas no runtime nativo.")
+                        .clicked()
+                    {
+                        self.run_project();
+                    }
+                });
+            });
+        self.nav_window = aberto;
+    }
+
     /// O app gerado pode ser fechado pelo usuário; aqui o IDE percebe e libera o "Parar".
     fn poll_run(&mut self) {
         let vivo = self
@@ -1328,7 +1614,7 @@ impl AetherIde {
         if self.message.starts_with("Não foi possível gerar") {
             return;
         }
-        let dir = project_dir(&self.file_path);
+        let dir = self.app_dir();
         if !dir.join("Cargo.toml").exists() {
             self.message = format!(
                 "Projeto gerado não encontrado em {} — salve o documento primeiro.",
@@ -1376,14 +1662,24 @@ impl AetherIde {
         self.flush_inspector();
         self.flush_style_gesture();
         let override_handlers = self.handlers_buffer.clone();
-        match write_project(
-            &self.doc,
-            &project_dir(&self.file_path),
-            override_handlers.as_deref(),
-        ) {
+        let dir = self.app_dir();
+        let docs = self.project_docs();
+        let telas: Vec<aether_codegen::ProjectScreen<'_>> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        let gerado = if self.shared_project() {
+            write_project_app(&self.project, &telas, &dir, override_handlers.as_deref())
+        } else if let Some((_, doc)) = docs.first() {
+            write_project(doc, &dir, override_handlers.as_deref())
+        } else {
+            Err("o projeto não tem nenhuma tela".into())
+        };
+        match gerado {
             Ok((message, merged_handlers)) => {
-                self.message = if self.project.screens.len() > 1 {
-                    format!("{message} · uma tela por app até a navegação chegar")
+                let soltas = self.nav_rows().iter().filter(|linha| linha.solto).count();
+                self.message = if soltas > 0 {
+                    format!("{message} · {soltas} ações apontam tela fora do projeto")
                 } else {
                     message
                 };
@@ -1412,10 +1708,10 @@ impl AetherIde {
         if self.handlers_dirty {
             return;
         }
-        let path = project_dir(&self.file_path).join("src").join("handlers.rs");
+        let path = self.app_dir().join("src").join("handlers.rs");
         self.handlers_buffer = Some(match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(_) => aether_codegen::handlers_source(&self.doc),
+            Err(_) => self.project_handlers_source(),
         });
     }
 
@@ -1466,6 +1762,7 @@ impl AetherIde {
             source: id,
             event_name: event.to_string(),
             handler: EventHandler::CallFunction(name.to_string()),
+            nav: None,
         });
         self.history.execute(
             Box::new(UpdateComponentCommand::new(updated)),
@@ -1477,12 +1774,12 @@ impl AetherIde {
         let Some(buffer) = self.handlers_buffer.clone() else {
             return;
         };
-        let dir = project_dir(&self.file_path);
+        let dir = self.app_dir();
         if !dir.join("src").exists() {
             self.message = "Gere o projeto antes (Ctrl+G) para salvar handlers.rs.".into();
             return;
         }
-        let merged = aether_codegen::merge_handlers(&buffer, &self.doc);
+        let merged = self.merge_handlers_buffer(&buffer);
         match std::fs::write(dir.join("src").join("handlers.rs"), &merged) {
             Ok(()) => {
                 self.handlers_buffer = Some(merged);
@@ -2244,6 +2541,127 @@ fn write_project(
     ))
 }
 
+/// Pasta do app gerado a partir do nome do projeto e da pasta onde ele mora.
+/// O sufixo `_app` é o mesmo de [`project_dir`], para o `rodar.bat` achar os dois.
+fn app_dir_of(nome: &str, pasta: &Path) -> PathBuf {
+    let stem = aether_codegen::snake_case(nome);
+    let name = if stem.to_lowercase().ends_with("_app") {
+        stem
+    } else {
+        format!("{stem}_app")
+    };
+    pasta.join(name)
+}
+
+/// Escreve o app multi-tela: `Cargo.toml`, um `main.rs` com o registro de telas,
+/// um módulo por form e o `handlers.rs` do usuário — mesclado, nunca reescrito.
+/// Retorna a mensagem e o conteúdo final de `handlers.rs` quando existia base.
+fn write_project_app(
+    project: &AppProject,
+    screens: &[aether_codegen::ProjectScreen<'_>],
+    dir: &Path,
+    handlers_override: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let config = aether_codegen::CodegenConfig {
+        project_name: aether_codegen::snake_case(&project.name),
+        runtime_path: runtime_path(),
+    };
+    let files = aether_codegen::generate_project(project, screens, &config)?;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let mut handlers_merged = false;
+    let mut handlers_out: Option<String> = None;
+    for file in &files {
+        let path = dir.join(&file.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let content = if file.path == "src/handlers.rs" {
+            let base = match handlers_override {
+                Some(text) => Some(text.to_string()),
+                None if path.exists() => {
+                    Some(std::fs::read_to_string(&path).map_err(|error| error.to_string())?)
+                }
+                None => None,
+            };
+            match base {
+                Some(existing) => {
+                    let merged = aether_codegen::merge_handlers_project(&existing, screens);
+                    handlers_merged = merged != existing;
+                    handlers_out = Some(merged.clone());
+                    merged
+                }
+                None => file.content.clone(),
+            }
+        } else {
+            file.content.clone()
+        };
+        std::fs::write(&path, content).map_err(|error| error.to_string())?;
+    }
+    Ok((
+        format!(
+            "{} arquivos do app gerados em {}{}",
+            files.len(),
+            dir.display(),
+            if handlers_merged {
+                " · handlers.rs mesclado"
+            } else {
+                ""
+            }
+        ),
+        handlers_out,
+    ))
+}
+
+/// `aether-ide --gerar loja.aetherproj`: o app inteiro, com uma tela por módulo.
+/// As telas que não estão abertas no IDE vêm do arquivo indicado pelo manifesto.
+fn generate_manifesto(path: &str) -> Cli {
+    let texto = match std::fs::read_to_string(path) {
+        Ok(texto) => texto,
+        Err(error) => {
+            eprintln!("Não foi possível abrir {path}: {error}");
+            return Cli::Exit(1);
+        }
+    };
+    let project = match AppProject::from_ron(&texto) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("Projeto inválido: {error}");
+            return Cli::Exit(1);
+        }
+    };
+    let pasta = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut docs = Vec::new();
+    for tela in &project.screens {
+        let caminho = pasta.join(&tela.file);
+        let mut doc = match load_document(&caminho) {
+            Ok(doc) => doc,
+            Err(error) => {
+                eprintln!("{}: {error}", caminho.display());
+                return Cli::Exit(1);
+            }
+        };
+        doc.name = tela.name.clone();
+        docs.push((tela.name.clone(), doc));
+    }
+    let screens: Vec<aether_codegen::ProjectScreen<'_>> = docs
+        .iter()
+        .map(|(nome, doc)| (nome.as_str(), doc))
+        .collect();
+    match write_project_app(&project, &screens, &app_dir_of(&project.name, pasta), None) {
+        Ok((message, _)) => {
+            println!("{message}");
+            Cli::Exit(0)
+        }
+        Err(error) => {
+            eprintln!("Não foi possível gerar o app: {error}");
+            Cli::Exit(1)
+        }
+    }
+}
+
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quadro += 1;
@@ -2484,6 +2902,18 @@ impl eframe::App for AetherIde {
                                     self.set_start_screen(&nome);
                                     ui.close_menu();
                                 }
+                            }
+                            ui.separator();
+                            if ui
+                                .button("Navegação do app…")
+                                .on_hover_text(
+                                    "Mapa de telas: para onde cada ação vai e o que está sem destino",
+                                )
+                                .clicked()
+                            {
+                                self.nav_window = true;
+                                self.nav_refresh = 0;
+                                ui.close_menu();
                             }
                             ui.separator();
                             if ui
@@ -2852,6 +3282,7 @@ impl eframe::App for AetherIde {
                         .primary()
                         .and_then(|id| self.doc.root.find(id));
                     let updates = {
+                        self.inspector.screens = self.other_screens();
                         let hints = aether_inspector::StyleHints::new(&self.doc);
                         self.inspector.draw(ui, node, is_root, &hints)
                     };
@@ -3022,6 +3453,7 @@ impl eframe::App for AetherIde {
         self.show_screen_windows(ctx);
         self.show_theme_window(ctx);
         self.show_styles_window(ctx);
+        self.show_nav_window(ctx);
         if self.code_window {
             let mut open = true;
             egui::Window::new(format!("Código — {}", self.doc.name))
@@ -3378,17 +3810,13 @@ fn cli_action(args: &[String]) -> Cli {
     if !generate {
         return Cli::Window(Some(path));
     }
-    // Um `.aetherproj` ainda gera uma tela por vez: a união das telas num app só
-    // chega junto com a navegação.
-
+    // Um `.aetherproj` gera o app inteiro: um módulo por tela e o registro que o
+    // `app.goto`, `app.push` e `app.back` consultam em tempo de execução.
     if Path::new(&path)
         .extension()
         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("aetherproj"))
     {
-        eprintln!(
-            "O manifesto ainda não gera: aponte o --gerar para o .aether da tela que você quer."
-        );
-        return Cli::Exit(2);
+        return generate_manifesto(&path);
     }
     let doc = match load_document(Path::new(&path)) {
         Ok(doc) => doc,
@@ -3412,7 +3840,7 @@ fn cli_action(args: &[String]) -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_core::{AddComponentCommand, ComponentType};
+    use aether_core::{AddComponentCommand, ComponentType, NavMode, NavTarget};
 
     #[test]
     fn copiar_e_colar_preservam_arvore_e_unem_nomes_ids() {
@@ -3422,7 +3850,8 @@ mod tests {
         botao.events.push(EventBinding {
             source: grupo.id,
             event_name: "onClick".into(),
-            handler: EventHandler::NavigateTo("outra".into()),
+            handler: EventHandler::CallFunction("ok".into()),
+            nav: Some(NavTarget::to("Cadastro", NavMode::Push)),
         });
         grupo.children.push(botao);
         let id_grupo = grupo.id;
@@ -3799,9 +4228,12 @@ mod tests {
     }
 
     #[test]
-    fn gerar_duas_telas_do_projeto_nao_aponta_para_o_manifesto() {
+    fn gerar_manifesto_inexistente_falha_sem_abrir_janela() {
         let args = vec!["--gerar".to_string(), "loja.aetherproj".to_string()];
-        assert!(matches!(cli_action(&args), Cli::Exit(2)));
+        assert!(
+            matches!(cli_action(&args), Cli::Exit(1)),
+            "manifesto ausente é erro, não janela"
+        );
     }
 
     #[test]
@@ -4040,6 +4472,205 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Projeto de duas telas com navegação declarada: ir para Cadastro e voltar.
+    fn two_screen_project() -> (AppProject, Vec<(String, DesignDocument)>) {
+        let mut project = AppProject::new("loja");
+        project.add_screen("Cadastro");
+        let mut primeira = DesignDocument::new("TelaPrincipal");
+        let mut entrar = ComponentNode::new(ComponentType::Button).with_name("Entrar");
+        entrar.events.push(aether_core::EventBinding {
+            source: entrar.id,
+            event_name: "onClick".into(),
+            handler: aether_core::EventHandler::CallFunction("entrar_on_click".into()),
+            nav: Some(aether_core::NavTarget::to(
+                "Cadastro",
+                aether_core::NavMode::Push,
+            )),
+        });
+        primeira.root.children.push(entrar);
+        let mut segunda = DesignDocument::new("Cadastro");
+        let mut voltar = ComponentNode::new(ComponentType::Button).with_name("Voltar");
+        voltar.events.push(aether_core::EventBinding {
+            source: voltar.id,
+            event_name: "onClick".into(),
+            handler: aether_core::EventHandler::CallFunction("voltar_on_click".into()),
+            nav: Some(aether_core::NavTarget::back()),
+        });
+        segunda.root.children.push(voltar);
+        (
+            project,
+            vec![
+                ("TelaPrincipal".to_string(), primeira),
+                ("Cadastro".to_string(), segunda),
+            ],
+        )
+    }
+
+    #[test]
+    fn app_dir_do_manifesto_fica_ao_lado_do_projeto() {
+        let mut app = AetherIde::default();
+        assert_eq!(
+            app.app_dir().to_string_lossy().replace('\\', "/"),
+            "tela_app",
+            "documento sozinho gera na pasta de sempre"
+        );
+        let mut projeto = AppProject::new("Loja Doce");
+        projeto.add_screen("Cadastro");
+        app.project = projeto;
+        app.project_path = "C:/work/loja.aetherproj".into();
+        let dir = app.app_dir();
+        assert_eq!(dir.file_name().unwrap(), "loja_doce_app");
+        assert_eq!(dir.parent().unwrap(), Path::new("C:/work"));
+    }
+
+    #[test]
+    fn trocar_de_tela_num_projeto_mantem_o_handlers_em_edicao() {
+        let mut app = AetherIde::default();
+        let mut projeto = AppProject::new("loja");
+        projeto.add_screen("Cadastro");
+        app.project = projeto;
+        app.project_path = "C:/work/loja.aetherproj".into();
+        app.screen_active = "TelaPrincipal".into();
+        app.handlers_buffer = Some("pub fn minha_ajuda() {}".into());
+        app.handlers_dirty = true;
+        app.stash_active();
+        app.adopt_screen("Cadastro");
+        assert_eq!(
+            app.handlers_buffer.as_deref(),
+            Some("pub fn minha_ajuda() {}"),
+            "o handlers.rs é do app, não da aba"
+        );
+        assert!(app.handlers_dirty, "continua sujo onde estava");
+        app.project = AppProject::new("solo");
+        app.project_path = String::new();
+        app.stash_active();
+        app.adopt_screen("Outra");
+        assert!(
+            app.handlers_buffer.is_none(),
+            "documento sozinho volta a ter handlers por tela"
+        );
+    }
+
+    #[test]
+    fn o_mapa_de_navegacao_marca_o_destino_fora_do_projeto() {
+        let mut app = AetherIde::default();
+        let mut projeto = AppProject::new("loja");
+        projeto.add_screen("Cadastro");
+        app.project = projeto;
+        app.project_path = "C:/work/loja.aetherproj".into();
+        app.screen_active = "TelaPrincipal".into();
+        app.doc = DesignDocument::new("TelaPrincipal");
+        for (nome, destino) in [("Entrar", "Cadastro"), ("Fantasma", "Sumiu")] {
+            let mut botao = ComponentNode::new(ComponentType::Button).with_name(nome);
+            botao.events.push(aether_core::EventBinding {
+                source: botao.id,
+                event_name: "onClick".into(),
+                handler: aether_core::EventHandler::CallFunction("qualquer".into()),
+                nav: Some(aether_core::NavTarget::to(
+                    destino,
+                    aether_core::NavMode::Replace,
+                )),
+            });
+            app.doc.root.children.push(botao);
+        }
+        let linhas = app.nav_rows();
+        assert_eq!(linhas.len(), 2, "as duas ações aparecem no mapa");
+        assert_eq!(
+            linhas.iter().filter(|linha| linha.solto).count(),
+            1,
+            "só o destino inexistente está solto"
+        );
+        assert_eq!(
+            linhas
+                .iter()
+                .find(|linha| linha.solto)
+                .unwrap()
+                .flow
+                .component,
+            "Fantasma"
+        );
+        assert_eq!(app.other_screens(), vec!["Cadastro".to_string()]);
+    }
+
+    #[test]
+    fn write_project_app_gera_o_registro_e_preserva_o_codigo_do_usuario() {
+        let (project, mut docs) = two_screen_project();
+        let telas: Vec<(&str, &DesignDocument)> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        let dir = std::env::temp_dir().join(format!("aether-ide-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (message, _) = write_project_app(&project, &telas, &dir, None).unwrap();
+        assert!(message.contains("arquivos do app gerados"), "{message}");
+        let main = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
+        assert!(main.contains("aether_runtime::run_project(\"loja\", \"TelaPrincipal\""));
+        assert!(main.contains("(\"Cadastro\", screens::cadastro::screen),"));
+        let modulos = std::fs::read_to_string(dir.join("src/screens/mod.rs")).unwrap();
+        assert!(modulos.contains("pub mod cadastro;"));
+        assert!(dir.join("src/screens/tela_principal.rs").exists());
+        assert!(
+            !dir.join("src/ui.rs").exists(),
+            "o app multi-tela não tem ui.rs de uma tela só"
+        );
+        let handlers = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
+        assert!(handlers.contains("pub fn entrar_on_click(app: &mut App)"));
+        assert!(handlers.contains("pub fn voltar_on_click(app: &mut App)"));
+        let editado = handlers.replace(
+            "pub fn entrar_on_click(app: &mut App) {",
+            "pub fn minha_ajuda() {}\n\npub fn entrar_on_click(app: &mut App) {",
+        );
+        std::fs::write(dir.join("src/handlers.rs"), &editado).unwrap();
+        docs[0]
+            .1
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Switch).with_name("Alertas"));
+        let novas: Vec<(&str, &DesignDocument)> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        let (message, merged_out) = write_project_app(&project, &novas, &dir, None).unwrap();
+        assert!(message.contains("handlers.rs mesclado"), "{message}");
+        let merged = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
+        assert!(merged.contains("pub fn minha_ajuda() {}"));
+        assert!(merged.contains("pub fn alertas_on_change(app: &mut App)"));
+        assert_eq!(merged_out.as_deref(), Some(merged.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cli_do_manifesto_gera_o_app_inteiro() {
+        let (project, docs) = two_screen_project();
+        let dir = std::env::temp_dir().join(format!("aether-ide-appcli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("loja.aetherproj"), project.to_ron().unwrap()).unwrap();
+        for (nome, doc) in &docs {
+            let arquivo = project
+                .screens
+                .iter()
+                .find(|tela| &tela.name == nome)
+                .unwrap()
+                .file
+                .clone();
+            std::fs::write(dir.join(arquivo), doc.to_ron().unwrap()).unwrap();
+        }
+        let manifesto = dir.join("loja.aetherproj").display().to_string();
+        assert!(
+            matches!(cli_action(&["--gerar".into(), manifesto]), Cli::Exit(0)),
+            "o manifesto gera o app sem abrir janela"
+        );
+        let app = dir.join("loja_app");
+        let main = std::fs::read_to_string(app.join("src/main.rs")).unwrap();
+        assert!(main.contains("aether_runtime::run_project("));
+        let modulos = std::fs::read_to_string(app.join("src/screens/mod.rs")).unwrap();
+        assert!(modulos.contains("pub mod cadastro;"));
+        let tela = std::fs::read_to_string(app.join("src/screens/tela_principal.rs")).unwrap();
+        assert!(tela.contains("app.push(\"Cadastro\");"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn write_project_generates_files_and_preserves_user_handlers() {
         let mut doc = DesignDocument::new("Tela Teste");
@@ -4048,6 +4679,7 @@ mod tests {
             source: button.id,
             event_name: "onClick".into(),
             handler: aether_core::EventHandler::CallFunction("custom_click".into()),
+            nav: None,
         });
         doc.root.children.push(button);
         let dir = std::env::temp_dir().join(format!("aether-ide-gen-{}", std::process::id()));

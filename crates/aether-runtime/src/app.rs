@@ -1,11 +1,27 @@
 use std::collections::HashMap;
 
-use crate::{state::ComponentState, widget::Widget};
+use crate::{state::ComponentState, style::StyleContext, widget::Widget};
+
+/// Fábrica de uma tela do app: a árvore pronta + os tokens do documento dela.
+/// O `main.rs` gerado entrega uma lista dessas para o runtime abrir o projeto.
+pub type ScreenFn = fn() -> (Widget, StyleContext);
+
+/// Troca de tela pedida por um handler e atendida pelo Runner no mesmo frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavAction {
+    /// Mostra a tela no lugar da atual.
+    Goto(String),
+    /// Mostra a tela guardando a atual no histórico.
+    Push(String),
+    /// Desempilha para a tela de onde veio.
+    Back,
+}
 
 /// Handle passado aos handlers do usuário durante a execução da tela.
 pub struct App {
     pub(crate) state: HashMap<String, ComponentState>,
     pub(crate) message: Option<String>,
+    pub(crate) nav: Option<NavAction>,
 }
 
 impl App {
@@ -13,6 +29,7 @@ impl App {
         Self {
             state,
             message: None,
+            nav: None,
         }
     }
 
@@ -52,6 +69,26 @@ impl App {
         self.entry(name).selected = index;
     }
 
+    /// Troca para outra tela do projeto, sem guardar a atual.
+    pub fn goto(&mut self, screen: &str) {
+        self.nav = Some(NavAction::Goto(screen.to_string()));
+    }
+
+    /// Mostra outra tela guardando a atual: [`App::back`] volta para ela.
+    pub fn push(&mut self, screen: &str) {
+        self.nav = Some(NavAction::Push(screen.to_string()));
+    }
+
+    /// Desempilha para a tela anterior do histórico.
+    pub fn back(&mut self) {
+        self.nav = Some(NavAction::Back);
+    }
+
+    /// Tela pedida pelo handler, se houver.
+    pub fn nav_request(&self) -> Option<&NavAction> {
+        self.nav.as_ref()
+    }
+
     /// Mostra uma mensagem temporária na barra inferior da tela.
     pub fn message(&mut self, text: &str) {
         self.message = Some(text.to_string());
@@ -89,9 +126,32 @@ pub fn run_styled(title: &str, root: crate::widget::Widget, context: &crate::sty
     crate::gpu::run_styled(title, root, context);
 }
 
+/// Abre a janela com o app inteiro do projeto: todas as telas e a
+/// navegação entre elas. Chamado pelo `main.rs` gerado de um `.aetherproj`.
+pub fn run_project(title: &str, start: &str, screens: &[(&str, ScreenFn)]) {
+    crate::gpu::run_project(title, start, screens);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o_handler_pode_pedir_navegacao() {
+        let mut app = App::new(HashMap::new());
+        app.push("Cadastro");
+        assert_eq!(
+            app.nav_request(),
+            Some(&NavAction::Push("Cadastro".to_string()))
+        );
+        app.back();
+        assert_eq!(app.nav_request(), Some(&NavAction::Back));
+        app.goto("TelaPrincipal");
+        assert_eq!(
+            app.nav_request(),
+            Some(&NavAction::Goto("TelaPrincipal".to_string()))
+        );
+    }
 
     #[test]
     fn app_state_roundtrip_and_message() {
