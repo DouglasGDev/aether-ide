@@ -244,18 +244,30 @@ pub struct EventBinding {
     pub source: ComponentId,
     pub event_name: String,        // "onClick", "onChange", "onSubmit"
     pub handler: EventHandler,
+    /// Fase 19: o destino mora no vínculo, não no handler — assim o mesmo clique
+    /// roda o Rust do usuário *e* troca de tela.
+    pub nav: Option<NavTarget>,
+}
+
+/// Para onde a ação vai; `screen` fica vazia quando `mode == Back`.
+pub struct NavTarget {
+    pub screen: String,
+    pub mode: NavMode,             // Replace | Push | Back
 }
 
 pub enum EventHandler {
     RustCode(String),              // Código Rust inline
-    NavigateTo(String),            // Navegação entre telas
     SetProperty(ComponentId, String, PropertyValue),
     CallFunction(String),          // Chama função definida pelo usuário
 }
 ```
 
-**O que é maduro:** O modelo de eventos é straightforward.
-**O que precisa construir:** Integração com o codegen (gerar o handler Rust).
+**O que é maduro:** O modelo de eventos é straightforward e, desde a Fase 19, ligado ao
+codegen (`.on_click(crate::handlers::x)` e, com `nav`, o callback que chama o handler e faz
+`app.goto`/`app.push`/`app.back`) e ao runtime (`App::{goto,push,back}` com a pilha de telas
+de `run_project`).
+**O que precisa construir:** navegação condicional — abrir a tela só quando o handler do
+usuário autorizar.
 
 #### E) Code Generator
 
@@ -436,6 +448,33 @@ aether/
 - Animações (property animation com easing)
 - Themes / Design tokens
 - Accessibility (TalkBack/VoiceOver via platform APIs)
+
+### Fase 20 — Fontes de dados e conectores (estilo Delphi `TDataSource`)
+
+**Objetivo:** uma tela declara de onde vêm seus dados e o componente sabe em qual campo ele escreve.
+
+1. **aether-core/`data.rs`:** `DataSource { nome, kind, columns, ligacao }` com `Column { nome, tipo }`
+   (Texto | Inteiro | Decimal | Data | Booleano). O documento guarda só o **esquema + a descrição da
+   conexão**, nunca senha; segredo fica em variável de ambiente referenciada por nome.
+2. **aether-data (novo crate, embaixo do runtime):** `Dataset` tipado com cursor vivo
+   (`first/prev/next/last`, `edit/post/apply`), filtro e ordenação, e notificação que pede repaint —
+   o mesmo papel do `TDataSource` no Delphi.
+3. **Conectores por feature:** `sqlite` (`rusqlite`, bundled — zero servidor, casa com app desktop),
+   `csv`/`json` (arquivo local, `serde`), `http` (REST, `reqwest` + `tokio` atrás de feature para o
+   runtime nativo continuar leve). A origem "tabela do manifesto" permite dados fixos no próprio design.
+4. **Ligação componente↔campo:** propriedade `dataField` nos componentes de dados (Text, TextInput,
+   CheckBox, ComboBox, ListView); o inspetor mostra a aba **Dados** com as colunas da fonte escolhida.
+5. **Codegen:** `src/data.rs` gerado com a declaração das fontes e um `connect()`; `ui.rs` ganha
+   `.bind("pedido.cliente")`. O contrato de `handlers.rs` segue intacto — o Rust do usuário chama
+   `crate::data::pedidos().edit()` e decide quando postar.
+6. **IDE:** painel **Dados** (esquema, primeiras linhas, "usar em…" liga a seleção ao campo) e o
+   manifesto `.aetherproj` grava as fontes junto com a lista de telas.
+
+**Entregável:** app multi-tela gerado que lista linhas de um SQLite/CSV real, navega pelo cursor e
+grava a edição ao clicar em Salvar.
+
+**Nível de risco:** Médio. O cursor e a repaint são nossos; os conectores são crates maduras. REST
+em runtime nativo é o item com mais arestas (bloqueio de thread) e pode entrar depois do SQLite.
 
 ---
 
@@ -623,7 +662,7 @@ objc2-ui-kit = "0.2"
 - **State management avançado** — como o app gerado gerencia estado complexo (MVVM, signals, etc.)
 - **Hot reload** — recarregar o design sem recompilar o app
 - **Componentes customizados** — como o usuário cria e registra widgets próprios
-- **Data binding** — conectar dados (API, banco) aos componentes visuais
+- **Data binding** — conectar dados (API, banco) aos componentes visuais — desenhado na Fase 20 (§5)
 - **Debugging/inspecting** o app gerado em runtime
 - **Testes automatizados** do app gerado
 
