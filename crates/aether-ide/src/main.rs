@@ -1,8 +1,8 @@
 use aether_core::{
     AlignOp, BatchCommand, Color, CommandHistory, ComponentId, ComponentNode, ComponentType,
     DesignDocument, EventBinding, EventHandler, RemoveComponentCommand, ResolvedStyle, Shadow,
-    StyleResolver, StyleSheet, Theme, ThemeMode, UpdateComponentCommand, apply_align,
-    effective_size,
+    StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode, UpdateComponentCommand,
+    UpdateStyleDocCommand, apply_align, effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -125,6 +125,26 @@ struct AetherIde {
     theme_tab: ThemeTab,
     theme_reset_confirm: bool,
     styles_window: bool,
+    style_gesture: Option<StyleGesture>,
+    quadro: u64,
+}
+
+/// Camada do documento que um editor de estilo está tocando.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleLayer {
+    Theme,
+    Styles,
+    Mode,
+}
+
+/// Edição em andamento nas janelas de Tema/Estilos. O slider dispara `changed()`
+/// a cada quadro do arrasto; o IDE guarda o instantâneo do início e empilha um
+/// único undo quando o autor para de mexer, fecha o editor ou salva.
+struct StyleGesture {
+    chave: String,
+    descricao: String,
+    antes: StyleSnapshot,
+    quadro: u64,
 }
 
 impl Default for AetherIde {
@@ -152,6 +172,8 @@ impl Default for AetherIde {
             theme_tab: ThemeTab::Colors,
             theme_reset_confirm: false,
             styles_window: false,
+            style_gesture: None,
+            quadro: 0,
         }
     }
 }
@@ -318,6 +340,7 @@ impl AetherIde {
                                     return;
                                 }
                                 self.flush_inspector();
+                                self.flush_style_gesture();
                                 let result = self.doc.validate().and_then(|()| {
                                     self.doc.to_ron().map_err(aether_core::AetherError::from)
                                 });
@@ -371,6 +394,7 @@ impl AetherIde {
                 self.handlers_buffer = None;
                 self.handlers_dirty = false;
                 self.jump_fn = None;
+                self.style_gesture = None;
                 self.file_path = path.to_string();
                 self.message = format!("Projeto aberto: {}", self.file_path);
                 true
@@ -384,6 +408,7 @@ impl AetherIde {
 
     fn generate_project(&mut self) {
         self.flush_inspector();
+        self.flush_style_gesture();
         let override_handlers = self.handlers_buffer.clone();
         match write_project(
             &self.doc,
@@ -500,6 +525,80 @@ impl AetherIde {
         }
     }
 
+    /// Undo/redo passam pelo mesmo candado: um gesto de tema em aberto vira passo
+    /// de histórico antes de a pilha se mexer, senão a ordem ficaria trocada.
+    fn undo_step(&mut self) {
+        self.flush_style_gesture();
+        self.history.undo(&mut self.doc);
+    }
+
+    fn redo_step(&mut self) {
+        self.flush_style_gesture();
+        self.history.redo(&mut self.doc);
+    }
+
+    fn snapshot(&self, layer: StyleLayer) -> StyleSnapshot {
+        match layer {
+            StyleLayer::Theme => StyleSnapshot::Theme(self.doc.theme.clone()),
+            StyleLayer::Styles => StyleSnapshot::Styles(self.doc.styles.clone()),
+            StyleLayer::Mode => StyleSnapshot::Mode(self.doc.mode),
+        }
+    }
+
+    /// Marca que este quadro mexeu no token `chave` da camada `layer`. Chave
+    /// repetida mantém o instantâneo original; chave nova fecha o gesto anterior.
+    fn style_touch(&mut self, layer: StyleLayer, chave: &str, descricao: &str) {
+        if let Some(gesto) = &mut self.style_gesture
+            && gesto.chave == chave
+        {
+            gesto.quadro = self.quadro;
+            return;
+        }
+        self.flush_style_gesture();
+        self.style_gesture = Some(StyleGesture {
+            chave: chave.to_string(),
+            descricao: descricao.to_string(),
+            antes: self.snapshot(layer),
+            quadro: self.quadro,
+        });
+    }
+
+    /// Ação discreta (derivar tema, apagar grupo, +token): um passo de undo na hora.
+    fn style_step(&mut self, layer: StyleLayer, antes: StyleSnapshot, descricao: &str) {
+        self.flush_style_gesture();
+        let depois = self.snapshot(layer);
+        if antes == depois {
+            return;
+        }
+        self.history.execute(
+            Box::new(UpdateStyleDocCommand::new(antes, depois, descricao)),
+            &mut self.doc,
+        );
+    }
+
+    /// Fecha o gesto em andamento empilhando o undo (se algo mudou de verdade).
+    fn flush_style_gesture(&mut self) {
+        let Some(gesto) = self.style_gesture.take() else {
+            return;
+        };
+        let depois = match gesto.antes {
+            StyleSnapshot::Theme(_) => StyleSnapshot::Theme(self.doc.theme.clone()),
+            StyleSnapshot::Styles(_) => StyleSnapshot::Styles(self.doc.styles.clone()),
+            StyleSnapshot::Mode(_) => StyleSnapshot::Mode(self.doc.mode),
+        };
+        if gesto.antes == depois {
+            return;
+        }
+        self.history.execute(
+            Box::new(UpdateStyleDocCommand::new(
+                gesto.antes,
+                depois,
+                gesto.descricao,
+            )),
+            &mut self.doc,
+        );
+    }
+
     /// Editor de Tema: os tokens de design do projeto (cores por modo, raios,
     /// tamanhos de fonte, sombras). Grava em `doc.theme`, que é salvo no
     /// `.aether` e escrito no `theme.rs` gerado — só o que o autor mudou.
@@ -546,6 +645,7 @@ impl AetherIde {
         self.theme_window = open;
         if !open {
             self.theme_reset_confirm = false;
+            self.flush_style_gesture();
         }
     }
 
@@ -557,13 +657,17 @@ impl AetherIde {
                 .on_hover_text("Como o app abre e como a prancheta desenha")
                 .clicked()
             {
+                let antes = self.snapshot(StyleLayer::Mode);
                 self.doc.mode = ThemeMode::Light;
+                self.style_step(StyleLayer::Mode, antes, "Modo do tema");
             }
             if ui
                 .selectable_label(self.doc.mode == ThemeMode::Dark, "Escuro")
                 .clicked()
             {
+                let antes = self.snapshot(StyleLayer::Mode);
                 self.doc.mode = ThemeMode::Dark;
+                self.style_step(StyleLayer::Mode, antes, "Modo do tema");
             }
         });
     }
@@ -596,6 +700,14 @@ impl AetherIde {
                         .changed()
                     {
                         let color = Color::from_rgba_bytes(bytes);
+                        self.style_touch(
+                            StyleLayer::Theme,
+                            &format!(
+                                "color:{name}:{}",
+                                if mode == ThemeMode::Light { "l" } else { "d" }
+                            ),
+                            "Cor do tema",
+                        );
                         if mode == ThemeMode::Light {
                             self.doc.theme.set_color(&name, color);
                         } else {
@@ -615,8 +727,10 @@ impl AetherIde {
                         .on_hover_text("Voltar para o valor da escala padrão")
                         .clicked()
                 {
+                    let antes = self.snapshot(StyleLayer::Theme);
                     self.doc.theme.colors.remove(&name);
                     self.doc.theme.dark_colors.remove(&name);
+                    self.style_step(StyleLayer::Theme, antes, "Token de cor restaurado");
                 }
             });
         }
@@ -639,6 +753,7 @@ impl AetherIde {
                 let mut value = self.doc.theme.radius(&name).unwrap_or(0.0);
                 ui.add(egui::Slider::new(&mut value, 0.0..=48.0).suffix(" px"));
                 if value != self.doc.theme.radius(&name).unwrap_or(0.0) {
+                    self.style_touch(StyleLayer::Theme, &format!("radius:{name}"), "Raio do tema");
                     self.doc.theme.set_radius(&name, value);
                 }
                 let (rect, _) =
@@ -646,7 +761,9 @@ impl AetherIde {
                 ui.painter()
                     .rect_filled(rect, value.min(12.0), design::SELECTED);
                 if overridden && reset_button(ui).clicked() {
+                    let antes = self.snapshot(StyleLayer::Theme);
                     self.doc.theme.radii.remove(&name);
+                    self.style_step(StyleLayer::Theme, antes, "Token de raio restaurado");
                 }
             });
         }
@@ -662,6 +779,7 @@ impl AetherIde {
                 let mut value = resolved;
                 ui.add(egui::Slider::new(&mut value, 6.0..=64.0).suffix(" px"));
                 if value != resolved {
+                    self.style_touch(StyleLayer::Theme, &format!("font:{name}"), "Fonte do tema");
                     self.doc.theme.set_font_size(&name, value);
                 }
                 ui.label(
@@ -670,7 +788,9 @@ impl AetherIde {
                         .color(TEXT),
                 );
                 if overridden && reset_button(ui).clicked() {
+                    let antes = self.snapshot(StyleLayer::Theme);
                     self.doc.theme.font_sizes.remove(&name);
+                    self.style_step(StyleLayer::Theme, antes, "Token de fonte restaurado");
                 }
             });
         }
@@ -702,6 +822,11 @@ impl AetherIde {
                 );
                 shadow.color.a = alpha / 100.0;
                 if shadow != resolved {
+                    self.style_touch(
+                        StyleLayer::Theme,
+                        &format!("shadow:{name}"),
+                        "Sombra do tema",
+                    );
                     self.doc.theme.set_shadow(&name, shadow);
                 }
                 let (rect, _) =
@@ -720,7 +845,9 @@ impl AetherIde {
                 }
                 ui.painter().rect_filled(card, 4.0, egui::Color32::WHITE);
                 if overridden && reset_button(ui).clicked() {
+                    let antes = self.snapshot(StyleLayer::Theme);
                     self.doc.theme.shadows.remove(&name);
+                    self.style_step(StyleLayer::Theme, antes, "Token de sombra restaurado");
                 }
             });
         }
@@ -734,9 +861,11 @@ impl AetherIde {
                 .on_hover_text("Cria os tokens escuros a partir das cores claras do projeto")
                 .clicked()
             {
+                let antes = self.snapshot(StyleLayer::Theme);
                 self.doc.theme.derive_dark_colors();
+                self.style_step(StyleLayer::Theme, antes, "Modo escuro derivado");
                 self.theme_reset_confirm = false;
-                self.message = "Tokens escuros derivados das cores claras.".into();
+                self.message = "Tokens escuros derivados das cores claras — Ctrl+Z desfaz.".into();
             }
             if tab == ThemeTab::Colors
                 && ui
@@ -745,7 +874,9 @@ impl AetherIde {
                     .clicked()
             {
                 let name = next_token_name(&self.doc.theme);
+                let antes = self.snapshot(StyleLayer::Theme);
                 self.doc.theme.set_color(&name, Color::rgb(0.55, 0.6, 0.7));
+                self.style_step(StyleLayer::Theme, antes, "Token de cor criado");
                 self.theme_reset_confirm = false;
             }
             let label = if self.theme_reset_confirm {
@@ -764,6 +895,7 @@ impl AetherIde {
                 .clicked()
             {
                 if self.theme_reset_confirm {
+                    let antes = self.snapshot(StyleLayer::Theme);
                     match tab {
                         ThemeTab::Colors => {
                             self.doc.theme.colors.clear();
@@ -773,8 +905,11 @@ impl AetherIde {
                         ThemeTab::Fonts => self.doc.theme.font_sizes.clear(),
                         ThemeTab::Shadows => self.doc.theme.shadows.clear(),
                     }
+                    self.style_step(StyleLayer::Theme, antes, "Sobreposições apagadas");
                     self.theme_reset_confirm = false;
-                    self.message = "Sobreposições removidas — a escala padrão vale de novo.".into();
+                    self.message =
+                        "Sobreposições removidas — a escala padrão vale de novo — Ctrl+Z desfaz."
+                            .into();
                 } else {
                     self.theme_reset_confirm = true;
                 }
@@ -816,7 +951,9 @@ impl AetherIde {
                         .clicked()
                     {
                         let name = next_class_name(&self.doc.styles);
+                        let antes = self.snapshot(StyleLayer::Styles);
                         self.doc.styles.define(&name, &["btn", "bg-primary"]);
+                        self.style_step(StyleLayer::Styles, antes, "Classe criada");
                     }
                     let presets: Vec<String> = aether_core::class_names(&StyleSheet::default());
                     let mut chosen: Option<String> = None;
@@ -834,17 +971,23 @@ impl AetherIde {
                             .cloned()
                             .unwrap_or_default();
                         let refs: Vec<&str> = utilities.iter().map(String::as_str).collect();
+                        let antes = self.snapshot(StyleLayer::Styles);
                         self.doc.styles.define(&preset, &refs);
-                        self.message = format!("Preset `{preset}` copiado para a biblioteca.");
+                        self.style_step(StyleLayer::Styles, antes, "Preset copiado");
+                        self.message =
+                            format!("Preset `{preset}` copiado para a biblioteca — Ctrl+Z desfaz.");
                     }
                 });
                 ui.label(
-                    RichText::new("As classes embutidas (btn, card, field…) já valem sem copiar; definir no documento permite editar.")
+                    RichText::new("As classes embutidas (btn, btn-primary, card, title, input…) já valem sem copiar; definir no documento permite editar.")
                         .size(11.0)
                         .color(MUTED),
                 );
             });
         self.styles_window = open;
+        if !open {
+            self.flush_style_gesture();
+        }
     }
 
     /// Fotografia das classes do documento com a amostra resolvida — resolver
@@ -890,7 +1033,9 @@ impl AetherIde {
                                 .font(egui::TextStyle::Monospace),
                         );
                         if field.lost_focus() && field.changed() && class_name_ok(&edited) {
+                            let antes = self.snapshot(StyleLayer::Styles);
                             self.doc.styles.rename(&name, &edited);
+                            self.style_step(StyleLayer::Styles, antes, "Classe renomeada");
                         }
                         let (rect, _) = ui.allocate_exact_size(
                             egui::Vec2::new(46.0, 22.0),
@@ -905,7 +1050,9 @@ impl AetherIde {
                                     .on_hover_text("Apagar esta classe do documento")
                                     .clicked()
                                 {
+                                    let antes = self.snapshot(StyleLayer::Styles);
                                     self.doc.styles.classes.remove(&name);
+                                    self.style_step(StyleLayer::Styles, antes, "Classe apagada");
                                 }
                                 if ui
                                     .button("usar")
@@ -929,7 +1076,9 @@ impl AetherIde {
                     if field.lost_focus() && field.changed() {
                         let parsed = aether_core::parse_class_list(&text);
                         let refs: Vec<&str> = parsed.iter().map(String::as_str).collect();
+                        let antes = self.snapshot(StyleLayer::Styles);
                         self.doc.styles.define(&edited, &refs);
+                        self.style_step(StyleLayer::Styles, antes, "Utilitários da classe");
                     }
                 });
             ui.add_space(4.0);
@@ -1113,6 +1262,7 @@ fn write_project(
 
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.quadro += 1;
         let text_editing = ctx.wants_keyboard_input();
         let panel_frame = egui::Frame::new()
             .fill(SURFACE)
@@ -1179,7 +1329,7 @@ impl eframe::App for AetherIde {
                                 .clicked()
                             {
                                 self.flush_inspector();
-                                self.history.undo(&mut self.doc);
+                                self.undo_step();
                                 ui.close_menu();
                             }
                             if ui
@@ -1189,7 +1339,7 @@ impl eframe::App for AetherIde {
                                 )
                                 .clicked()
                             {
-                                self.history.redo(&mut self.doc);
+                                self.redo_step();
                                 ui.close_menu();
                             }
                             ui.separator();
@@ -1326,13 +1476,13 @@ impl eframe::App for AetherIde {
                         .clicked()
                     {
                         self.flush_inspector();
-                        self.history.undo(&mut self.doc);
+                        self.undo_step();
                     }
                     if design::action(ui, Icon::Redo, "Refazer", self.history.can_redo(), false)
                         .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
                         .clicked()
                     {
-                        self.history.redo(&mut self.doc);
+                        self.redo_step();
                     }
                     ui.separator();
                     let multi = self.selection.count() >= 2;
@@ -1602,9 +1752,9 @@ impl eframe::App for AetherIde {
                         && (i.key_pressed(egui::Key::Y)
                             || (i.modifiers.shift && i.key_pressed(egui::Key::Z)))
                 }) {
-                    self.history.redo(&mut self.doc);
+                    self.redo_step();
                 } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
-                    self.history.undo(&mut self.doc);
+                    self.undo_step();
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                     let ids: Vec<ComponentId> = self
@@ -1835,6 +1985,14 @@ impl eframe::App for AetherIde {
                 });
             self.options_window = open;
         }
+        // Um quadro sem mudança no token encerrou o gesto do slider/teclado.
+        let ocioso = self
+            .style_gesture
+            .as_ref()
+            .is_some_and(|gesto| self.quadro > gesto.quadro);
+        if ocioso {
+            self.flush_style_gesture();
+        }
     }
 }
 
@@ -2064,6 +2222,62 @@ mod tests {
             "x"
         );
         assert_eq!(project_dir("ja_app.aether").file_name().unwrap(), "ja_app");
+    }
+
+    #[test]
+    fn gesto_de_token_e_um_passo_de_undo_so() {
+        let mut app = AetherIde::default();
+        for quadro in 1..=5 {
+            app.quadro = quadro;
+            app.style_touch(StyleLayer::Theme, "radius:lg", "Raio do tema");
+            app.doc.theme.set_radius("lg", 4.0 + quadro as f32);
+        }
+        app.flush_style_gesture();
+        assert_eq!(
+            app.history.undo_count(),
+            1,
+            "arrastar um slider é um gesto, não cinco edições"
+        );
+        app.undo_step();
+        assert_eq!(app.doc.theme.radii.get("lg"), None);
+        app.redo_step();
+        assert_eq!(app.doc.theme.radii.get("lg"), Some(&9.0));
+    }
+
+    #[test]
+    fn tokens_diferentes_sao_passos_de_undo_separados() {
+        let mut app = AetherIde {
+            quadro: 1,
+            ..Default::default()
+        };
+        app.style_touch(StyleLayer::Theme, "radius:lg", "Raio do tema");
+        app.doc.theme.set_radius("lg", 10.0);
+        app.quadro = 2;
+        app.style_touch(StyleLayer::Theme, "radius:md", "Raio do tema");
+        app.doc.theme.set_radius("md", 6.0);
+        app.flush_style_gesture();
+        assert_eq!(app.history.undo_count(), 2);
+        app.undo_step();
+        assert_eq!(app.doc.theme.radii.get("md"), None);
+        assert_eq!(app.doc.theme.radii.get("lg"), Some(&10.0));
+    }
+
+    #[test]
+    fn abrir_documento_descarta_gesto_pendente() {
+        let mut app = AetherIde {
+            quadro: 1,
+            ..Default::default()
+        };
+        app.style_touch(StyleLayer::Styles, "class:cartao", "Utilitários da classe");
+        app.doc.styles.define("cartao", &["card"]);
+        let scratch = std::env::temp_dir().join(format!("aether-ide-gesto-{}", std::process::id()));
+        std::fs::write(&scratch, DesignDocument::new("Outro").to_ron().unwrap()).unwrap();
+        assert!(app.open_document(&scratch.to_string_lossy()));
+        assert!(app.style_gesture.is_none());
+        app.undo_step();
+        assert_eq!(app.history.undo_count(), 0);
+        assert!(app.doc.styles.get("cartao").is_none());
+        let _ = std::fs::remove_file(scratch);
     }
 
     #[test]

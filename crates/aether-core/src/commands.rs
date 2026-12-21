@@ -475,6 +475,57 @@ fn move_node(
     Some((old_parent_id, old_index))
 }
 
+/// Camada de estilo do documento que um instantâneo substitui.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StyleSnapshot {
+    Theme(crate::Theme),
+    Styles(crate::StyleSheet),
+    Mode(crate::ThemeMode),
+}
+
+impl StyleSnapshot {
+    fn apply(&self, doc: &mut DesignDocument) {
+        match self {
+            Self::Theme(theme) => doc.theme = theme.clone(),
+            Self::Styles(sheet) => doc.styles = sheet.clone(),
+            Self::Mode(mode) => doc.mode = *mode,
+        }
+    }
+}
+
+/// Troca tema, biblioteca de classes ou modo guardando o valor anterior — é o
+/// undo dos editores Ferramentas → Tema… e Biblioteca de estilos…, que mexem no
+/// documento inteiro em vez de um componente.
+pub struct UpdateStyleDocCommand {
+    antes: StyleSnapshot,
+    depois: StyleSnapshot,
+    descricao: String,
+}
+
+impl UpdateStyleDocCommand {
+    pub fn new(antes: StyleSnapshot, depois: StyleSnapshot, descricao: impl Into<String>) -> Self {
+        Self {
+            antes,
+            depois,
+            descricao: descricao.into(),
+        }
+    }
+}
+
+impl Command for UpdateStyleDocCommand {
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        self.depois.apply(doc);
+    }
+
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        self.antes.apply(doc);
+    }
+
+    fn description(&self) -> &str {
+        &self.descricao
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,6 +1205,56 @@ mod tests {
         assert_eq!(doc.root.find(existing_id).unwrap().layout.x, 48.0);
         assert!(history.undo(&mut doc));
         assert_eq!(doc.root.find(existing_id).unwrap().layout.x, 0.0);
+    }
+
+    #[test]
+    fn update_style_doc_desfaz_tema_classes_e_modo() {
+        let mut doc = make_doc();
+        let mut history = CommandHistory::new();
+        let antes = StyleSnapshot::Theme(doc.theme.clone());
+        doc.theme.set_radius("lg", 20.0);
+        history.execute(
+            Box::new(UpdateStyleDocCommand::new(
+                antes,
+                StyleSnapshot::Theme(doc.theme.clone()),
+                "token de raio",
+            )),
+            &mut doc,
+        );
+        assert_eq!(doc.theme.radii.get("lg"), Some(&20.0));
+        assert!(history.undo(&mut doc));
+        assert!(!doc.theme.radii.contains_key("lg"));
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.theme.radii.get("lg"), Some(&20.0));
+
+        let antes = StyleSnapshot::Styles(doc.styles.clone());
+        doc.styles.define("cartao", &["card"]);
+        history.execute(
+            Box::new(UpdateStyleDocCommand::new(
+                antes,
+                StyleSnapshot::Styles(doc.styles.clone()),
+                "classe cartao",
+            )),
+            &mut doc,
+        );
+        assert!(doc.styles.get("cartao").is_some());
+        assert!(history.undo(&mut doc));
+        assert!(doc.styles.get("cartao").is_none());
+
+        let antes = StyleSnapshot::Mode(doc.mode);
+        history.execute(
+            Box::new(UpdateStyleDocCommand::new(
+                antes,
+                StyleSnapshot::Mode(crate::ThemeMode::Dark),
+                "modo",
+            )),
+            &mut doc,
+        );
+        assert_eq!(doc.mode, crate::ThemeMode::Dark);
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.mode, crate::ThemeMode::Light);
+        assert_eq!(doc.theme.radii.get("lg"), Some(&20.0));
+        assert_eq!(history.undo_count(), 1);
     }
 
     #[test]
