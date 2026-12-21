@@ -1,9 +1,10 @@
 use aether_core::{
     AddComponentCommand, AlignOp, AppProject, BatchCommand, Color, Command, CommandHistory,
-    ComponentId, ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension,
-    EventBinding, EventHandler, MoveComponentCommand, RemoveComponentCommand, ResolvedStyle,
-    ScreenRef, Shadow, StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode,
-    UpdateComponentCommand, UpdateStyleDocCommand, apply_align, effective_size,
+    ComponentId, ComponentNode, ComponentType, CompositeCommand, DataBind, DataField, DataSource,
+    DataValue, DesignDocument, Dimension, EventBinding, EventHandler, FieldType,
+    MoveComponentCommand, RemoveComponentCommand, ResolvedStyle, ScreenRef, Shadow, StyleResolver,
+    StyleSheet, StyleSnapshot, Theme, ThemeMode, UpdateComponentCommand, UpdateStyleDocCommand,
+    apply_align, effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -124,6 +125,74 @@ struct NavRow {
     solto: bool,
 }
 
+/// Uma ligação componente↔campo, com a tela de onde ela sai.
+#[derive(Clone)]
+struct BindRow {
+    screen: String,
+    flow: aether_core::BindFlow,
+    /// `true` quando a fonte ou a coluna não existem mais no projeto.
+    quebrado: bool,
+}
+
+/// O estado do projeto antes de um gesto no painel Dados: as fontes e, tela por
+/// tela, as ligações que a mudança de esquema reescreveu.
+struct FontesUndo {
+    sources: Vec<DataSource>,
+    binds: Vec<(String, ComponentId, Option<DataBind>)>,
+}
+
+/// O que o painel Dados mostra da fonte escolhida, copiado para não prender o
+/// projeto enquanto os botões mexem nele.
+#[derive(Clone)]
+struct FonteResumo {
+    colunas: Vec<(String, String)>,
+    linhas: usize,
+    origem: String,
+    grade: Vec<Vec<String>>,
+}
+
+/// Registros à vista no painel: a grade não pinta mil linhas por quadro.
+const GRADE_LIMITE: usize = 40;
+
+/// O que fazer com as ligações quando o painel Dados mexe no esquema.
+#[derive(Clone, Debug)]
+enum Religar {
+    /// A fonte mudou de nome: as ligações acompanham.
+    Fonte { de: String, para: String },
+    /// A fonte saiu do projeto: quem apontava para ela fica sem ligação.
+    SoltarFonte { de: String },
+    /// Uma coluna deixou de existir.
+    SoltarColuna { fonte: String, campo: String },
+}
+
+fn religar_arvore(
+    node: &mut ComponentNode,
+    op: &Religar,
+    tocados: &mut usize,
+    antes: &mut Vec<(ComponentId, Option<DataBind>)>,
+) {
+    let novo: Option<Option<DataBind>> = node.data_bind.as_ref().and_then(|bind| match op {
+        Religar::Fonte { de, para } => (bind.fonte == *de).then(|| {
+            Some(DataBind {
+                fonte: para.clone(),
+                campo: bind.campo.clone(),
+            })
+        }),
+        Religar::SoltarFonte { de } => (bind.fonte == *de).then_some(None),
+        Religar::SoltarColuna { fonte, campo } => {
+            (bind.fonte == *fonte && bind.campo == *campo).then_some(None)
+        }
+    });
+    if let Some(trocado) = novo {
+        antes.push((node.id, node.data_bind.clone()));
+        node.data_bind = trocado;
+        *tocados += 1;
+    }
+    for child in &mut node.children {
+        religar_arvore(child, op, tocados, antes);
+    }
+}
+
 /// O que o usuário pede clicando numa aba de tela.
 enum ScreenAction {
     Select(String),
@@ -158,6 +227,25 @@ struct AetherIde {
     /// Última varredura de navegação, validade medida em quadros.
     nav_snapshot: Vec<NavRow>,
     nav_refresh: u64,
+    /// Janela "Fontes de dados": o painel do projeto para esquema e linhas.
+    data_window: bool,
+    data_selected: Option<String>,
+    data_new: String,
+    data_rename: String,
+    data_csv: String,
+    data_col_nome: String,
+    data_col_tipo: FieldType,
+    /// Linha em edição no painel: (fonte, índice) e o texto cru de cada coluna.
+    data_edit: Option<(String, usize)>,
+    data_edit_row: Vec<String>,
+    /// Instantâneo das fontes antes do último gesto no painel — um nível só,
+    /// porque a fonte é do projeto e o `Command` do histórico é de uma tela.
+    data_undo: Option<FontesUndo>,
+    /// As ligações do projeto, com o aviso das que perderam fonte ou coluna.
+    data_snapshot: Vec<BindRow>,
+    data_refresh: u64,
+    /// O painel mexeu nas fontes: o inspetor ainda tem a lista velha.
+    fontes_dirty: bool,
     jamais_salvo: bool,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
@@ -218,6 +306,19 @@ impl Default for AetherIde {
             nav_window: false,
             nav_snapshot: Vec::new(),
             nav_refresh: 0,
+            data_window: false,
+            data_selected: None,
+            data_new: String::new(),
+            data_rename: String::new(),
+            data_csv: String::new(),
+            data_col_nome: String::new(),
+            data_col_tipo: FieldType::Texto,
+            data_edit: None,
+            data_edit_row: Vec::new(),
+            data_undo: None,
+            data_snapshot: Vec::new(),
+            data_refresh: 0,
+            fontes_dirty: false,
             jamais_salvo: true,
             file_dialog: None,
             confirm_new: false,
@@ -808,6 +909,7 @@ impl AetherIde {
         self.selection.deselect();
         self.history = CommandHistory::new();
         self.inspector = ObjectInspector::default();
+        self.fontes_dirty = true;
         self.canvas.cancel_gesture();
         self.clear_handlers_buffer();
         self.jump_fn = None;
@@ -837,6 +939,12 @@ impl AetherIde {
         };
         let inicial = project.start.clone();
         self.project = project;
+        self.fontes_dirty = true;
+        self.data_selected = None;
+        self.data_undo = None;
+        self.data_edit = None;
+        self.data_edit_row.clear();
+        self.data_snapshot = self.bind_rows();
         self.project_path = path.to_string();
         self.stored.clear();
         self.clipboard.clear();
@@ -906,6 +1014,343 @@ impl AetherIde {
             out.push((nome, doc));
         }
         out
+    }
+
+    /// As ligações do projeto inteiro, marcando as que ficaram sem fonte ou coluna.
+    fn bind_rows(&self) -> Vec<BindRow> {
+        let mut out = Vec::new();
+        for (screen, doc) in self.project_docs() {
+            for flow in aether_core::data_binds(&doc) {
+                let quebrado = self
+                    .project
+                    .fonte(&flow.bind.fonte)
+                    .is_none_or(|fonte| fonte.field_index(&flow.bind.campo).is_none());
+                out.push(BindRow {
+                    screen: screen.clone(),
+                    flow,
+                    quebrado,
+                });
+            }
+        }
+        out
+    }
+
+    /// Todo gesto no painel Dados vale um desfazer e pede o inspetor atualizado.
+    fn touch_fontes(&mut self) {
+        self.data_undo = Some(FontesUndo {
+            sources: self.project.sources.clone(),
+            binds: Vec::new(),
+        });
+        self.fontes_dirty = true;
+        self.data_refresh = 0;
+        self.data_edit = None;
+        self.data_edit_row.clear();
+    }
+
+    fn desfazer_fontes(&mut self) {
+        let Some(undo) = self.data_undo.take() else {
+            return;
+        };
+        self.project.sources = undo.sources;
+        for (screen, id, antes) in undo.binds {
+            let raiz = if screen == self.screen_active {
+                Some(&mut self.doc.root)
+            } else {
+                self.stored
+                    .get_mut(&screen)
+                    .map(|estado| &mut estado.doc.root)
+            };
+            if let Some(node) = raiz.and_then(|raiz| raiz.find_mut(id)) {
+                node.data_bind = antes;
+            }
+        }
+        self.fontes_dirty = true;
+        self.data_refresh = 0;
+        self.data_edit = None;
+        self.data_edit_row.clear();
+        self.message = "Último gesto no painel Dados desfeito — salve com Ctrl+S.".into();
+    }
+
+    /// Traz para o bolso a tela que ainda só existe em arquivo: sem ela o painel
+    /// religaria metade das ligações do projeto.
+    fn ensure_stored(&mut self, nome: &str) {
+        if nome == self.screen_active || self.stored.contains_key(nome) {
+            return;
+        }
+        let caminho = self.screen_path(nome);
+        let mut doc = load_document(Path::new(&caminho))
+            .ok()
+            .unwrap_or_else(|| DesignDocument::new(nome));
+        doc.name = nome.to_string();
+        let saved = doc.to_ron().unwrap_or_default();
+        self.stored.insert(
+            nome.to_string(),
+            ScreenState {
+                doc,
+                saved,
+                history: CommandHistory::new(),
+                file_path: caminho,
+                handlers: None,
+                handlers_dirty: false,
+            },
+        );
+    }
+
+    /// Aplica a mudança de esquema nas telas abertas e nas guardadas em arquivo,
+    /// guardando o antes de cada ligação para o desfazer do painel.
+    fn religar(&mut self, op: &Religar) -> usize {
+        let telas: Vec<String> = self
+            .project
+            .screens
+            .iter()
+            .map(|tela| tela.name.clone())
+            .collect();
+        for nome in telas {
+            self.ensure_stored(&nome);
+        }
+        let mut tocados = 0;
+        let ativa = self.screen_active.clone();
+        let mut antes = Vec::new();
+        religar_arvore(&mut self.doc.root, op, &mut tocados, &mut antes);
+        if let Some(undo) = self.data_undo.as_mut() {
+            undo.binds
+                .extend(antes.into_iter().map(|(id, b)| (ativa.clone(), id, b)));
+        }
+        for nome in self.stored.keys().cloned().collect::<Vec<_>>() {
+            let mut antes = Vec::new();
+            if let Some(estado) = self.stored.get_mut(&nome) {
+                religar_arvore(&mut estado.doc.root, op, &mut tocados, &mut antes);
+            }
+            if let Some(undo) = self.data_undo.as_mut() {
+                undo.binds
+                    .extend(antes.into_iter().map(|(id, b)| (nome.clone(), id, b)));
+            }
+        }
+        tocados
+    }
+
+    fn nova_fonte(&mut self, base: &str) {
+        let raiz = base.trim();
+        let raiz = if raiz.is_empty() { "fonte" } else { raiz };
+        let nome = self.project.next_source_name(raiz);
+        self.touch_fontes();
+        self.project
+            .sources
+            .push(DataSource::new(&nome).with_field("id", FieldType::Inteiro));
+        self.data_selected = Some(nome.clone());
+        self.data_rename = nome.clone();
+        self.message = format!("Fonte {nome} criada com a coluna id.");
+    }
+
+    fn renomear_fonte(&mut self, de: &str, para: &str) {
+        let para = aether_core::snake_ident(para);
+        if para.is_empty() {
+            self.message = "Dê um nome para a fonte.".into();
+            return;
+        }
+        if para == de {
+            return;
+        }
+        if self.project.fonte(&para).is_some() {
+            self.message = format!("Já existe a fonte {para}.");
+            return;
+        }
+        self.touch_fontes();
+        if let Some(fonte) = self.project.fonte_mut(de) {
+            fonte.nome = para.clone();
+        }
+        let tocados = self.religar(&Religar::Fonte {
+            de: de.to_string(),
+            para: para.clone(),
+        });
+        self.data_selected = Some(para.clone());
+        self.data_rename = para.clone();
+        self.message = format!("Fonte {de} virou {para} · {tocados} ligações religadas.");
+    }
+
+    fn excluir_fonte(&mut self, nome: &str) {
+        self.touch_fontes();
+        self.project.sources.retain(|fonte| fonte.nome != nome);
+        let tocados = self.religar(&Religar::SoltarFonte {
+            de: nome.to_string(),
+        });
+        self.data_selected = self.project.sources.first().map(|fonte| fonte.nome.clone());
+        self.data_rename = self.data_selected.clone().unwrap_or_default();
+        self.message = format!("Fonte {nome} excluída · {tocados} ligações desfeitas.");
+    }
+
+    /// Importa o CSV do usuário para a fonte escolhida: o cabeçalho dá as colunas e
+    /// os valores dão os tipos. A cópia de trabalho fica no manifesto.
+    fn importar_csv(&mut self, nome: &str, caminho: &str) {
+        let texto = match std::fs::read_to_string(caminho) {
+            Ok(texto) => texto,
+            Err(error) => {
+                self.message = format!("Não foi possível ler o CSV: {error}");
+                return;
+            }
+        };
+        let mut fonte = match DataSource::from_csv(nome, &texto) {
+            Ok(fonte) => fonte,
+            Err(error) => {
+                self.message = format!("CSV inválido: {error}");
+                return;
+            }
+        };
+        fonte.nome = nome.to_string();
+        fonte.origem = Some(caminho.to_string());
+        let (colunas, linhas) = (fonte.campos.len(), fonte.linhas.len());
+        self.touch_fontes();
+        if let Some(alvo) = self.project.fonte_mut(nome) {
+            alvo.campos = fonte.campos;
+            alvo.linhas = fonte.linhas;
+            alvo.origem = fonte.origem;
+        }
+        self.message =
+            format!("{nome}: {colunas} colunas e {linhas} linhas importadas · salve com Ctrl+S");
+    }
+
+    fn exportar_csv(&mut self, nome: &str, caminho: &str) {
+        let Some(texto) = self.project.fonte(nome).map(DataSource::para_csv) else {
+            self.message = "Escolha a fonte antes de exportar.".into();
+            return;
+        };
+        self.message = match std::fs::write(caminho, texto) {
+            Ok(()) => format!("{nome} exportado para {caminho}"),
+            Err(error) => format!("Não foi possível escrever o CSV: {error}"),
+        };
+    }
+
+    fn add_coluna(&mut self, de: &str, nome: &str, tipo: FieldType) {
+        let coluna = aether_core::snake_ident(nome);
+        if coluna.is_empty() {
+            self.message = "A coluna precisa de um nome.".into();
+            return;
+        }
+        if self
+            .project
+            .fonte(de)
+            .is_some_and(|fonte| fonte.field_index(&coluna).is_some())
+        {
+            self.message = format!("{de} já tem a coluna {coluna}.");
+            return;
+        }
+        self.touch_fontes();
+        if let Some(fonte) = self.project.fonte_mut(de) {
+            fonte.campos.push(DataField {
+                nome: coluna.clone(),
+                tipo,
+            });
+            for linha in fonte.linhas.iter_mut() {
+                linha.push(DataValue::Vazio);
+            }
+        }
+        self.data_col_nome.clear();
+        self.message = format!("{de}.{coluna} adicionada.");
+    }
+
+    fn drop_coluna(&mut self, de: &str, campo: &str) {
+        self.touch_fontes();
+        if let Some(fonte) = self.project.fonte_mut(de)
+            && let Some(indice) = fonte.field_index(campo)
+        {
+            fonte.campos.remove(indice);
+            for linha in fonte.linhas.iter_mut() {
+                if indice < linha.len() {
+                    linha.remove(indice);
+                }
+            }
+        }
+        let tocados = self.religar(&Religar::SoltarColuna {
+            fonte: de.to_string(),
+            campo: campo.to_string(),
+        });
+        self.message = format!("Coluna {campo} de {de} removida · {tocados} ligações desfeitas.");
+    }
+
+    /// Registro novo em branco, como o `Append` do Delphi: o usuário digita na grade
+    /// e o manifesto guarda.
+    fn acrescentar_linha(&mut self, de: &str) {
+        let Some(indice) = self.project.fonte(de).map(|fonte| fonte.linhas.len()) else {
+            return;
+        };
+        self.touch_fontes();
+        if let Some(fonte) = self.project.fonte_mut(de) {
+            fonte.push_bruto(&[]);
+        }
+        self.editar_linha(de, indice);
+    }
+
+    fn editar_linha(&mut self, de: &str, indice: usize) {
+        let Some(row) = self
+            .project
+            .fonte(de)
+            .filter(|fonte| indice < fonte.linhas.len())
+            .map(|fonte| {
+                fonte.linhas.get(indice).map_or_else(Vec::new, |l| {
+                    l.iter().map(DataValue::texto_exibicao).collect()
+                })
+            })
+        else {
+            return;
+        };
+        self.data_edit = Some((de.to_string(), indice));
+        self.data_edit_row = row;
+    }
+
+    /// Grava o texto digitado pelo tipo de cada coluna — a mesma regra da importação.
+    fn aplicar_linha(&mut self) {
+        let Some((fonte, indice)) = self.data_edit.clone() else {
+            return;
+        };
+        let Some(tipos) = self
+            .project
+            .fonte(&fonte)
+            .map(|f| f.campos.iter().map(|c| c.tipo).collect::<Vec<_>>())
+        else {
+            return;
+        };
+        let valores = std::mem::take(&mut self.data_edit_row);
+        let linha: Vec<DataValue> = tipos
+            .iter()
+            .enumerate()
+            .map(|(i, tipo)| {
+                valores
+                    .get(i)
+                    .map_or(DataValue::Vazio, |v| DataValue::analisar(*tipo, v))
+            })
+            .collect();
+        let total = self
+            .project
+            .fonte(&fonte)
+            .map_or(0, |f| f.linhas.len().max(indice + 1));
+        self.touch_fontes();
+        if let Some(f) = self.project.fonte_mut(&fonte)
+            && let Some(alvo) = f.linhas.get_mut(indice)
+        {
+            *alvo = linha;
+        }
+        self.message = format!(
+            "Linha {}/{} de {fonte} gravada no projeto.",
+            indice + 1,
+            total
+        );
+    }
+
+    fn drop_linha(&mut self, de: &str, indice: usize) {
+        self.touch_fontes();
+        if let Some(fonte) = self.project.fonte_mut(de)
+            && indice < fonte.linhas.len()
+        {
+            fonte.linhas.remove(indice);
+        }
+        if self
+            .data_edit
+            .as_ref()
+            .is_some_and(|(f, i)| f == de && *i >= indice)
+        {
+            self.data_edit = None;
+            self.data_edit_row.clear();
+        }
     }
 
     /// As ações com destino do projeto inteiro, marcando as que apontam para fora.
@@ -1048,6 +1493,7 @@ impl AetherIde {
         self.selection.deselect();
         self.canvas.cancel_gesture();
         self.inspector = ObjectInspector::default();
+        self.fontes_dirty = true;
         self.jump_fn = None;
     }
 
@@ -1596,6 +2042,402 @@ impl AetherIde {
         self.nav_window = aberto;
     }
 
+    /// O painel Dados do projeto: as fontes que as telas ligam, o esquema, as linhas
+    /// e o CSV que as alimenta — o `TClientDataSet` à vista, como no Delphi.
+    fn show_data_window(&mut self, ctx: &egui::Context) {
+        if !self.data_window {
+            return;
+        }
+        if self.quadro >= self.data_refresh {
+            self.data_refresh = self.quadro + 24;
+            self.data_snapshot = self.bind_rows();
+        }
+        let nomes: Vec<String> = self
+            .project
+            .sources
+            .iter()
+            .map(|fonte| fonte.nome.clone())
+            .collect();
+        let selecionada = self
+            .data_selected
+            .clone()
+            .filter(|nome| nomes.contains(nome))
+            .or_else(|| nomes.first().cloned());
+        let resumo = selecionada
+            .as_ref()
+            .and_then(|nome| self.project.fonte(nome))
+            .map(|fonte| FonteResumo {
+                colunas: fonte
+                    .campos
+                    .iter()
+                    .map(|c| (c.nome.clone(), c.tipo.rotulo().to_string()))
+                    .collect(),
+                linhas: fonte.linhas.len(),
+                origem: fonte.origem.clone().unwrap_or_default(),
+                grade: fonte
+                    .linhas
+                    .iter()
+                    .take(GRADE_LIMITE)
+                    .map(|l| l.iter().map(DataValue::texto_exibicao).collect())
+                    .collect(),
+            });
+        let snapshot = self.data_snapshot.clone();
+        let liga = |fonte: &str, campo: Option<&str>| -> usize {
+            snapshot
+                .iter()
+                .filter(|linha| {
+                    linha.flow.bind.fonte == fonte
+                        && campo.is_none_or(|c| linha.flow.bind.campo == c)
+                })
+                .count()
+        };
+        let quebradas: Vec<BindRow> = self
+            .data_snapshot
+            .iter()
+            .filter(|linha| linha.quebrado)
+            .cloned()
+            .collect();
+        let mut aberto = true;
+        egui::Window::new(format!("Fontes de dados — {}", self.project.name))
+            .id(egui::Id::new("data_window"))
+            .default_size([880.0, 560.0])
+            .open(&mut aberto)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} fontes · {} ligações · {} quebradas",
+                        nomes.len(),
+                        self.data_snapshot.len(),
+                        quebradas.len()
+                    ))
+                    .size(11.5)
+                    .color(MUTED),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("FONTES DO PROJETO").size(10.5).color(MUTED));
+                        egui::ScrollArea::vertical()
+                            .max_height(210.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for nome in &nomes {
+                                    let sel = selecionada.as_deref() == Some(nome.as_str());
+                                    if ui
+                                        .selectable_label(sel, RichText::new(nome).monospace())
+                                        .on_hover_text("Escolher esta fonte")
+                                        .clicked()
+                                    {
+                                        self.data_selected = Some(nome.clone());
+                                        self.data_rename = nome.clone();
+                                        self.data_edit = None;
+                                        self.data_edit_row.clear();
+                                    }
+                                    if let Some(fonte) = self.project.fonte(nome) {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "  {} colunas · {} linhas · {} ligações",
+                                                fonte.campos.len(),
+                                                fonte.linhas.len(),
+                                                liga(nome, None)
+                                            ))
+                                            .size(10.5)
+                                            .color(MUTED),
+                                        );
+                                    }
+                                }
+                            });
+                        if nomes.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "Nenhuma fonte ainda. Crie uma e importe o CSV do projeto.",
+                                )
+                                .size(11.5)
+                                .color(MUTED),
+                            );
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("NOVA FONTE").size(10.5).color(MUTED));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.data_new)
+                                    .desired_width(120.0)
+                                    .hint_text("pedido"),
+                            );
+                            if ui
+                                .small_button("criar")
+                                .on_hover_text("Nasce com a coluna id; o resto vem do CSV.")
+                                .clicked()
+                            {
+                                let base = self.data_new.clone();
+                                self.nova_fonte(&base);
+                                self.data_new.clear();
+                            }
+                        });
+                        ui.separator();
+                        ui.label(
+                            RichText::new("CSV (caminho no disco)")
+                                .size(10.5)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.data_csv)
+                                .desired_width(220.0)
+                                .hint_text("dados/pedidos.csv"),
+                        );
+                        ui.horizontal(|ui| {
+                            let tem = selecionada.is_some() && !self.data_csv.trim().is_empty();
+                            ui.add_enabled_ui(tem, |ui| {
+                                if ui
+                                    .small_button("importar para a fonte")
+                                    .on_hover_text(
+                                        "O cabeçalho dá as colunas e os valores dão os tipos",
+                                    )
+                                    .clicked()
+                                {
+                                    let nome = selecionada.clone().unwrap_or_default();
+                                    let caminho = self.data_csv.trim().to_string();
+                                    self.importar_csv(&nome, &caminho);
+                                }
+                                if ui
+                                    .small_button("exportar a fonte")
+                                    .on_hover_text("Escreve a fonte como CSV no caminho acima.")
+                                    .clicked()
+                                {
+                                    let nome = selecionada.clone().unwrap_or_default();
+                                    let caminho = self.data_csv.trim().to_string();
+                                    self.exportar_csv(&nome, &caminho);
+                                }
+                            });
+                        });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        let (Some(resumo), Some(nome_sel)) = (resumo.clone(), selecionada.clone())
+                        else {
+                            ui.label(
+                                RichText::new("Escolha ou crie uma fonte à esquerda.")
+                                    .size(11.5)
+                                    .color(MUTED),
+                            );
+                            return;
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{nome_sel} · {} registros", resumo.linhas))
+                                    .strong()
+                                    .size(12.5),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.data_rename)
+                                    .desired_width(110.0)
+                                    .hint_text("novo nome"),
+                            );
+                            if ui.small_button("renomear").clicked() {
+                                let para = self.data_rename.clone();
+                                self.renomear_fonte(&nome_sel, &para);
+                            }
+                            if ui
+                                .small_button("excluir")
+                                .on_hover_text("Desliga quem aponta para ela antes de apagar.")
+                                .clicked()
+                            {
+                                self.excluir_fonte(&nome_sel);
+                            }
+                        });
+                        if !resumo.origem.is_empty() {
+                            ui.label(
+                                RichText::new(format!("origem: {}", resumo.origem))
+                                    .size(10.5)
+                                    .color(MUTED),
+                            );
+                        }
+                        if resumo.colunas.is_empty() {
+                            ui.label(
+                                RichText::new("Sem colunas: o app não compila com fonte vazia.")
+                                    .size(11.5)
+                                    .color(ACCENT),
+                            );
+                        }
+                        ui.label(RichText::new("COLUNAS").size(10.5).color(MUTED));
+                        for (coluna, tipo) in &resumo.colunas {
+                            let quantas = liga(&nome_sel, Some(coluna));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(coluna).monospace().size(11.5).color(TEXT));
+                                ui.label(RichText::new(tipo).size(10.5).color(MUTED));
+                                if quantas > 0 {
+                                    ui.label(
+                                        RichText::new(format!("{quantas} ligações"))
+                                            .size(10.5)
+                                            .color(ACCENT),
+                                    );
+                                }
+                                if ui.small_button("remover").clicked() {
+                                    self.drop_coluna(&nome_sel, coluna);
+                                }
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.data_col_nome)
+                                    .desired_width(90.0)
+                                    .hint_text("coluna"),
+                            );
+                            egui::ComboBox::from_id_salt("data_col_tipo")
+                                .selected_text(self.data_col_tipo.rotulo())
+                                .show_ui(ui, |ui| {
+                                    for tipo in [
+                                        FieldType::Texto,
+                                        FieldType::Inteiro,
+                                        FieldType::Decimal,
+                                        FieldType::Data,
+                                        FieldType::Logico,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.data_col_tipo,
+                                            tipo,
+                                            tipo.rotulo(),
+                                        );
+                                    }
+                                });
+                            if ui.small_button("adicionar").clicked() {
+                                let nome = self.data_col_nome.clone();
+                                let tipo = self.data_col_tipo;
+                                self.add_coluna(&nome_sel, &nome, tipo);
+                            }
+                        });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("REGISTROS").size(10.5).color(MUTED));
+                            if ui
+                                .small_button("acrescentar linha")
+                                .on_hover_text("Registro em branco no fim, como o Append.")
+                                .clicked()
+                            {
+                                self.acrescentar_linha(&nome_sel);
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (i, linha) in resumo.grade.iter().enumerate() {
+                                    let editando = self
+                                        .data_edit
+                                        .as_ref()
+                                        .is_some_and(|(f, idx)| *idx == i && f == &nome_sel);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:>3}", i + 1))
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(MUTED),
+                                        );
+                                        if editando {
+                                            for celula in self.data_edit_row.iter_mut() {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(celula)
+                                                        .desired_width(90.0)
+                                                        .char_limit(120),
+                                                );
+                                            }
+                                            if ui.small_button("ok").clicked() {
+                                                self.aplicar_linha();
+                                            }
+                                            if ui.small_button("cancelar").clicked() {
+                                                self.data_edit = None;
+                                                self.data_edit_row.clear();
+                                            }
+                                        } else {
+                                            for celula in linha {
+                                                ui.label(
+                                                    RichText::new(if celula.is_empty() {
+                                                        "—"
+                                                    } else {
+                                                        celula.as_str()
+                                                    })
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(TEXT),
+                                                );
+                                            }
+                                            if ui.small_button("editar").clicked() {
+                                                self.editar_linha(&nome_sel, i);
+                                            }
+                                            if ui.small_button("apagar").clicked() {
+                                                self.drop_linha(&nome_sel, i);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        if resumo.linhas > resumo.grade.len() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "+ {} registros além dos {} mostrados",
+                                    resumo.linhas - resumo.grade.len(),
+                                    resumo.grade.len()
+                                ))
+                                .size(10.5)
+                                .color(MUTED),
+                            );
+                        }
+                    });
+                });
+                if !quebradas.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Ligações sem fonte ou coluna no projeto:")
+                            .size(11.0)
+                            .color(ACCENT),
+                    );
+                    for linha in &quebradas {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} → {}.{}",
+                                linha.screen,
+                                if linha.flow.component.is_empty() {
+                                    "componente sem nome"
+                                } else {
+                                    linha.flow.component.as_str()
+                                },
+                                linha.flow.bind.fonte,
+                                linha.flow.bind.campo
+                            ))
+                            .size(11.0)
+                            .color(TEXT),
+                        );
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(self.data_undo.is_some(), |ui| {
+                        if ui
+                            .button("Desfazer o último gesto")
+                            .on_hover_text("Volta as fontes do projeto ao estado de antes.")
+                            .clicked()
+                        {
+                            self.desfazer_fontes();
+                        }
+                    });
+                    if ui
+                        .button("Gerar o app     Ctrl+G")
+                        .on_hover_text("Escreve src/data.rs com o registro do projeto.")
+                        .clicked()
+                    {
+                        self.generate_project();
+                    }
+                    if ui
+                        .button("Rodar     F5")
+                        .on_hover_text("Abre o app com as fontes já abertas no runtime.")
+                        .clicked()
+                    {
+                        self.run_project();
+                    }
+                });
+            });
+        self.data_window = aberto;
+    }
+
     /// O app gerado pode ser fechado pelo usuário; aqui o IDE percebe e libera o "Parar".
     fn poll_run(&mut self) {
         let vivo = self
@@ -1678,11 +2520,28 @@ impl AetherIde {
         match gerado {
             Ok((message, merged_handlers)) => {
                 let soltas = self.nav_rows().iter().filter(|linha| linha.solto).count();
-                self.message = if soltas > 0 {
+                let quebradas = self
+                    .bind_rows()
+                    .iter()
+                    .filter(|linha| linha.quebrado)
+                    .count();
+                self.message = if soltas > 0 && quebradas > 0 {
+                    format!(
+                        "{message} · {soltas} ações apontam tela fora do projeto · {quebradas} ligações sem fonte"
+                    )
+                } else if soltas > 0 {
                     format!("{message} · {soltas} ações apontam tela fora do projeto")
+                } else if quebradas > 0 {
+                    format!(
+                        "{message} · {quebradas} ligações apontam fonte ou coluna que não existe"
+                    )
                 } else {
                     message
                 };
+                if quebradas > 0 {
+                    self.data_window = true;
+                    self.data_refresh = 0;
+                }
                 if let Some(handlers) = merged_handlers {
                     self.handlers_buffer = Some(handlers);
                     self.handlers_dirty = false;
@@ -1763,6 +2622,7 @@ impl AetherIde {
             event_name: event.to_string(),
             handler: EventHandler::CallFunction(name.to_string()),
             nav: None,
+            cursor: None,
         });
         self.history.execute(
             Box::new(UpdateComponentCommand::new(updated)),
@@ -2905,6 +3765,24 @@ impl eframe::App for AetherIde {
                             }
                             ui.separator();
                             if ui
+                                .button(format!(
+                                    "Fontes de dados{}…",
+                                    if self.project.sources.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", self.project.sources.len())
+                                    }
+                                ))
+                                .on_hover_text(
+                                    "Banco do app: colunas, registros e importação de CSV. Ligue o campo no inspetor, aba Propriedades.",
+                                )
+                                .clicked()
+                            {
+                                self.data_window = true;
+                                self.data_refresh = 0;
+                                ui.close_menu();
+                            }
+                            if ui
                                 .button("Navegação do app…")
                                 .on_hover_text(
                                     "Mapa de telas: para onde cada ação vai e o que está sem destino",
@@ -3283,6 +4161,10 @@ impl eframe::App for AetherIde {
                         .and_then(|id| self.doc.root.find(id));
                     let updates = {
                         self.inspector.screens = self.other_screens();
+                        if self.fontes_dirty {
+                            self.inspector.fontes = self.project.sources.clone();
+                            self.fontes_dirty = false;
+                        }
                         let hints = aether_inspector::StyleHints::new(&self.doc);
                         self.inspector.draw(ui, node, is_root, &hints)
                     };
@@ -3454,6 +4336,7 @@ impl eframe::App for AetherIde {
         self.show_theme_window(ctx);
         self.show_styles_window(ctx);
         self.show_nav_window(ctx);
+        self.show_data_window(ctx);
         if self.code_window {
             let mut open = true;
             egui::Window::new(format!("Código — {}", self.doc.name))
@@ -3852,6 +4735,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("ok".into()),
             nav: Some(NavTarget::to("Cadastro", NavMode::Push)),
+            cursor: None,
         });
         grupo.children.push(botao);
         let id_grupo = grupo.id;
@@ -4486,6 +5370,7 @@ mod tests {
                 "Cadastro",
                 aether_core::NavMode::Push,
             )),
+            cursor: None,
         });
         primeira.root.children.push(entrar);
         let mut segunda = DesignDocument::new("Cadastro");
@@ -4495,6 +5380,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: aether_core::EventHandler::CallFunction("voltar_on_click".into()),
             nav: Some(aether_core::NavTarget::back()),
+            cursor: None,
         });
         segunda.root.children.push(voltar);
         (
@@ -4570,6 +5456,7 @@ mod tests {
                     destino,
                     aether_core::NavMode::Replace,
                 )),
+                cursor: None,
             });
             app.doc.root.children.push(botao);
         }
@@ -4680,6 +5567,7 @@ mod tests {
             event_name: "onClick".into(),
             handler: aether_core::EventHandler::CallFunction("custom_click".into()),
             nav: None,
+            cursor: None,
         });
         doc.root.children.push(button);
         let dir = std::env::temp_dir().join(format!("aether-ide-gen-{}", std::process::id()));
@@ -4934,5 +5822,79 @@ mod tests {
         app.selection.deselect();
         app.apply_class_to_selection("chip");
         assert_eq!(app.message, "Selecione componentes para receber o estilo.");
+    }
+
+    #[test]
+    fn o_painel_de_dados_marca_a_ligacao_que_perdeu_a_coluna() {
+        let mut app = AetherIde {
+            project_path: String::new(),
+            screen_active: "TelaPrincipal".into(),
+            doc: DesignDocument::new("TelaPrincipal"),
+            ..Default::default()
+        };
+        app.doc
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Text).com_ligacao("pedido", "cliente"));
+        app.doc
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Text).com_ligacao("pedido", "total"));
+        let mut fonte = DataSource::new("pedido").with_field("cliente", FieldType::Texto);
+        fonte.push_bruto(&["Ana"]);
+        app.project.sources.push(fonte);
+        let linhas = app.bind_rows();
+        assert_eq!(linhas.len(), 2);
+        assert_eq!(
+            linhas.iter().filter(|linha| linha.quebrado).count(),
+            1,
+            "só a coluna que não existe quebra"
+        );
+    }
+
+    #[test]
+    fn renomear_ou_apagar_a_fonte_religa_as_telas() {
+        let mut app = AetherIde {
+            project_path: String::new(),
+            screen_active: "TelaPrincipal".into(),
+            doc: DesignDocument::new("TelaPrincipal"),
+            ..Default::default()
+        };
+        app.doc
+            .root
+            .children
+            .push(ComponentNode::new(ComponentType::Text).com_ligacao("pedido", "cliente"));
+        let mut fonte = DataSource::new("pedido").with_field("cliente", FieldType::Texto);
+        fonte.push_bruto(&["Ana"]);
+        app.project.sources.push(fonte);
+        app.renomear_fonte("pedido", "Meus Pedidos");
+        assert!(app.project.fonte("meus_pedidos").is_some());
+        assert_eq!(
+            app.doc.root.children[0].data_bind,
+            Some(DataBind {
+                fonte: "meus_pedidos".into(),
+                campo: "cliente".into(),
+            }),
+            "a tela acompanha o nome novo"
+        );
+        app.desfazer_fontes();
+        assert!(
+            app.project.fonte("pedido").is_some(),
+            "um nível de desfazer"
+        );
+        assert_eq!(
+            app.doc.root.children[0]
+                .data_bind
+                .as_ref()
+                .map(|b| b.fonte.as_str()),
+            Some("pedido"),
+            "o desfazer religa a tela também"
+        );
+        app.excluir_fonte("pedido");
+        assert!(app.project.sources.is_empty());
+        assert_eq!(
+            app.doc.root.children[0].data_bind, None,
+            "fonte excluída não deixa ligação órfã"
+        );
     }
 }

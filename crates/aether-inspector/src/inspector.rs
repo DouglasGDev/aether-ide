@@ -1,8 +1,9 @@
 use aether_core::{
-    Color, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
-    NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
-    builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
-    parse_class_list, supported_events_for,
+    Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp, DataBind, DataSource,
+    DesignDocument, Dimension, EventHandler, NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS,
+    ResolvedStyle, StyleResolver, Variant, aceita_ligacao, builtin_utility_suggestions,
+    class_names, document_utility_suggestions, format_class_list, parse_class_list,
+    supported_events_for,
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
@@ -58,6 +59,8 @@ pub struct ObjectInspector {
     draft: Option<ComponentNode>,
     /// Telas do projeto — a lista que o evento pode escolher como destino.
     pub screens: Vec<String>,
+    /// Fontes do projeto — o que a aba Dados oferece para ligar o componente.
+    pub fontes: Vec<DataSource>,
     dirty: bool,
     pending_handler: Option<(ComponentId, String)>,
     tab: InspectorTab,
@@ -224,6 +227,11 @@ impl ObjectInspector {
                                 commit |= response.lost_focus() || response.drag_stopped();
                             }
                         }
+                    }
+                    section(ui, "DADOS");
+                    if draw_data_bind(ui, draft, &self.fontes) {
+                        changed = true;
+                        commit = true;
                     }
                 }
                 InspectorTab::Style => {
@@ -418,6 +426,10 @@ impl ObjectInspector {
                     let mut removed: Option<String> = None;
                     let mut navs: Vec<Option<NavTarget>> =
                         draft.events.iter().map(|b| b.nav.clone()).collect();
+                    let mut cursors: Vec<Option<CursorAction>> =
+                        draft.events.iter().map(|b| b.cursor.clone()).collect();
+                    let nomes_fontes: Vec<String> =
+                        self.fontes.iter().map(|f| f.nome.clone()).collect();
                     for (index, binding) in draft.events.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -432,6 +444,7 @@ impl ObjectInspector {
                                     .color(ACCENT),
                             );
                             nav_button(ui, &mut navs[index], &self.screens.clone());
+                            cursor_button(ui, &mut cursors[index], &nomes_fontes);
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -446,11 +459,19 @@ impl ObjectInspector {
                             );
                         });
                     }
-                    if navs.iter().enumerate().any(|(index, nav)| {
-                        *nav != draft.events[index].nav
-                    }) {
+                    let nav_mudou =
+                        navs.iter().enumerate().any(|(index, nav)| {
+                            *nav != draft.events[index].nav
+                        });
+                    let cursor_mudou = cursors.iter().enumerate().any(|(index,acao)| {
+                        *acao != draft.events[index].cursor
+                    });
+                    if nav_mudou || cursor_mudou {
                         for (index, nav) in navs.into_iter().enumerate() {
                             draft.events[index].nav = nav;
+                        }
+                        for (index, acao) in cursors.into_iter().enumerate() {
+                            draft.events[index].cursor = acao;
                         }
                         changed = true;
                         commit = true;
@@ -783,6 +804,164 @@ fn property_editor(
     }
 }
 
+/// Ligação do componente a uma fonte e um campo, como `DataSource` + `DataField`
+/// no Delphi: a tela não guarda o valor, ela mostra o registro atual da fonte.
+fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource]) -> bool {
+    if !aceita_ligacao(&draft.component_type) {
+        ui.label(
+            RichText::new("Este componente não mostra campos de uma fonte.")
+                .size(11.5)
+                .color(MUTED),
+        );
+        return false;
+    }
+    if fontes.is_empty() {
+        ui.label(
+            RichText::new("Nenhuma fonte no projeto — Projeto › Fontes de dados…")
+                .size(11.5)
+                .color(MUTED),
+        );
+        return false;
+    }
+    let bind = draft.data_bind.clone();
+    let mut nome_fonte = bind.as_ref().map(|b| b.fonte.clone()).unwrap_or_default();
+    let mut nome_campo = bind.map(|b| b.campo).unwrap_or_default();
+    let rotulo_fonte = if nome_fonte.is_empty() {
+        "nenhuma".to_string()
+    } else {
+        nome_fonte.clone()
+    };
+    let mut linhas = Vec::new();
+    for fonte in fontes {
+        linhas.push((
+            fonte.nome.clone(),
+            fonte
+                .campos
+                .iter()
+                .map(|c| (c.nome.clone(), c.tipo.rotulo()))
+                .collect::<Vec<_>>(),
+        ));
+    }
+    let mut escolhido_fonte = nome_fonte.clone();
+    ui.horizontal(|ui| {
+        field_label(ui, "Fonte");
+        egui::ComboBox::from_id_salt("data_fonte")
+            .width(150.0)
+            .selected_text(RichText::new(rotulo_fonte).monospace().size(11.5))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut escolhido_fonte, String::new(), "nenhuma");
+                for (nome, campos) in &linhas {
+                    ui.selectable_value(
+                        &mut escolhido_fonte,
+                        nome.clone(),
+                        format!("{nome} · {} colunas", campos.len()),
+                    );
+                }
+            });
+    });
+    if escolhido_fonte != nome_fonte {
+        nome_fonte = escolhido_fonte;
+        // Coluna de outra fonte não vale: trocar a fonte deixa escolher o campo de novo.
+        nome_campo.clear();
+    }
+    if let Some((_, campos)) = linhas.iter().find(|(nome, _)| nome == &nome_fonte)
+        && !nome_fonte.is_empty()
+    {
+        let rotulo_campo = if nome_campo.is_empty() {
+            "escolher…".to_string()
+        } else {
+            nome_campo.clone()
+        };
+        let tipo = campos
+            .iter()
+            .find(|(nome, _)| nome == &nome_campo)
+            .map(|(_, tipo)| *tipo)
+            .unwrap_or("");
+        let mut escolhido_campo = nome_campo.clone();
+        ui.horizontal(|ui| {
+            field_label(ui, "Campo");
+            egui::ComboBox::from_id_salt("data_campo")
+                .width(150.0)
+                .selected_text(RichText::new(rotulo_campo).monospace().size(11.5))
+                .show_ui(ui, |ui| {
+                    for (nome, _) in campos {
+                        ui.selectable_value(&mut escolhido_campo, nome.clone(), nome.as_str());
+                    }
+                });
+            if !nome_campo.is_empty() {
+                ui.label(RichText::new(tipo).size(10.5).color(MUTED));
+            }
+        });
+        nome_campo = escolhido_campo;
+    }
+    let desejado = if nome_fonte.is_empty() {
+        None
+    } else {
+        Some(DataBind {
+            fonte: nome_fonte,
+            campo: nome_campo,
+        })
+    };
+    if desejado != draft.data_bind {
+        draft.data_bind = desejado;
+        return true;
+    }
+    false
+}
+
+/// Botão do movimento de cursor na fonte: os botões do `DBNavigator` do Delphi,
+/// declarados no evento em vez de escritos à mão no handler.
+fn cursor_button(ui: &mut Ui, cursor: &mut Option<CursorAction>, fontes: &[String]) {
+    let rotulo = match cursor.as_ref() {
+        Some(acao) => format!("⌁ {} › {}", acao.fonte, acao.op.rotulo()),
+        None => "dados…".into(),
+    };
+    let cor = if cursor.is_some() { ACCENT } else { MUTED };
+    let resposta = ui
+        .small_button(RichText::new(rotulo).size(11.0).color(cor))
+        .on_hover_text("Move o cursor de uma fonte quando esta ação dispara");
+    resposta.context_menu(|ui| {
+        if ui.button("Sem movimento de fonte").clicked() {
+            *cursor = None;
+            ui.close_menu();
+            return;
+        }
+        if fontes.is_empty() {
+            ui.label(
+                RichText::new("nenhuma fonte no projeto")
+                    .size(10.5)
+                    .color(MUTED),
+            );
+            return;
+        }
+        ui.separator();
+        for fonte in fontes {
+            if ui.button(format!("fonte {fonte}")).clicked() {
+                let op = cursor.as_ref().map_or(CursorOp::Proximo, |acao| acao.op);
+                *cursor = Some(CursorAction::novo(fonte, op));
+                ui.close_menu();
+            }
+        }
+        if cursor.is_some() {
+            ui.separator();
+            for op in CursorOp::todos() {
+                if ui
+                    .button(op.rotulo())
+                    .on_hover_text("O que este botão faz com o registro atual")
+                    .clicked()
+                {
+                    let nome = cursor
+                        .as_ref()
+                        .map(|acao| acao.fonte.clone())
+                        .unwrap_or_default();
+                    *cursor = Some(CursorAction { fonte: nome, op });
+                    ui.close_menu();
+                }
+            }
+        }
+    });
+}
+
 /// Botão que mostra e muda para onde a ação vai: nenhuma tela, trocar,
 /// empilhar ou voltar — o "Form2.Show" do designer.
 fn nav_button(ui: &mut Ui, nav: &mut Option<NavTarget>, screens: &[String]) {
@@ -932,12 +1111,14 @@ mod tests {
             event_name: "onClick".into(),
             handler: EventHandler::CallFunction("ok_on_click".into()),
             nav: None,
+            cursor: None,
         });
         node.events.push(EventBinding {
             source: node.id,
             event_name: "onLongPress".into(),
             handler: EventHandler::CallFunction("ok_on_long_press".into()),
             nav: None,
+            cursor: None,
         });
         assert!(unbind_event(&mut node, "onClick"));
         assert_eq!(node.events.len(), 1);
