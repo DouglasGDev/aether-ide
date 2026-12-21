@@ -513,7 +513,7 @@ fn rust_string(raw: &str) -> String {
 
 fn cargo_toml(config: &CodegenConfig) -> String {
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
 }
@@ -764,6 +764,10 @@ mod tests {
         );
         let cargo = &files[0].content;
         assert!(cargo.contains("name = \"tela_principal\""));
+        assert!(
+            cargo.trim().ends_with("[workspace]"),
+            "sem raiz de workspace própria o `cargo run` falha dentro de outro workspace"
+        );
         assert!(
             cargo.contains("aether-runtime = { path = \"../aether-ide/crates/aether-runtime\" }")
         );
