@@ -359,8 +359,10 @@ impl Runner {
         let point = self.pointer_logical(position);
         let flat = widgets_of(&self.root);
         let (raw, parents, _scrolled) = self.rects();
-        let changed = interact::wheel(&mut self.inter, &flat, &raw, &parents, point, delta as f32);
-        if changed {
+        let (moved, fired) =
+            interact::wheel(&mut self.inter, &flat, &raw, &parents, point, delta as f32);
+        self.dispatch(fired);
+        if moved {
             self.window.request_redraw();
         }
     }

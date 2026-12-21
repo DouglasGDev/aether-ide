@@ -27,13 +27,14 @@ pub const EVENT_ON_LONG_PRESS: &str = "onLongPress";
 pub const EVENT_ON_SCROLL: &str = "onScroll";
 
 /// Eventos que o runtime desktop dispara hoje; os demais ganham stub no
-/// `handlers.rs` mas não são conectados até a Fase 3.
+/// `handlers.rs` mas não são conectados até a fase do toque longo (mobile).
 pub const RUNTIME_EVENTS: &[&str] = &[
     EVENT_ON_CLICK,
     EVENT_ON_CHANGE,
     EVENT_ON_SUBMIT,
     EVENT_ON_FOCUS,
     EVENT_ON_BLUR,
+    EVENT_ON_SCROLL,
 ];
 
 pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {

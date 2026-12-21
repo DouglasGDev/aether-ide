@@ -448,6 +448,7 @@ fn event_method(event: &str) -> &'static str {
         "onSubmit" => "on_submit",
         "onFocus" => "on_focus",
         "onBlur" => "on_blur",
+        "onScroll" => "on_scroll",
         _ => "on_click",
     }
 }
@@ -719,6 +720,23 @@ mod tests {
             .collect();
         assert!(names.contains(&"botao_on_click"));
         assert!(names.contains(&"botao_2_on_click"));
+    }
+
+    #[test]
+    fn scroll_view_vincula_on_scroll() {
+        let mut doc = DesignDocument::new("Tela");
+        let mut view = ComponentNode::new(ComponentType::ScrollView).with_name("Painel");
+        view.layout.width = Dimension::Px(200.0);
+        view.layout.height = Dimension::Px(120.0);
+        doc.root.children.push(view);
+        let ui = ui_source(&doc);
+        assert!(ui.contains(".on_scroll(crate::handlers::painel_on_scroll)"));
+        let stubs = handler_stubs(&doc);
+        let names: Vec<&str> = stubs
+            .iter()
+            .flat_map(|(_, list)| list.iter().map(String::as_str))
+            .collect();
+        assert!(names.contains(&"painel_on_scroll"));
     }
 
     #[test]

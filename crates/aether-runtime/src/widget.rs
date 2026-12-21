@@ -282,6 +282,10 @@ impl Widget {
         self.handlers.push((aether_core::EVENT_ON_BLUR, handler));
         self
     }
+    pub fn on_scroll(mut self, handler: Handler) -> Self {
+        self.handlers.push((aether_core::EVENT_ON_SCROLL, handler));
+        self
+    }
 
     pub fn find(&self, name: &str) -> Option<&Widget> {
         if self.name == name {

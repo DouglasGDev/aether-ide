@@ -2,7 +2,8 @@
 //! eventos disparados pelos componentes. A janela só repassa input cru.
 
 use aether_core::{
-    EVENT_ON_BLUR, EVENT_ON_CHANGE, EVENT_ON_CLICK, EVENT_ON_FOCUS, EVENT_ON_SUBMIT,
+    EVENT_ON_BLUR, EVENT_ON_CHANGE, EVENT_ON_CLICK, EVENT_ON_FOCUS, EVENT_ON_SCROLL,
+    EVENT_ON_SUBMIT,
 };
 
 use crate::{
@@ -234,8 +235,8 @@ pub fn pointer_move(
     fired
 }
 
-/// Roda do mouse: move o scroll do ScrollView mais profundo sob o cursor.
-/// `rects` são os retângulos sem scroll; devolve true se algo deslocou.
+/// Roda do mouse: move o scroll do ScrollView mais profundo sob o cursor e dispara
+/// `onScroll` nele. `rects` são os retângulos sem scroll; o bool diz se algo deslocou.
 pub fn wheel(
     inter: &mut Interaction,
     widgets: &[&Widget],
@@ -243,7 +244,8 @@ pub fn wheel(
     parents: &[usize],
     point: (f32, f32),
     delta: f32,
-) -> bool {
+) -> (bool, Vec<Fired>) {
+    let mut fired = Vec::new();
     let target = widgets
         .iter()
         .enumerate()
@@ -252,7 +254,9 @@ pub fn wheel(
             widget.kind == WidgetKind::ScrollView && rects[*index].contains(point.0, point.1)
         })
         .map(|(index, _)| index);
-    let Some(index) = target else { return false };
+    let Some(index) = target else {
+        return (false, fired);
+    };
     let extent = widgets
         .iter()
         .enumerate()
@@ -277,7 +281,7 @@ pub fn wheel(
         .map_or(0.0, |(_, value)| *value);
     let updated = (current + delta).clamp(0.0, max_scroll);
     if (updated - current).abs() <= f32::EPSILON {
-        return false;
+        return (false, fired);
     }
     match inter
         .scrolls
@@ -287,7 +291,8 @@ pub fn wheel(
         Some(entry) => entry.1 = updated,
         None => inter.scrolls.push((index, updated)),
     }
-    true
+    fire(widgets[index], EVENT_ON_SCROLL, &mut fired, index);
+    (true, fired)
 }
 
 /// Tab/Shift+Tab move o foco entre componentes interativos na ordem de pintura.
@@ -706,36 +711,74 @@ mod tests {
             RectF::new(0.0, 0.0, 100.0, 400.0),
         ];
         let mut inter = Interaction::default();
-        assert!(wheel(
-            &mut inter,
-            &flat,
-            &rects,
-            &parents,
-            (50.0, 50.0),
-            60.0
-        ));
+        assert!(wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 60.0).0);
         assert_eq!(inter.scrolls, vec![(1, 60.0)]);
         // Clampa no fim do conteúdo: extent 400, altura 100 → máximo 300.
-        assert!(wheel(
-            &mut inter,
-            &flat,
-            &rects,
-            &parents,
-            (50.0, 50.0),
-            500.0
-        ));
+        assert!(wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 500.0).0);
         assert_eq!(inter.scrolls, vec![(1, 300.0)]);
-        assert!(!wheel(
-            &mut inter,
-            &flat,
-            &rects,
-            &parents,
-            (150.0, 50.0),
-            10.0
-        ));
+        let fora = wheel(&mut inter, &flat, &rects, &parents, (150.0, 50.0), 10.0);
+        assert!(!fora.0);
+        assert!(fora.1.is_empty());
         let scrolled = crate::layout::apply_scroll(&rects, &parents, &inter.scrolls);
         assert_eq!(scrolled[2].y, -300.0);
         assert_eq!(scrolled[1].y, 0.0);
+    }
+
+    fn scroll_tree(bound: bool) -> Widget {
+        let tall = Widget::text("Conteudo").rect(0.0, 0.0, 100.0, 400.0);
+        let view = Widget::scroll_view("Lista")
+            .rect(0.0, 0.0, 100.0, 100.0)
+            .children(vec![tall]);
+        let view = if bound {
+            view.on_scroll(noop_handler)
+        } else {
+            view
+        };
+        Widget::container("Root")
+            .rect(0.0, 0.0, 200.0, 500.0)
+            .children(vec![view])
+    }
+
+    #[test]
+    fn wheel_dispara_on_scroll_so_quem_tem_handler() {
+        let rects = vec![
+            RectF::new(0.0, 0.0, 200.0, 500.0),
+            RectF::new(0.0, 0.0, 100.0, 100.0),
+            RectF::new(0.0, 0.0, 100.0, 400.0),
+        ];
+        let mut inter = Interaction::default();
+        let solto = scroll_tree(false);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&solto, &mut flat);
+        let parents = crate::layout::parents_of(&solto);
+        let (moved, fired) = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0);
+        assert!(moved);
+        assert!(fired.is_empty());
+
+        let vinculado = scroll_tree(true);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&vinculado, &mut flat);
+        let parents = crate::layout::parents_of(&vinculado);
+        let mut inter = Interaction::default();
+        let fired = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0).1;
+        assert_eq!(
+            fired,
+            vec![Fired {
+                widget: 1,
+                event: EVENT_ON_SCROLL
+            }]
+        );
+        // Até o fim do conteúdo (extent 400, altura 100 → máximo 300) ainda dispara.
+        assert!(
+            wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 260.0)
+                .1
+                .len()
+                == 1
+        );
+        // Passou do fim: não desloca, então nada dispara.
+        let parado = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0);
+        assert!(!parado.0);
+        assert!(parado.1.is_empty());
     }
 
     #[test]
@@ -759,14 +802,7 @@ mod tests {
         ];
         let mut app = App::new(HashMap::new());
         let mut inter = Interaction::default();
-        assert!(wheel(
-            &mut inter,
-            &flat,
-            &raw,
-            &parents,
-            (110.0, 45.0),
-            120.0
-        ));
+        assert!(wheel(&mut inter, &flat, &raw, &parents, (110.0, 45.0), 120.0).0);
         let scrolled = crate::layout::apply_scroll(&raw, &parents, &inter.scrolls);
         // Botão sobe para y=62..90 e fica clicável dentro da janela de 90px.
         assert_eq!(scrolled[2], RectF::new(10.0, 62.0, 180.0, 28.0));
