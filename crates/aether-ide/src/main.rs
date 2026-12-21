@@ -1,8 +1,8 @@
 use aether_core::{
-    AlignOp, BatchCommand, Color, CommandHistory, ComponentId, ComponentNode, ComponentType,
-    DesignDocument, EventBinding, EventHandler, RemoveComponentCommand, ResolvedStyle, Shadow,
-    StyleResolver, StyleSheet, StyleSnapshot, Theme, ThemeMode, UpdateComponentCommand,
-    UpdateStyleDocCommand, apply_align, effective_size,
+    AddComponentCommand, AlignOp, BatchCommand, Color, Command, CommandHistory, ComponentId,
+    ComponentNode, ComponentType, CompositeCommand, DesignDocument, EventBinding, EventHandler,
+    RemoveComponentCommand, ResolvedStyle, Shadow, StyleResolver, StyleSheet, StyleSnapshot, Theme,
+    ThemeMode, UpdateComponentCommand, UpdateStyleDocCommand, apply_align, effective_size,
 };
 use aether_designer::{CanvasOptions, DesignerCanvas, Palette, Selection};
 use aether_inspector::ObjectInspector;
@@ -10,7 +10,7 @@ use aether_widgets::ui::{self as design, ACCENT, BORDER, CANVAS, Icon, MUTED, SU
 use eframe::egui;
 use eframe::egui::RichText;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -126,6 +126,7 @@ struct AetherIde {
     theme_reset_confirm: bool,
     styles_window: bool,
     style_gesture: Option<StyleGesture>,
+    clipboard: Vec<(ComponentId, ComponentNode)>,
     quadro: u64,
 }
 
@@ -173,8 +174,33 @@ impl Default for AetherIde {
             theme_reset_confirm: false,
             styles_window: false,
             style_gesture: None,
+            clipboard: Vec::new(),
             quadro: 0,
         }
+    }
+}
+
+/// Nome de cópia livre: `_copia`, `_copia2`, … — o Delphi batiza igual ao duplicar.
+fn free_name(base: &str, usados: &mut HashSet<String>) -> String {
+    let raiz = if base.is_empty() { "Componente" } else { base };
+    let mut candidato = format!("{raiz}_copia");
+    let mut n = 2;
+    while usados.contains(&candidato) {
+        candidato = format!("{raiz}_copia{n}");
+        n += 1;
+    }
+    usados.insert(candidato.clone());
+    candidato
+}
+
+/// Renomeia os descendentes nomeados da cópia: no Delphi o nome é identificador
+/// do componente e precisa ser único no documento inteiro.
+fn rename_branch(node: &mut ComponentNode, usados: &mut HashSet<String>) {
+    for child in &mut node.children {
+        if let Some(base) = child.name.clone() {
+            child.name = Some(free_name(&base, usados));
+        }
+        rename_branch(child, usados);
     }
 }
 
@@ -222,6 +248,131 @@ impl AetherIde {
 
     /// Alinha/distribui a seleção múltipla (Delphi Position → Align) em um
     /// único passo de undo/redo. Exige dois ou mais irmãos do mesmo pai.
+    /// Nomes já usados no documento — o colar precisa de nomes únicos.
+    fn used_names(&self) -> HashSet<String> {
+        fn walk(node: &ComponentNode, fora: &mut HashSet<String>) {
+            if let Some(nome) = &node.name {
+                fora.insert(nome.clone());
+            }
+            for child in &node.children {
+                walk(child, fora);
+            }
+        }
+        let mut fora = HashSet::new();
+        walk(&self.doc.root, &mut fora);
+        fora
+    }
+
+    /// Seleção em ordem de documento, sem duplicar quem já está dentro de outro
+    /// selecionado. Cada entrada guarda o pai de origem, como no Delphi.
+    fn selection_snapshot(&self) -> Vec<(ComponentId, ComponentNode)> {
+        let raiz = self.doc.root.id;
+        let marcados: Vec<ComponentId> = self
+            .selection
+            .ids()
+            .iter()
+            .copied()
+            .filter(|id| *id != raiz)
+            .collect();
+        let mut fora = Vec::new();
+        fn colher(
+            node: &ComponentNode,
+            pai: ComponentId,
+            marcados: &[ComponentId],
+            fora: &mut Vec<(ComponentId, ComponentNode)>,
+        ) {
+            for child in &node.children {
+                if marcados.contains(&child.id) {
+                    fora.push((pai, child.clone()));
+                } else {
+                    colher(child, child.id, marcados, fora);
+                }
+            }
+        }
+        if !marcados.is_empty() {
+            colher(&self.doc.root, self.doc.root.id, &marcados, &mut fora);
+        }
+        fora
+    }
+    /// Copia a seleção para a área de transferência interna do IDE (Ctrl+C).
+    fn copy_selection(&mut self) {
+        self.flush_inspector();
+        let pego = self.selection_snapshot();
+        let total = pego.len();
+        if total == 0 {
+            self.message =
+                "Selecione componentes para copiar — Ctrl+clique pega mais de um.".into();
+            return;
+        }
+        self.clipboard = pego;
+        self.message = format!("Copiado: {total} componente(s) — Ctrl+V cola.");
+    }
+
+    /// Insere cópias com id e nome novos, deslocadas 16 px, num passo único de undo.
+    fn paste_entries(&mut self, entradas: &[(ComponentId, ComponentNode)]) -> usize {
+        let mut usados = self.used_names();
+        let mut partes: Vec<Box<dyn Command>> = Vec::new();
+        let mut novos: Vec<ComponentId> = Vec::new();
+        for (pai, original) in entradas {
+            let mut node = original.clone();
+            node.renew();
+            node.layout.x += 16.0;
+            node.layout.y += 16.0;
+            let base = node.name.clone().unwrap_or_default();
+            node.name = Some(free_name(&base, &mut usados));
+            rename_branch(&mut node, &mut usados);
+            novos.push(node.id);
+            partes.push(Box::new(AddComponentCommand::new(
+                Some(*pai),
+                node,
+                usize::MAX,
+            )));
+        }
+        if partes.is_empty() {
+            return 0;
+        }
+        self.history.execute(
+            Box::new(CompositeCommand::new("Colar componentes", partes)),
+            &mut self.doc,
+        );
+        self.selection.deselect();
+        let mut colados = 0;
+        for id in novos {
+            if self.doc.root.find(id).is_some() {
+                self.selection.toggle(id);
+                colados += 1;
+            }
+        }
+        colados
+    }
+
+    fn paste_clipboard(&mut self) {
+        self.flush_inspector();
+        if self.clipboard.is_empty() {
+            self.message = "Nada para colar — Ctrl+C copia a seleção primeiro.".into();
+            return;
+        }
+        let entradas = self.clipboard.clone();
+        let total = self.paste_entries(&entradas);
+        self.message = if total == 0 {
+            "O pai original não existe mais — nada foi colado.".into()
+        } else {
+            format!("Colado: {total} componente(s) — Ctrl+Z desfaz.")
+        };
+    }
+
+    /// Ctrl+D: duplica a seleção sem tocar na área de transferência.
+    fn duplicate_selection(&mut self) {
+        self.flush_inspector();
+        let pego = self.selection_snapshot();
+        if pego.is_empty() {
+            self.message = "Selecione componentes para duplicar.".into();
+            return;
+        }
+        let total = self.paste_entries(&pego);
+        self.message = format!("Duplicado: {total} componente(s) — Ctrl+Z desfaz.");
+    }
+
     fn align_selection(&mut self, op: AlignOp) {
         self.flush_inspector();
         let ids = self.selection.ids().to_vec();
@@ -395,6 +546,7 @@ impl AetherIde {
                 self.handlers_dirty = false;
                 self.jump_fn = None;
                 self.style_gesture = None;
+                self.clipboard.clear();
                 self.file_path = path.to_string();
                 self.message = format!("Projeto aberto: {}", self.file_path);
                 true
@@ -1343,6 +1495,32 @@ impl eframe::App for AetherIde {
                                 ui.close_menu();
                             }
                             ui.separator();
+                            let tem_selecao = self.selection.count() > 0;
+                            let tem_copias = !self.clipboard.is_empty();
+                            if ui
+                                .add_enabled(tem_selecao, egui::Button::new("Copiar     Ctrl+C"))
+                                .on_hover_text("Área de transferência do IDE — cola no mesmo documento.")
+                                .clicked()
+                            {
+                                self.copy_selection();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(tem_copias, egui::Button::new("Colar      Ctrl+V"))
+                                .clicked()
+                            {
+                                self.paste_clipboard();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(tem_selecao, egui::Button::new("Duplicar   Ctrl+D"))
+                                .on_hover_text("Cópia deslocada 16 px, com nomes novos — um Ctrl+Z desfaz.")
+                                .clicked()
+                            {
+                                self.duplicate_selection();
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             let multi = self.selection.count() >= 2;
                             ui.add_enabled_ui(multi, |ui| {
                                 for op in [
@@ -1755,6 +1933,15 @@ impl eframe::App for AetherIde {
                     self.redo_step();
                 } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
                     self.undo_step();
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::C)) {
+                    self.copy_selection();
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V)) {
+                    self.paste_clipboard();
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
+                    self.duplicate_selection();
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                     let ids: Vec<ComponentId> = self
@@ -2176,6 +2363,103 @@ mod tests {
     use super::*;
     use aether_core::{AddComponentCommand, ComponentType};
 
+    #[test]
+    fn copiar_e_colar_preservam_arvore_e_unem_nomes_ids() {
+        let mut app = AetherIde::default();
+        let mut grupo = ComponentNode::new(ComponentType::Container).with_name("Grupo");
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        botao.events.push(EventBinding {
+            source: grupo.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::NavigateTo("outra".into()),
+        });
+        grupo.children.push(botao);
+        let id_grupo = grupo.id;
+        app.doc.root.children.push(grupo);
+        app.selection.select(id_grupo);
+        app.copy_selection();
+        assert!(app.message.starts_with("Copiado: 1"));
+        app.paste_clipboard();
+        assert_eq!(app.doc.root.children.len(), 2);
+        let colado = &app.doc.root.children[1];
+        assert_ne!(colado.id, id_grupo);
+        assert_eq!(colado.name.as_deref(), Some("Grupo_copia"));
+        assert_eq!((colado.layout.x, colado.layout.y), (16.0, 16.0));
+        assert_eq!(colado.children.len(), 1);
+        assert_eq!(colado.children[0].name.as_deref(), Some("Ok_copia"));
+        assert_eq!(colado.children[0].events[0].source, colado.id);
+        assert!(app.selection.is_selected(colado.id));
+        // Um Ctrl+Z desfaz o colado inteiro.
+        assert_eq!(app.history.undo_count(), 1);
+        assert!(app.history.undo(&mut app.doc));
+        assert_eq!(app.doc.root.children.len(), 1);
+    }
+
+    #[test]
+    fn duplicar_funciona_sem_area_de_transferencia() {
+        let mut app = AetherIde::default();
+        let botao = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let id = botao.id;
+        let original = botao.clone();
+        app.doc.root.children.push(botao);
+        app.selection.select(id);
+        app.duplicate_selection();
+        assert_eq!(app.doc.root.children.len(), 2);
+        assert!(app.clipboard.is_empty());
+        assert_eq!(app.doc.root.children[1].name.as_deref(), Some("Ok_copia"));
+        app.clipboard.push((id, original));
+        app.copy_selection();
+        assert!(app.message.starts_with("Copiado: 1"));
+        app.duplicate_selection();
+        assert_eq!(app.doc.root.children.len(), 3);
+        assert_eq!(app.clipboard.len(), 1);
+    }
+
+    #[test]
+    fn colar_sem_copiar_e_novo_documento_limparam_o_aviso() {
+        let mut app = AetherIde::default();
+        app.paste_clipboard();
+        assert!(app.message.starts_with("Nada para colar"));
+        let botao = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let id = botao.id;
+        app.doc.root.children.push(botao);
+        app.selection.select(id);
+        app.copy_selection();
+        assert_eq!(app.clipboard.len(), 1);
+        app.new_document();
+        assert!(app.clipboard.is_empty());
+        // Nome repetido ganha sufixo numérico, não sobrescreve o existente.
+        let mut app = AetherIde::default();
+        for nome in ["Ok", "Ok_copia"] {
+            app.doc
+                .root
+                .children
+                .push(ComponentNode::new(ComponentType::Button).with_name(nome));
+        }
+        let usados = app.used_names();
+        let mut usados = usados;
+        assert_eq!(free_name("Ok", &mut usados), "Ok_copia2");
+    }
+
+    #[test]
+    fn selecao_multi_copia_so_os_topos() {
+        let mut app = AetherIde::default();
+        let mut grupo = ComponentNode::new(ComponentType::Container).with_name("Grupo");
+        let botao = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let id_botao = botao.id;
+        grupo.children.push(botao);
+        let id_grupo = grupo.id;
+        app.doc.root.children.push(grupo);
+        app.selection.toggle(id_grupo);
+        app.selection.toggle(id_botao);
+        let pego = app.selection_snapshot();
+        assert_eq!(
+            pego.len(),
+            1,
+            "filho de selecionado não deve ser copiado à parte"
+        );
+        assert_eq!(pego[0].1.id, id_grupo);
+    }
     #[test]
     fn new_document_resets_selection_history_and_dirty_flag() {
         let mut app = AetherIde::default();

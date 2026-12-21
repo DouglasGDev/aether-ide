@@ -493,6 +493,40 @@ impl StyleSnapshot {
     }
 }
 
+/// Junta vários comandos num passo único de undo/redo — colar uma seleção com
+/// vários componentes desfaz tudo de uma vez, como no Delphi.
+pub struct CompositeCommand {
+    description: String,
+    parts: Vec<Box<dyn Command>>,
+}
+
+impl CompositeCommand {
+    pub fn new(description: impl Into<String>, parts: Vec<Box<dyn Command>>) -> Self {
+        Self {
+            description: description.into(),
+            parts,
+        }
+    }
+}
+
+impl Command for CompositeCommand {
+    fn execute(&mut self, doc: &mut DesignDocument) {
+        for part in &mut self.parts {
+            part.execute(doc);
+        }
+    }
+
+    fn undo(&mut self, doc: &mut DesignDocument) {
+        for part in self.parts.iter_mut().rev() {
+            part.undo(doc);
+        }
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+}
+
 /// Troca tema, biblioteca de classes ou modo guardando o valor anterior — é o
 /// undo dos editores Ferramentas → Tema… e Biblioteca de estilos…, que mexem no
 /// documento inteiro em vez de um componente.

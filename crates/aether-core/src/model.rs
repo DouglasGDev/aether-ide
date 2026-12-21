@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 
-use crate::events::EventBinding;
+use crate::events::{EventBinding, EventHandler};
 use crate::layout::{Anchors, LayoutConstraints};
 use crate::properties::{PropertyMap, PropertyValue};
 use crate::style::{StyleSheet, Theme, ThemeMode};
@@ -108,6 +108,34 @@ impl ComponentNode {
             visible: true,
             classes: Vec::new(),
             anchors: Anchors::default(),
+        }
+    }
+
+    /// Troca os ids do subtree por ids novos e remonta as referências internas.
+    /// É o que permite colar uma cópia sem violar a unicidade do documento.
+    pub fn renew(&mut self) {
+        let mut mapa = std::collections::HashMap::new();
+        self.renew_com(&mut mapa);
+    }
+
+    fn renew_com(&mut self, mapa: &mut std::collections::HashMap<ComponentId, ComponentId>) {
+        let antigo = self.id;
+        self.id = ComponentId::next();
+        mapa.insert(antigo, self.id);
+        for child in &mut self.children {
+            child.renew_com(mapa);
+        }
+        for binding in &mut self.events {
+            if let Some(novo) = mapa.get(&binding.source) {
+                binding.source = *novo;
+            }
+            let alvo = match &mut binding.handler {
+                EventHandler::SetProperty(alvo, _, _) => alvo,
+                _ => continue,
+            };
+            if let Some(novo) = mapa.get(alvo) {
+                *alvo = *novo;
+            }
         }
     }
 

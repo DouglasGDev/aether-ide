@@ -280,3 +280,65 @@ fn ancora_nao_aparece_no_documento_para_sem_ela() {
     let child = &loaded.root.children[0];
     assert!(child.anchors.left && child.anchors.right && !child.anchors.bottom);
 }
+
+#[test]
+fn renew_troca_ids_e_remonta_referencias_internas() {
+    use std::collections::HashSet;
+
+    let mut pai = ComponentNode::new(ComponentType::Container).with_name("Grupo");
+    let mut filho = ComponentNode::new(ComponentType::Button).with_name("Ok");
+    filho.events.push(EventBinding {
+        source: pai.id,
+        event_name: "onClick".into(),
+        handler: EventHandler::SetProperty(
+            filho.id,
+            "checked".into(),
+            PropertyValue::Boolean(true),
+        ),
+    });
+    let (id_pai, id_filho) = (pai.id, filho.id);
+    pai.children.push(filho);
+
+    pai.renew();
+
+    assert_ne!(pai.id, id_pai);
+    assert_ne!(pai.children[0].id, id_filho);
+    let mut ids = HashSet::new();
+    fn walk(node: &ComponentNode, ids: &mut HashSet<ComponentId>) {
+        assert!(ids.insert(node.id), "id repetido no subtree");
+        for child in &node.children {
+            walk(child, ids);
+        }
+    }
+    walk(&pai, &mut ids);
+    let binding = &pai.children[0].events[0];
+    assert_eq!(binding.source, pai.id);
+    assert!(matches!(
+        binding.handler,
+        EventHandler::SetProperty(alvo, _, _) if alvo == pai.children[0].id
+    ));
+}
+
+#[test]
+fn composite_desfaz_tudo_em_um_passo() {
+    let mut doc = DesignDocument::new("Tela");
+    let mut history = CommandHistory::new();
+    let um = ComponentNode::new(ComponentType::Button).with_name("Um");
+    let dois = ComponentNode::new(ComponentType::Button).with_name("Dois");
+    let (id_um, id_dois) = (um.id, dois.id);
+    let partes = vec![
+        Box::new(AddComponentCommand::new(None, um, 0)) as Box<dyn Command>,
+        Box::new(AddComponentCommand::new(None, dois, 1)) as Box<dyn Command>,
+    ];
+    history.execute(
+        Box::new(CompositeCommand::new("Colar componentes", partes)),
+        &mut doc,
+    );
+    assert_eq!(doc.root.children.len(), 2);
+    assert_eq!(history.undo_count(), 1);
+    assert!(history.undo(&mut doc));
+    assert!(doc.root.children.is_empty());
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc.root.children.len(), 2);
+    assert!(doc.root.find(id_um).is_some() && doc.root.find(id_dois).is_some());
+}
