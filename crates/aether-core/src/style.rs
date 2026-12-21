@@ -1435,52 +1435,32 @@ pub fn default_stylesheet() -> StyleSheet {
     );
     sheet.define(
         "btn-primary",
-        &[
-            "btn",
-            "bg-primary",
-            "text-primary-fg",
-            "shadow-sm",
-            "hover:bg-blue-700",
-            "pressed:bg-blue-800",
-        ],
+        &["btn", "bg-primary", "text-primary-fg", "shadow-sm"],
     );
     sheet.define(
         "btn-secondary",
-        &[
-            "btn",
-            "bg-surface",
-            "text-text",
-            "border",
-            "border-border",
-            "hover:bg-gray-100",
-            "pressed:bg-gray-200",
-        ],
+        &["btn", "bg-surface", "text-text", "border", "border-border"],
     );
     sheet.define(
         "btn-danger",
-        &[
-            "btn",
-            "bg-danger",
-            "text-white",
-            "shadow-sm",
-            "hover:bg-red-700",
-            "pressed:bg-red-800",
-        ],
+        &["btn", "bg-danger", "text-white", "shadow-sm"],
     );
+    // Ghost não tem fundo para escurecer na derivação, então o estado vem de um
+    // token semântico — assim o realce acompanha o tema claro/escuro do projeto.
     sheet.define(
         "btn-ghost",
         &[
             "btn",
             "bg-transparent",
             "text-primary",
-            "hover:bg-blue-50",
-            "pressed:bg-blue-100",
+            "hover:bg-surface",
+            "pressed:bg-border",
         ],
     );
     sheet.define(
         "input",
         &[
-            "bg-white",
+            "bg-background",
             "text-text",
             "border",
             "border-border",
@@ -1503,13 +1483,7 @@ pub fn default_stylesheet() -> StyleSheet {
     );
     sheet.define(
         "chip",
-        &[
-            "bg-gray-100",
-            "text-gray-700",
-            "rounded-full",
-            "px-3",
-            "py-1",
-        ],
+        &["bg-muted/25", "text-text", "rounded-full", "px-3", "py-1"],
     );
     sheet.define("title", &["text-2xl", "font-bold", "text-text"]);
     sheet.define("caption", &["text-sm", "text-muted"]);
@@ -1959,6 +1933,38 @@ mod tests {
         assert!(out.unknown.is_empty());
         assert_eq!(out.state.base.background, theme_color("danger"));
         assert!(out.state.base.radius > 4.0);
+    }
+
+    /// O preset não pode fixar uma cor de escala onde o autor trocou o token
+    /// semântico: trocar `primary` tem de levar o hover/pressed junto.
+    #[test]
+    fn presets_seguem_o_token_semantico_sobreposto() {
+        let mut theme = Theme::default();
+        let marca = Color::from_hex("#11685f").unwrap();
+        theme.set_color("primary", marca);
+        let sheet = StyleSheet::default();
+        let r = StyleResolver::new(&theme, &sheet, ThemeMode::Light);
+        let btn = r
+            .resolve_node(
+                &crate::ComponentNode::new(crate::ComponentType::Button)
+                    .with_classes(&["btn-primary"]),
+            )
+            .state;
+        assert_eq!(btn.base.background, marca);
+        assert_ne!(btn.hover.background, theme_color("blue-700"));
+        assert_ne!(btn.pressed.background, theme_color("blue-800"));
+        let brilho = |c: Color| c.r + c.g + c.b;
+        assert!(brilho(btn.hover.background) < brilho(marca));
+        assert!(brilho(btn.pressed.background) < brilho(btn.hover.background));
+        let ghost = r
+            .resolve_node(
+                &crate::ComponentNode::new(crate::ComponentType::Button)
+                    .with_classes(&["btn-ghost"]),
+            )
+            .state;
+        assert_eq!(ghost.base.background, Color::rgba(0.0, 0.0, 0.0, 0.0));
+        assert_eq!(ghost.hover.background, theme_color("surface"));
+        assert_eq!(ghost.base.foreground, marca);
     }
 
     #[test]
