@@ -112,6 +112,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                data_bind: Some((
+                    fonte: "pedido",
+                    campo: "cliente",
+                )),
             ),
             (
                 id: (9),
@@ -153,6 +157,10 @@
                 children: [],
                 events: [],
                 visible: true,
+                data_bind: Some((
+                    fonte: "pedido",
+                    campo: "itens",
+                )),
             ),
             (
                 id: (10),
@@ -198,6 +206,10 @@
                         nav: Some((
                             screen: "Cardapio",
                             mode: Replace,
+                        )),
+                        cursor: Some((
+                            fonte: "pedido",
+                            op: Postar,
                         )),
                     ),
                 ],
@@ -247,6 +259,104 @@
                         nav: Some((
                             screen: "",
                             mode: Back,
+                        )),
+                    ),
+                ],
+                visible: true,
+            ),
+            (
+                id: (18),
+                name: Some("Anterior"),
+                component_type: Button,
+                properties: (
+                    entries: {
+                        "text": String("<<"),
+                    },
+                ),
+                layout: (
+                    x: 24.0,
+                    y: 176.0,
+                    width: Px(150.0),
+                    height: Px(40.0),
+                    min_width: Auto,
+                    min_height: Auto,
+                    max_width: Auto,
+                    max_height: Auto,
+                    margin: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    padding: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    flex_direction: Row,
+                    justify_content: Start,
+                    align_items: Stretch,
+                    gap: 0.0,
+                ),
+                children: [],
+                events: [
+                    (
+                        source: (18),
+                        event_name: "onClick",
+                        handler: CallFunction("anterior_on_click"),
+                        cursor: Some((
+                            fonte: "pedido",
+                            op: Anterior,
+                        )),
+                    ),
+                ],
+                visible: true,
+            ),
+            (
+                id: (19),
+                name: Some("Proximo"),
+                component_type: Button,
+                properties: (
+                    entries: {
+                        "text": String(">>"),
+                    },
+                ),
+                layout: (
+                    x: 186.0,
+                    y: 176.0,
+                    width: Px(150.0),
+                    height: Px(40.0),
+                    min_width: Auto,
+                    min_height: Auto,
+                    max_width: Auto,
+                    max_height: Auto,
+                    margin: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    padding: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    flex_direction: Row,
+                    justify_content: Start,
+                    align_items: Stretch,
+                    gap: 0.0,
+                ),
+                children: [],
+                events: [
+                    (
+                        source: (19),
+                        event_name: "onClick",
+                        handler: CallFunction("proximo_on_click"),
+                        cursor: Some((
+                            fonte: "pedido",
+                            op: Proximo,
                         )),
                     ),
                 ],

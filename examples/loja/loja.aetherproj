@@ -16,4 +16,35 @@
             file: "sobre.aether",
         ),
     ],
+    sources: [
+        (
+            nome: "pedido",
+            campos: [
+                (nome: "cliente", tipo: Texto),
+                (nome: "itens", tipo: Inteiro),
+                (nome: "total", tipo: Decimal),
+                (nome: "pago", tipo: Logico),
+            ],
+            linhas: [
+                [Texto("Ana"), Inteiro(2), Decimal(90.5), Logico(true)],
+                [Texto("Bruno"), Inteiro(5), Decimal(15.0), Logico(false)],
+                [Texto("Carla"), Inteiro(11), Decimal(240.75), Logico(true)],
+            ],
+            origem: Some("dados/pedidos.csv"),
+        ),
+        (
+            nome: "cardapio",
+            campos: [
+                (nome: "item", tipo: Texto),
+                (nome: "preco", tipo: Decimal),
+                (nome: "disponivel", tipo: Logico),
+            ],
+            linhas: [
+                [Texto("Café"), Decimal(9.5), Logico(true)],
+                [Texto("Pão de queijo"), Decimal(12.0), Logico(true)],
+                [Texto("Suco natural"), Decimal(8.0), Logico(false)],
+            ],
+            origem: Some("dados/cardapio.csv"),
+        ),
+    ],
 )

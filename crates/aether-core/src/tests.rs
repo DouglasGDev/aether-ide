@@ -296,6 +296,7 @@ fn renew_troca_ids_e_remonta_referencias_internas() {
             PropertyValue::Boolean(true),
         ),
         nav: None,
+        cursor: None,
     });
     let (id_pai, id_filho) = (pai.id, filho.id);
     pai.children.push(filho);
@@ -353,6 +354,7 @@ fn a_navegacao_da_acao_sobrevive_ao_arquivo() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("entrar_on_click".into()),
         nav: Some(NavTarget::to("Cadastro", NavMode::Push)),
+        cursor: None,
     });
     let id = botao.id;
     doc.root.children.push(botao);
@@ -371,6 +373,7 @@ fn a_navegacao_da_acao_sobrevive_ao_arquivo() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("ok_on_click".into()),
         nav: None,
+        cursor: None,
     });
     so_codigo.root.children.push(outro);
     assert!(!so_codigo.to_ron().unwrap().contains("nav:"));
@@ -387,6 +390,7 @@ fn o_fluxo_do_app_lista_as_acoes_em_ordem_de_arvore() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("voltar_on_click".into()),
         nav: Some(NavTarget::back()),
+        cursor: None,
     });
     grupo.children.push(voltar);
     let mut entrar = ComponentNode::new(ComponentType::Button).with_name("Entrar");
@@ -395,6 +399,7 @@ fn o_fluxo_do_app_lista_as_acoes_em_ordem_de_arvore() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("entrar_on_click".into()),
         nav: Some(NavTarget::to("Cadastro", NavMode::Replace)),
+        cursor: None,
     });
     let neutro = ComponentNode::new(ComponentType::Text).with_name("Titulo");
     doc.root.children.push(entrar);
@@ -420,6 +425,7 @@ fn o_projeto_aponta_o_botao_que_vai_para_tela_inexistente() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("entrar_on_click".into()),
         nav: Some(NavTarget::to("Pagamento", NavMode::Replace)),
+        cursor: None,
     });
     let mut voltar = ComponentNode::new(ComponentType::Button).with_name("Cancelar");
     voltar.events.push(EventBinding {
@@ -427,6 +433,7 @@ fn o_projeto_aponta_o_botao_que_vai_para_tela_inexistente() {
         event_name: "onClick".into(),
         handler: EventHandler::CallFunction("cancelar_on_click".into()),
         nav: Some(NavTarget::back()),
+        cursor: None,
     });
     doc.root.children.push(botao);
     doc.root.children.push(voltar);
@@ -562,4 +569,214 @@ fn nome_de_tela_vira_identificador() {
     assert!(valid_screen_name("TelaPedido"));
     assert!(!valid_screen_name("tela-pedido"));
     assert!(!valid_screen_name(""));
+}
+#[test]
+fn fonte_importa_csv_e_chuta_o_tipo_de_cada_coluna() {
+    let csv =
+        "cliente;itens;total;ago;pago\nAna;2;10,50;2026-01-05;sim\nBruno;3;20;2026-02-01;nao\n";
+    let fonte = DataSource::from_csv("Pedido", csv).unwrap();
+    let tipos: Vec<FieldType> = fonte.campos.iter().map(|c| c.tipo).collect();
+    assert_eq!(
+        tipos,
+        vec![
+            FieldType::Texto,
+            FieldType::Inteiro,
+            FieldType::Decimal,
+            FieldType::Data,
+            FieldType::Logico
+        ]
+    );
+    assert_eq!(
+        fonte.nome, "pedido",
+        "o nome vira o identificador minúsculo"
+    );
+    assert_eq!(fonte.linhas.len(), 2);
+    assert_eq!(fonte.texto(0, "cliente"), "Ana");
+    assert_eq!(fonte.texto(0, "total"), "10.5");
+    assert_eq!(fonte.valor(1, "pago"), Some(&DataValue::Logico(false)));
+    assert_eq!(fonte.valor(0, "itens"), Some(&DataValue::Inteiro(2)));
+}
+
+#[test]
+fn csv_do_exporta_volta_igual_pro_importa() {
+    let mut fonte = DataSource::new("notas").with_field("texto", FieldType::Texto);
+    fonte.push_bruto(&["Olá, \"mundo\""]);
+    fonte.push_bruto(&["linha\nquebrada"]);
+    let lido = DataSource::from_csv("notas", &fonte.para_csv()).unwrap();
+    assert_eq!(lido.linhas, fonte.linhas);
+}
+
+#[test]
+fn campo_vazio_da_fonte_limpa_o_que_esta_ligado() {
+    let vazio = DataValue::analisar(FieldType::Inteiro, "");
+    assert_eq!(vazio, DataValue::Vazio);
+    assert_eq!(DataValue::Vazio.texto_exibicao(), "");
+}
+
+#[test]
+fn fonte_recusa_linha_torta_e_valor_fora_do_tipo() {
+    let mut fonte = DataSource::new("pedido")
+        .with_field("cliente", FieldType::Texto)
+        .with_field("itens", FieldType::Inteiro);
+    fonte.linhas.push(vec![DataValue::texto("Ana")]);
+    assert!(fonte.validate().is_err());
+
+    fonte.linhas.clear();
+    fonte
+        .linhas
+        .push(vec![DataValue::texto("Ana"), DataValue::Decimal(1.5)]);
+    let erro = fonte.validate().unwrap_err().to_string();
+    assert!(erro.contains("não cabe"), "{erro}");
+}
+
+#[test]
+fn ligacao_aponta_fonte_ou_coluna_que_nao_existem() {
+    let mut projeto = AppProject::new("loja");
+    projeto.sources.push(
+        DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_field("itens", FieldType::Inteiro),
+    );
+    projeto.validate().unwrap();
+
+    let mut doc = DesignDocument::new("Pedido");
+    let bom = ComponentNode::new(ComponentType::Text)
+        .with_name("Cliente")
+        .com_ligacao("pedido", "cliente");
+    let errado = ComponentNode::new(ComponentType::TextInput)
+        .with_name("Total")
+        .com_ligacao("pedido", "total");
+    let some = ComponentNode::new(ComponentType::Text).with_name("Fora");
+    doc.root.children = vec![bom, errado, some];
+    let binds = data_binds(&doc);
+    assert_eq!(binds.len(), 2, "só quem tem ligação aparece");
+    let soltas = projeto.dangling_binds(&binds);
+    assert_eq!(soltas.len(), 1, "só a coluna inexistente avisa");
+    assert_eq!(soltas[0].component, "Total");
+
+    projeto.sources[0].campos.push(DataField {
+        nome: "total".into(),
+        tipo: FieldType::Decimal,
+    });
+    assert!(projeto.dangling_binds(&data_binds(&doc)).is_empty());
+}
+
+#[test]
+fn fonte_em_uso_conta_as_telas_que_ligam_nela() {
+    let mut doc = DesignDocument::new("Pedido");
+    doc.root
+        .children
+        .push(ComponentNode::new(ComponentType::Text).com_ligacao("pedido", "cliente"));
+    let outro = DesignDocument::new("Sobre");
+    let projeto = AppProject::new("loja");
+    assert_eq!(
+        projeto.fonte_em_uso(&[("Pedido".into(), doc), ("Sobre".into(), outro)], "pedido"),
+        1
+    );
+}
+
+#[test]
+fn nome_de_fonte_e_livre_e_snake_case() {
+    let mut projeto = AppProject::new("loja");
+    assert_eq!(projeto.next_source_name("Meu Pedido"), "meu_pedido");
+    projeto.sources.push(DataSource::new("meu_pedido"));
+    assert_eq!(projeto.next_source_name("meu pedido"), "meu_pedido2");
+}
+
+/// Cabeçalho de planilha não é identificador de código: acento e espaço viram
+/// coluna legítima, repetida ganha sufixo — senão o manifesto salvava inválido.
+#[test]
+fn cabecalho_torto_do_csv_vira_coluna_valida() {
+    let fonte =
+        DataSource::from_csv("Pedidos", "Cliente do mês;Cliente do mês\nAna;Bruno\n").unwrap();
+    let nomes: Vec<String> = fonte.campos.iter().map(|c| c.nome.clone()).collect();
+    assert_eq!(
+        nomes,
+        vec!["cliente_do_mês".to_string(), "cliente_do_mês2".to_string()],
+        "{nomes:?}"
+    );
+    assert_eq!(fonte.nome, "pedidos");
+    fonte.validate().unwrap();
+}
+
+/// O botão de cursor mora no evento: quem declara a ação declara o movimento.
+#[test]
+fn acao_de_cursor_anda_junto_com_a_navegacao() {
+    let mut node = ComponentNode::new(ComponentType::Button).with_name("Proximo");
+    node.events.push(
+        EventBinding::new(node.id, "onClick", EventHandler::CallFunction("ir".into()))
+            .going_to(NavTarget::to("Tela2", NavMode::Push))
+            .moving_cursor(CursorAction::novo("pedido", CursorOp::Ultimo)),
+    );
+    let mut doc = DesignDocument::new("Pedido");
+    doc.root.children.push(node);
+    let lido = DesignDocument::from_ron(&doc.to_ron().unwrap()).unwrap();
+    let vinculo = &lido.root.children[0].events[0];
+    assert_eq!(
+        vinculo.cursor,
+        Some(CursorAction::novo("pedido", CursorOp::Ultimo))
+    );
+    assert!(
+        vinculo.nav.is_some(),
+        "a navegação continua no mesmo evento"
+    );
+}
+
+/// Vínculo gravado antes da Fase 20 não tem a chave `cursor` — e continua lendo.
+#[test]
+fn vinculo_velho_de_evento_continua_lendo() {
+    let texto = "(source:(7),event_name:\"onClick\",handler:CallFunction(\"ir\"))";
+    let vinculo: EventBinding = ron::from_str(texto).unwrap();
+    assert!(vinculo.nav.is_none());
+    assert!(vinculo.cursor.is_none());
+}
+
+#[test]
+fn manifesto_e_documento_velhos_sem_dados_continuam_lendo() {
+    let ron = "(version:1,name:\"loja\",start:\"T\",screens:[(name:\"T\",file:\"t.aether\")])";
+    let projeto = AppProject::from_ron(ron).unwrap();
+    assert!(projeto.sources.is_empty());
+
+    let doc = DesignDocument::new("SemDados");
+    let texto = doc.to_ron().unwrap();
+    assert!(!texto.contains("data_bind"), "{texto}");
+    assert!(DesignDocument::from_ron(&texto).is_ok());
+}
+
+/// O exemplo publicado carrega com fontes, ligações e cursores coerentes.
+#[test]
+fn exemplo_loja_carrega_com_dados_e_cursores() {
+    fn cursores(node: &ComponentNode, out: &mut usize) {
+        for binding in &node.events {
+            if binding.cursor.is_some() {
+                *out += 1;
+            }
+        }
+        for child in &node.children {
+            cursores(child, out);
+        }
+    }
+
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/loja");
+    let manifesto = std::fs::read_to_string(raiz.join("loja.aetherproj")).unwrap();
+    let projeto = AppProject::from_ron(&manifesto).unwrap();
+    projeto.validate().unwrap();
+    projeto.validate_sources().unwrap();
+    assert_eq!(projeto.sources.len(), 2, "cardapio e pedidos");
+
+    let mut docs = Vec::new();
+    for tela in &projeto.screens {
+        let corpo = std::fs::read_to_string(raiz.join(&tela.file)).unwrap();
+        docs.push((tela.name.clone(), DesignDocument::from_ron(&corpo).unwrap()));
+    }
+
+    let mut fluxos: Vec<BindFlow> = Vec::new();
+    let mut movimentos = 0usize;
+    for (_, doc) in &docs {
+        fluxos.extend(data_binds(doc));
+        cursores(&doc.root, &mut movimentos);
+    }
+    assert!(projeto.dangling_binds(&fluxos).is_empty(), "{fluxos:?}");
+    assert_eq!(fluxos.len(), 3, "nome, quantidade e destaque");
+    assert_eq!(movimentos, 4, "confirmar posta e os cursores dos botões");
 }
