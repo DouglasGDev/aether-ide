@@ -1,0 +1,2 @@
+# GitHub Pages não deve rodar Jekyll sobre docs/: o site é html estático
+# e os assets precisam sair byte a byte como estão no repositório.

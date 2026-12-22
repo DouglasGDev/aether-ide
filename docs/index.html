@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aether — RAD visual em Rust, no espírito do Delphi</title>
+<meta name="description" content="IDE visual em Rust puro: arraste a tela, escreva só a lógica, rode nativo na GPU — sem WebView, sem Electron, sem bridge JavaScript.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Aether — RAD visual em Rust, no espírito do Delphi">
+<meta property="og:description" content="O designer é a fonte da verdade da tela, o código é a fonte da verdade do comportamento. App gerado roda num runtime próprio: Taffy + wgpu + glyphon.">
+<meta property="og:image" content="https://douglasgdev.github.io/aether-ide/assets/ide-designer.png">
+<meta property="og:url" content="https://douglasgdev.github.io/aether-ide/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2311685F'/%3E%3Cpath d='M9 23 16 8l7 15' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 18h8' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --accent: #11685F;
+    --accent-forte: #0C4F48;
+    --on-accent: #FFFFFF;
+    --selected: #E7F3F1;
+    --text: #202A32;
+    --muted: #546371;
+    --border: #D8DFE5;
+    --canvas: #EDF1F4;
+    --surface: #FFFFFF;
+    --faint: #F7F9FA;
+    --code-bg: #F2F5F7;
+    --sombra: 0 1px 2px rgba(32, 42, 50, .06), 0 8px 24px rgba(32, 42, 50, .08);
+    --raio: 8px;
+    --raio-pequeno: 5px;
+    --linha: 1.6;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --accent: #4FC3B4;
+      --accent-forte: #6FD3C6;
+      --on-accent: #06231F;
+      --selected: #16302C;
+      --text: #E4EBF0;
+      --muted: #9DAEB9;
+      --border: #2B3942;
+      --canvas: #101A1F;
+      --surface: #16222A;
+      --faint: #1B2A33;
+      --code-bg: #101A1F;
+      --sombra: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 28px rgba(0, 0, 0, .45);
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--surface);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px;
+    line-height: var(--linha);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  .moldura {
+    width: 100%;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  /* ---------- topo ---------- */
+
+  .topo {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: saturate(140%) blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topo .moldura {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 56px;
+  }
+
+  .marca {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 700;
+    font-size: 17px;
+    letter-spacing: -.01em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .marca:hover { text-decoration: none; }
+
+  .marca svg { width: 26px; height: 26px; flex: none; }
+
+  .nav {
+    display: flex;
+    gap: 4px;
+    margin-left: auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .nav::-webkit-scrollbar { display: none; }
+
+  .nav a {
+    color: var(--muted);
+    font-size: 14px;
+    padding: 6px 10px;
+    border-radius: var(--raio-pequeno);
+    white-space: nowrap;
+  }
+
+  .nav a:hover {
+    color: var(--text);
+    background: var(--selected);
+    text-decoration: none;
+  }
+
+  .botao {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 16px;
+    border-radius: var(--raio-pequeno);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .botao:hover {
+    background: var(--selected);
+    border-color: var(--accent);
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .botao svg { width: 16px; height: 16px; flex: none; }
+
+  .botao-primario {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .botao-primario:hover {
+    background: var(--accent-forte);
+    border-color: var(--accent-forte);
+    color: var(--on-accent);
+  }
+
+  .topo .botao { padding: 7px 13px; }
+
+  /* ---------- herói ---------- */
+
+  .heroi {
+    background:
+      radial-gradient(1200px 420px at 15% -10%, var(--selected), transparent 65%),
+      var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 64px 0 56px;
+  }
+
+  .heroi .moldura {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: 48px;
+    align-items: center;
+  }
+
+  .selo-linha {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+
+  .pilula {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 12px;
+    background: var(--faint);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+
+  .selo-acento {
+    background: var(--selected);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  h1 {
+    margin: 0 0 16px;
+    font-size: clamp(30px, 4.4vw, 44px);
+    line-height: 1.12;
+    letter-spacing: -.025em;
+    font-weight: 800;
+  }
+
+  h1 em {
+    font-style: normal;
+    color: var(--accent);
+  }
+
+  .subtitulo {
+    margin: 0 0 28px;
+    font-size: 18px;
+    color: var(--muted);
+    max-width: 46ch;
+  }
+
+  .acoes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+
+  .janela {
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    background: var(--surface);
+    box-shadow: var(--sombra);
+    overflow: hidden;
+  }
+
+  .janela img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  figure.janela { margin: 0; }
+
+  figure.janela.janela-centro {
+    max-width: 460px;
+    margin: 0 auto;
+  }
+
+  .janela-rodape {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--faint);
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .nota-rodape {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .nota-rodape strong { color: var(--text); }
+
+  /* ---------- seções ---------- */
+
+  section { padding: 64px 0; }
+  section + section { border-top: 1px solid var(--border); }
+  section:nth-of-type(even) { background: var(--faint); }
+
+  .rotulo {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+
+  h2 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 3vw, 30px);
+    line-height: 1.2;
+    letter-spacing: -.02em;
+    font-weight: 750;
+  }
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -.01em;
+  }
+
+  .introducao {
+    margin: 0 0 32px;
+    color: var(--muted);
+    max-width: 68ch;
+    font-size: 16.5px;
+  }
+
+  .cartoes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 16px;
+  }
+
+  .cartao {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    padding: 20px;
+  }
+
+  .cartao p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+
+  .cartao .icone {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 14px;
+    border-radius: var(--raio-pequeno);
+    background: var(--selected);
+    color: var(--accent);
+  }
+
+  .cartao .icone svg { width: 19px; height: 19px; }
+
+  /* ---------- galeria ---------- */
+
+  .galeria {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 28px;
+  }
+
+  .galeria figcaption {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--faint);
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .galeria-cheia { grid-column: 1 / -1; }
+
+  /* ---------- funciona ---------- */
+
+  .grupos {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+  }
+
+  .grupo {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    padding: 18px 20px 20px;
+  }
+
+  .grupo h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .grupo h3 .contagem {
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    background: var(--selected);
+    border-radius: 10px;
+    padding: 2px 8px;
+  }
+
+  .grupo ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .grupo li {
+    position: relative;
+    padding: 5px 0 5px 20px;
+    font-size: 14.5px;
+    color: var(--muted);
+  }
+
+  .grupo li::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 12px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: .55;
+  }
+
+  .grupo li strong { color: var(--text); font-weight: 600; }
+
+  .pendencias {
+    margin-top: 24px;
+    padding: 16px 20px;
+    border: 1px dashed var(--border);
+    border-radius: var(--raio);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+
+  .pendencias strong { color: var(--text); }
+
+  /* ---------- fluxo ---------- */
+
+  .passos {
+    counter-reset: passo;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .passos li {
+    counter-increment: passo;
+    position: relative;
+    padding: 16px 18px 16px 54px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    font-size: 14.5px;
+    color: var(--muted);
+  }
+
+  .passos li::before {
+    content: counter(passo);
+    position: absolute;
+    left: 16px;
+    top: 16px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--selected);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .passos strong {
+    display: block;
+    color: var(--text);
+    font-weight: 650;
+    margin-bottom: 2px;
+  }
+
+  kbd {
+    font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    background: var(--faint);
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+    font-size: .92em;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+
+  pre {
+    margin: 0;
+    padding: 18px 20px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    overflow-x: auto;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+
+  pre code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  .comentario { color: var(--muted); }
+
+  /* ---------- tabelas ---------- */
+
+  .tabela {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    overflow: hidden;
+    font-size: 14.5px;
+  }
+
+  .tabela-wrap { overflow-x: auto; border-radius: var(--raio); }
+
+  .tabela th, .tabela td {
+    text-align: left;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  .tabela th {
+    background: var(--faint);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .tabela tr:last-child td { border-bottom: 0; }
+  .tabela td:first-child { font-weight: 600; white-space: nowrap; }
+  .tabela td { color: var(--muted); }
+  .tabela td strong { color: var(--text); }
+
+  /* ---------- fases ---------- */
+
+  .trilha {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+  }
+
+  .etapa {
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--raio);
+    background: var(--surface);
+  }
+
+  .etapa .quando {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  .etapa strong { display: block; font-size: 15.5px; margin-bottom: 4px; }
+  .etapa p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+  .etapa-feita {
+    border-color: var(--accent);
+    background: var(--selected);
+  }
+
+  .etapa-feita .quando { color: var(--accent); }
+
+  /* ---------- rodapé ---------- */
+
+  .rodape {
+    border-top: 1px solid var(--border);
+    background: var(--faint);
+    padding: 40px 0;
+    font-size: 14px;
+    color: var(--muted);
+  }
+
+  .rodape .moldura {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    justify-content: space-between;
+    align-items: flex-start;
+  }
+
+  .rodape ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+  }
+
+  .rodape a { color: var(--text); }
+
+  @media (max-width: 860px) {
+    .heroi { padding: 44px 0 40px; }
+    .heroi .moldura { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+    .galeria { grid-template-columns: minmax(0, 1fr); }
+    section { padding: 48px 0; }
+    .nav { display: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topo">
+  <div class="moldura">
+    <a class="marca" href="#topo">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#11685F"></rect>
+        <path d="M9 23 16 8l7 15" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="M12 18h8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"></path>
+      </svg>
+      Aether
+    </a>
+    <nav class="nav" aria-label="Seções da página">
+      <a href="#ideia">A ideia</a>
+      <a href="#telas">Telas</a>
+      <a href="#funciona">O que funciona</a>
+      <a href="#fluxo">Fluxo</a>
+      <a href="#arquitetura">Arquitetura</a>
+      <a href="#rodar">Rodar</a>
+      <a href="#fases">Fases</a>
+    </nav>
+    <a class="botao" href="https://github.com/DouglasGDev/aether-ide">
+      <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"></path>
+      </svg>
+      GitHub
+    </a>
+  </div>
+</header>
+
+<main id="topo">
+
+  <div class="heroi">
+    <div class="moldura">
+      <div>
+        <div class="selo-linha">
+          <span class="pilula selo-acento">Rust puro</span>
+          <span class="pilula">wgpu + glyphon</span>
+          <span class="pilula">sem WebView</span>
+          <span class="pilula">desktop entregue</span>
+        </div>
+        <h1>RAD visual em Rust, no espírito do <em>Delphi</em></h1>
+        <p class="subtitulo">
+          Arraste a tela, escreva só a lógica, rode nativo. O Aether gera um projeto Rust
+          e o app desenha na GPU com um runtime próprio — nada de Electron, nada de bridge
+          JavaScript.
+        </p>
+        <div class="acoes">
+          <a class="botao botao-primario" href="#rodar">Como rodar</a>
+          <a class="botao" href="https://github.com/DouglasGDev/aether-ide">Ver o repositório</a>
+        </div>
+        <p class="nota-rodape">
+          <strong>O designer é a fonte da verdade da tela; o código é a fonte da verdade do
+          comportamento.</strong> O resto é gerado e regerado sem medo.
+        </p>
+      </div>
+      <figure class="janela">
+        <img src="assets/ide-designer.png" width="1200" height="800"
+             alt="O designer do Aether: biblioteca de componentes à esquerda, prancheta com a tela no centro e Object Inspector à direita">
+        <figcaption class="janela-rodape">O designer com a biblioteca de componentes, a prancheta e o Object Inspector.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <section id="ideia">
+    <div class="moldura">
+      <span class="rotulo">A ideia</span>
+      <h2>O caminho do meio que o Delphi abriu nos anos 90</h2>
+      <p class="introducao">
+        Rust tem ótimas ferramentas para o backend e um vácuo no desenvolvimento visual de UI
+        de aplicação: montar tela à mão em código é lento para protótipo, e as alternativas
+        visuais ou amarram você a um ecossistema pesado (Electron, Qt) ou a um framework
+        específico demais.
+      </p>
+      <div class="cartoes">
+        <div class="cartao">
+          <span class="icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <path d="M3 9h18M9 9v12"></path>
+            </svg>
+          </span>
+          <h3>A tela é um documento</h3>
+          <p>
+            Arquivo <code>.aether</code> em RON, versionável, com coordenadas absolutas e snap de
+            8 px. A geração é determinística: o mesmo desenho sempre produz o mesmo
+            <code>ui.rs</code>.
+          </p>
+        </div>
+        <div class="cartao">
+          <span class="icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M9 6 4 12l5 6M15 6l5 6-5 6"></path>
+            </svg>
+          </span>
+          <h3>O comportamento é seu</h3>
+          <p>
+            <code>ui.rs</code> e <code>main.rs</code> são do gerador. <code>handlers.rs</code> é
+            seu — o IDE nunca sobrescreve a sua lógica, apenas completa os stubs que faltam.
+            Duplo clique num componente ou num evento cai direto na função.
+          </p>
+        </div>
+        <div class="cartao">
+          <span class="icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="2" y="4" width="20" height="13" rx="2"></rect>
+              <path d="M8 21h8M12 17v4"></path>
+            </svg>
+          </span>
+          <h3>Nativo na GPU</h3>
+          <p>
+            Layout com Taffy, render com wgpu (quads SDF instanciados num único draw call) e texto
+            com glyphon/cosmic-text. O app gerado é um binário desenhando na GPU — o mesmo contrato
+            em todas as plataformas.
+          </p>
+        </div>
+        <div class="cartao">
+          <span class="icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9"></circle>
+              <circle cx="8.5" cy="9" r="1.2" fill="currentColor" stroke="none"></circle>
+              <circle cx="14" cy="7.5" r="1.2" fill="currentColor" stroke="none"></circle>
+              <circle cx="14.5" cy="14" r="1.2" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </span>
+          <h3>Estilo sem CSS</h3>
+          <p>
+            Tokens de design e classes utilitárias no espírito do Tailwind, implementados em Rust
+            puro e resolvidos pelo runtime. Você escreve <code>bg-primary rounded-lg p-4
+            shadow-md hover:bg-blue-700</code> no inspetor; o <code>theme.rs</code> gerado carrega
+            os tokens do projeto.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="telas">
+    <div class="moldura">
+      <span class="rotulo">Telas</span>
+      <h2>Do desenho ao app rodando</h2>
+      <p class="introducao">
+        Um projeto pode ter várias telas num manifesto <code>.aetherproj</code>, como os forms do
+        Delphi: cada tela tem nome e arquivo próprios, e o <code>handlers.rs</code> passa a ser um
+        arquivo do app, não da aba.
+      </p>
+      <div class="galeria">
+        <figure class="janela galeria-cheia janela-centro">
+          <img src="assets/runtime-desktop.png" width="480" height="640"
+               alt="O runtime desktop nativo renderizando uma tela gerada pelo Aether">
+          <figcaption class="janela-rodape">O runtime desktop nativo renderizando uma tela gerada.</figcaption>
+        </figure>
+        <figure class="janela">
+          <img src="assets/runtime-scroll-interaction.png" width="480" height="640"
+               alt="Interações do runtime: rolagem com recorte, dropdown, rádio, seleção e clipboard">
+          <figcaption class="janela-rodape">Interações do runtime: scroll com recorte, dropdown, radio, seleção e clipboard.</figcaption>
+        </figure>
+        <figure class="janela">
+          <img src="assets/ide-designer.png" width="1200" height="800"
+               alt="O designer do Aether em uso, com a biblioteca de componentes e o inspector">
+          <figcaption class="janela-rodape">O designer em uso — prancheta, biblioteca e inspector lado a lado.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="funciona">
+    <div class="moldura">
+      <span class="rotulo">O que já funciona</span>
+      <h2>Entregue e testado, não prometido</h2>
+      <p class="introducao">
+        Cada linha abaixo roda de verdade no repositório e tem teste próprio — inclusive a sonda
+        que clica cada ação do desenho sem abrir janela. A tabela completa com o estado de tudo
+        está no <a href="https://github.com/DouglasGDev/aether-ide#o-que-já-funciona">README</a>.
+      </p>
+      <div class="grupos">
+        <div class="grupo">
+          <h3>Designer <span class="contagem">6</span></h3>
+          <ul>
+            <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
+            <li>Canvas, palette, seleção, preview, snap, réguas e zoom</li>
+            <li>Abas <strong>Propriedades</strong> e <strong>Eventos</strong>, no jeito Delphi</li>
+            <li>Multi-seleção <kbd>Ctrl</kbd>+clique, alinhar/distribuir, copiar/colar/duplicar</li>
+            <li>Setas movem e esticam, <kbd>Ctrl</kbd>+setas anda 1 px, ordem de pintura</li>
+            <li>Opções do IDE persistidas entre sessões</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Estilo <span class="contagem">4</span></h3>
+          <ul>
+            <li>Tokens de design editáveis (cores por modo, raios, fontes, sombras)</li>
+            <li>Classes utilitárias com autocomplete na aba <strong>Estilo</strong></li>
+            <li>Cascata: padrão do tipo → classe → utilitário → propriedade inline</li>
+            <li>Variantes de estado, modo escuro e sombra</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Projeto e navegação <span class="contagem">5</span></h3>
+          <ul>
+            <li>Manifesto <code>.aetherproj</code> com abas e tela inicial (★)</li>
+            <li>Navegação declarada no evento: <strong>Abrir X</strong>, <strong>Empilhar X</strong>, <strong>← Voltar</strong></li>
+            <li>Mapa de navegação com ⚠ nos destinos que ainda não são tela</li>
+            <li><code>app.goto</code> / <code>app.push</code> / <code>app.back</code> no runtime</li>
+            <li><kbd>F5</kbd> gera e abre o app no runtime; <kbd>Ctrl</kbd>+<kbd>F5</kbd> para</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Codegen <span class="contagem">4</span></h3>
+          <ul>
+            <li><code>Cargo.toml</code>, <code>main.rs</code>, <code>ui.rs</code>, <code>theme.rs</code> e <code>data.rs</code></li>
+            <li>Mesclagem de <code>handlers.rs</code> — o gerador completa, nunca apaga</li>
+            <li>Projeto multi-tela: um módulo por tela e registro no <code>main.rs</code></li>
+            <li>Geração determinística a partir do documento salvo</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Dados <span class="contagem">8</span></h3>
+          <ul>
+            <li>Fontes estilo <code>TDataSource</code>: esquema e registros no manifesto</li>
+            <li>Conectores <code>csv:</code>, <code>sqlite:arquivo.db#tabela</code> e <code>https://api/x#data.itens</code></li>
+            <li><code>%VAR%</code> do ambiente e recuo para as linhas do manifesto</li>
+            <li>REST autenticado (<code>Bearer</code>) e paginado (<code>?page=*</code>) — o token nunca vai para o projeto nem para o código</li>
+            <li><code>ListView</code> e <code>ComboBox</code> lendo a fonte, com cursor e roda</li>
+            <li>Grade virtualizada: só o recorte visível é desenhado</li>
+            <li><strong>Fonte viva</strong>: prazo (<code>ttl</code>), recarga automática e estampa que preserva a edição do autor</li>
+            <li><strong>Gravar na origem</strong>: o CSV é reescrito por cima com escrita temporária + <code>rename</code></li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Runtime e validação <span class="contagem">6</span></h3>
+          <ul>
+            <li>Taffy + wgpu: quads SDF instanciados, texto glyphon/cosmic-text</li>
+            <li>Clique, hover, slider, checkbox/switch, dropdown, grupos de rádio</li>
+            <li>Scroll com recorte e <code>onScroll</code>, Tab/Shift+Tab, caret por clique, seleção por arrasto, <kbd>Ctrl</kbd>+A/C/X/V</li>
+            <li>Âncoras estilo Delphi no runtime (esq/cima/dir/baixo)</li>
+            <li><strong>Sonda</strong>: clica cada ação e confere tela, registro da fonte e letra nos estados do mouse — <kbd>F6</kbd>, <code>--validar</code> e porteira do <code>rodar.bat test</code></li>
+            <li>Vocabulário de peças do IDE documentado em <a href="https://github.com/DouglasGDev/aether-ide/blob/main/docs/design-system.md">design-system.md</a></li>
+          </ul>
+        </div>
+      </div>
+      <p class="pendencias">
+        <strong>Ainda pendente:</strong> runtime Android e iOS, layout responsivo por flex,
+        acessibilidade, empacotamento mobile, escrita de volta em SQLite/REST e
+        <code>onLongPress</code> no desktop. O plano chama essas fases e elas não são
+        prazo garantido.
+      </p>
+    </div>
+  </section>
+
+  <section id="fluxo">
+    <div class="moldura">
+      <span class="rotulo">Fluxo de trabalho</span>
+      <h2>Oito passos, do arraste ao <kbd>F5</kbd></h2>
+      <ol class="passos">
+        <li><strong>Arraste</strong> componentes da biblioteca para a prancheta, com snap de 8 px, réguas e zoom.</li>
+        <li><strong>Configure</strong> identidade, geometria, conteúdo, estado e aparência no inspector; marque âncoras para o componente acompanhar o redimensionamento da janela.</li>
+        <li><strong>Estilize sem CSS</strong> com classes utilitárias e autocomplete; edite os tokens do projeto em Ferramentas → Tema…</li>
+        <li><strong>Várias telas num app</strong>: o botão + na aba de telas cria um form limpo herdando o tamanho da prancheta.</li>
+        <li><strong>Diga para onde a ação vai</strong>: na aba Eventos, o botão ir… escolhe Abrir, Empilhar ou Voltar — o vínculo mora no evento.</li>
+        <li><strong>Duplo clique</strong> num componente ou num evento abre <code>handlers.rs</code> já na função do evento.</li>
+        <li><kbd>Ctrl</kbd>+<kbd>G</kbd> gera o projeto Rust ao lado do arquivo salvo; num projeto multi-tela sai um módulo por tela.</li>
+        <li><kbd>F5</kbd> gera e abre o app no runtime nativo num console próprio — estilo F9 do Delphi.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="arquitetura">
+    <div class="moldura">
+      <span class="rotulo">Arquitetura</span>
+      <h2>Um crate por responsabilidade</h2>
+      <div class="tabela-wrap">
+        <table class="tabela">
+          <thead>
+            <tr><th>Crate</th><th>Responsabilidade</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>aether-core</td><td>Documento, propriedades, geometria, âncoras, cascata de estilo, comandos, serialização, fontes de dados, gramática dos conectores e auditoria estática do desenho</td></tr>
+            <tr><td>aether-designer</td><td>Canvas, palette, seleção e preview</td></tr>
+            <tr><td>aether-inspector</td><td>Editores de propriedade, estilo (classes) e eventos</td></tr>
+            <tr><td>aether-widgets</td><td>Catálogo, defaults tipados, tema/ícones compartilhados e o vocabulário de UI que toda superfície do IDE usa</td></tr>
+            <tr><td>aether-ide</td><td>Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app</td></tr>
+            <tr><td>aether-data</td><td>Abre os conectores declarados na fonte: CSV, SQLite somente leitura e REST/JSON virando a mesma <code>DataSource</code></td></tr>
+            <tr><td>aether-codegen</td><td>Geração de <code>ui.rs</code>, <code>main.rs</code>, <code>theme.rs</code>, <code>data.rs</code>, <code>Cargo.toml</code> e mesclagem de <code>handlers.rs</code></td></tr>
+            <tr><td>aether-runtime</td><td>Execução desktop nativa das telas geradas, a ponte desenho→runtime, a sonda sem janela e o validador de ações</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="rodar">
+    <div class="moldura">
+      <span class="rotulo">Como rodar</span>
+      <h2>Do fonte, sem instalador</h2>
+      <p class="introducao">
+        Use uma instalação Rust atual com <code>rustfmt</code> e <code>clippy</code> e o linker da
+        plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O
+        lockfile é versionado para reproduzir as dependências do binário.
+      </p>
+      <pre><code><span class="comentario"># IDE</span>
+cargo run --locked -p aether-ide
+
+<span class="comentario"># IDE já com um documento aberto</span>
+cargo run --locked -p aether-ide -- examples/tela_demo.aether
+
+<span class="comentario"># abrir um projeto multi-tela pelo manifesto</span>
+cargo run --locked -p aether-ide -- examples/loja/loja.aetherproj
+
+<span class="comentario"># só regerar o projeto Rust de um documento (sem abrir janela)</span>
+cargo run --locked -q -p aether-ide -- --gerar examples/tela_demo.aether
+
+<span class="comentario"># regerar o app inteiro a partir do manifesto (um módulo por tela)</span>
+cargo run --locked -q -p aether-ide -- --gerar examples/loja/loja.aetherproj
+
+<span class="comentario"># projeto gerado</span>
+cd examples/tela_demo_app &amp;&amp; cargo run</code></pre>
+      <p class="introducao" style="margin:28px 0 16px">
+        No Windows, <code>rodar.bat</code> faz a volta completa — compila o workspace, regera
+        <strong>todos</strong> os <code>examples/*_app</code> e abre o que você pedir:
+      </p>
+      <div class="tabela-wrap">
+        <table class="tabela">
+          <thead>
+            <tr><th>Comando</th><th>O que roda</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>rodar.bat</td><td>build → gera os exemplos → abre o IDE com o primeiro exemplo</td></tr>
+            <tr><td>rodar.bat projeto</td><td>build → gera os exemplos → abre o IDE com o manifesto multi-tela</td></tr>
+            <tr><td>rodar.bat app</td><td>abre o app gerado no runtime nativo (wgpu)</td></tr>
+            <tr><td>rodar.bat app loja</td><td>abre um app por nome — <code>examples\loja_app</code> ou <code>examples\loja\loja_app</code></td></tr>
+            <tr><td>rodar.bat test</td><td>os quatro gates + o contrato do codegen + cada <code>examples\*_app</code> compilando + a sonda clicando as ações de cada desenho</td></tr>
+            <tr><td>rodar.bat validar</td><td>só a sonda: clica cada ação de cada desenho e falha se algo bloqueia</td></tr>
+            <tr><td>rodar.bat tudo</td><td>gates → gera exemplos → IDE</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="fases">
+    <div class="moldura">
+      <span class="rotulo">Fases</span>
+      <h2>Desktop entregue, o resto pelo plano</h2>
+      <p class="introducao">
+        O <a href="https://github.com/DouglasGDev/aether-ide/blob/main/docs/RPA-IDE-Visual-Mobile-Rust.md">plano completo</a>
+        descreve as fases e o que foi entregue em cada uma. Propostas futuras no plano não são
+        funcionalidades disponíveis nem prazos garantidos.
+      </p>
+      <div class="trilha">
+        <div class="etapa etapa-feita">
+          <span class="quando">Fase 1–3 · entregue</span>
+          <strong>Desktop</strong>
+          <p>Designer, codegen e runtime nativo com Taffy, wgpu e glyphon.</p>
+        </div>
+        <div class="etapa etapa-feita">
+          <span class="quando">Fase 6+ · contínuo</span>
+          <strong>Widgets e polish</strong>
+          <p>Catálogo Delphi, estilo por tokens, âncoras, interações e clipboard.</p>
+        </div>
+        <div class="etapa etapa-feita">
+          <span class="quando">Fase 20–28 · entregue</span>
+          <strong>Dados e validação</strong>
+          <p>Fontes de dados, conectores, REST autenticado, sonda de ações e fonte viva.</p>
+        </div>
+        <div class="etapa">
+          <span class="quando">Fase 4 · planejada</span>
+          <strong>Android</strong>
+          <p>Runtime mobile nativo, toque longo e empacotamento.</p>
+        </div>
+        <div class="etapa">
+          <span class="quando">Fase 5 · planejada</span>
+          <strong>iOS</strong>
+          <p>O mesmo contrato de runtime no segundo celular.</p>
+        </div>
+        <div class="etapa">
+          <span class="quando">Depois · planejadas</span>
+          <strong>Catálogo Delphi e código vinculado</strong>
+          <p>Mais componentes e a ligação entre o desenho e o código gerado.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="rodape">
+  <div class="moldura">
+    <div>
+      <strong style="color:var(--text)">Aether</strong> — IDE visual em Rust puro, no espírito do
+      Delphi. Desktop primeiro; Android e iOS são as próximas fases do plano.
+    </div>
+    <ul>
+      <li><a href="https://github.com/DouglasGDev/aether-ide">Repositório</a></li>
+      <li><a href="https://github.com/DouglasGDev/aether-ide/blob/main/README.md">README</a></li>
+      <li><a href="https://github.com/DouglasGDev/aether-ide/blob/main/docs/RPA-IDE-Visual-Mobile-Rust.md">Plano</a></li>
+      <li><a href="https://github.com/DouglasGDev/aether-ide/blob/main/docs/design-system.md">Sistema visual</a></li>
+      <li><a href="https://github.com/DouglasGDev/aether-ide/issues">Issues</a></li>
+    </ul>
+  </div>
+</footer>
+
+</body>
+</html>

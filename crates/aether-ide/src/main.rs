@@ -3765,4 +3765,90 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    fn imagens_da_pagina(pagina: &str) -> Vec<String> {
+        pagina
+            .split("src=\"")
+            .skip(1)
+            .map(|resto| resto[..resto.find('"').unwrap_or(resto.len())].to_string())
+            .filter(|alvo| !alvo.starts_with("data:"))
+            .collect()
+    }
+
+    fn ancoras_da_pagina(pagina: &str) -> Vec<String> {
+        pagina
+            .split("href=\"#")
+            .skip(1)
+            .map(|resto| resto[..resto.find('"').unwrap_or(resto.len())].to_string())
+            .collect()
+    }
+
+    /// `(grupo, dito na pílula, itens na lista)` de cada grupo da página. A última
+    /// fatia de `<div class="grupo">` leva o resto do documento junto, então a
+    /// contagem nasce do `<ul>` do próprio grupo e não do bloco inteiro.
+    fn contagens_da_pagina(pagina: &str) -> Vec<(String, usize, usize)> {
+        pagina
+            .split("<div class=\"grupo\">")
+            .skip(1)
+            .map(|bloco| {
+                let cabecalho = bloco.split("</h3>").next().unwrap_or_default();
+                let grupo = cabecalho
+                    .split("<h3>")
+                    .nth(1)
+                    .and_then(|resto| resto.split('<').next())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let dito = cabecalho
+                    .split("class=\"contagem\">")
+                    .nth(1)
+                    .and_then(|resto| resto.split('<').next())
+                    .and_then(|numero| numero.parse().ok())
+                    .unwrap_or(0);
+                let lista = bloco
+                    .split("<ul>")
+                    .nth(1)
+                    .and_then(|resto| resto.split("</ul>").next())
+                    .unwrap_or("");
+                let itens = lista.match_indices("<li>").count();
+                (grupo, dito, itens)
+            })
+            .collect()
+    }
+
+    /// A página inicial é a vitrine publicada pelo GitHub Pages a partir de `docs/`:
+    /// cada promessa que faz ali precisa existir no repositório, senão o link do
+    /// rodapé ou a pílula do grupo mentem para quem chega.
+    #[test]
+    fn a_pagina_inicial_promete_o_que_o_repositorio_tem() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pagina = std::fs::read_to_string(raiz.join("docs/index.html"))
+            .expect("docs/index.html — a página inicial do GitHub Pages");
+
+        for imagem in imagens_da_pagina(&pagina) {
+            assert!(
+                raiz.join("docs").join(&imagem).exists(),
+                "a página manda em {imagem} e o arquivo não existe no repositório"
+            );
+        }
+
+        let ids: Vec<&str> = pagina
+            .split("id=\"")
+            .skip(1)
+            .map(|resto| &resto[..resto.find('"').unwrap_or(resto.len())])
+            .collect();
+        for ancora in ancoras_da_pagina(&pagina) {
+            assert!(
+                ids.contains(&ancora.as_str()),
+                "o link #{ancora} da página não leva a lugar nenhum"
+            );
+        }
+
+        for (grupo, dito, reais) in contagens_da_pagina(&pagina) {
+            assert_eq!(
+                dito, reais,
+                "o grupo {grupo} anuncia {dito} itens e a lista tem {reais}"
+            );
+        }
+    }
 }
