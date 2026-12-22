@@ -623,7 +623,7 @@ pub fn build(
         let widget = widgets[combo];
         let total = crate::app::contagem_da_caixa(widget, app);
         let style = widget.style_for(!widget.props.enabled, false, true, true);
-        let popup = crate::interact::popup_rect(&rects[combo], total);
+        let popup = crate::interact::popup_rect(&rects[combo], total, rects[0]);
         scene.quads.push(frame(popup, style));
         scene.quad_clips.push(None);
         let selected = app
@@ -635,13 +635,13 @@ pub fn build(
         let rolagem = inter
             .combo_scroll
             .min(crate::interact::fundo_da_suspensa(total, popup.height));
-        // A suspensa pinta só o teto de linhas que cabem na caixa, então uma fonte com
-        // milhares de registros custa o mesmo quadro de uma coluna de dez. O índice
-        // pintado é o da coluna, não o da fatia: é ele que marca a escolhida e o que fica
-        // na chave do glifo no atlas, do contrário a rolagem trocaria a chave de cada
-        // linha a cada passo. A caixa corta a linha pela metade que sobra do teto.
-        let cabem = crate::interact::linhas_da_suspensa(total);
-        let primeira = (rolagem / altura).floor().max(0.0) as usize;
+        // A suspensa pinta só a fatia que a janela mostra, então uma fonte com milhares
+        // de registros custa o mesmo quadro de uma coluna de dez. O índice pintado é o
+        // da coluna, não o da fatia: é ele que marca a escolhida e o que fica na chave do
+        // glifo no atlas, do contrário a rolagem trocaria a chave de cada linha a cada
+        // passo. A caixa corta a linha que sobra pelo pé da janela, seja ela o teto de
+        // linhas ou o rodapé da tela.
+        let (primeira, cabem) = crate::interact::fatia_da_suspensa(total, rolagem, popup.height);
         let fatia: Vec<String> = match crate::app::ligacao_da_lista(widget, app) {
             Some((dataset, campo)) => dataset.textos_na_faixa(&campo, primeira, primeira + cabem),
             None => widget
@@ -848,7 +848,7 @@ mod tests {
             &app,
             &inter,
         );
-        let popup = crate::interact::popup_rect(&caixa, 5_000);
+        let popup = crate::interact::popup_rect(&caixa, 5_000, RectF::new(0.0, 0.0, 400.0, 400.0));
         assert_eq!(
             popup.height,
             crate::interact::POPUP_ROW * crate::interact::POPUP_TETO_LINHAS as f32
@@ -910,7 +910,7 @@ mod tests {
             &app,
             &inter,
         );
-        let popup = crate::interact::popup_rect(&caixa, 5_000);
+        let popup = crate::interact::popup_rect(&caixa, 5_000, RectF::new(0.0, 0.0, 400.0, 400.0));
         let pintadas: Vec<&TextSpec> = scene
             .texts
             .iter()
@@ -963,7 +963,7 @@ mod tests {
             &app,
             &inter,
         );
-        let popup = crate::interact::popup_rect(&caixa, 3);
+        let popup = crate::interact::popup_rect(&caixa, 3, RectF::new(0.0, 0.0, 400.0, 400.0));
         assert_eq!(popup.height, crate::interact::POPUP_ROW * 3.0);
         let pintadas: Vec<&TextSpec> = scene
             .texts
@@ -975,6 +975,104 @@ mod tests {
         assert_eq!(
             pintadas[0].rect.y, popup.y,
             "sem fundo para rolar a suspensa começa na linha zero"
+        );
+    }
+
+    /// Caixa perto do rodapé da janela: a suspensa abre para cima e nenhuma linha sai
+    /// dela — é o comportamento do Delphi, e o que faz o teto de dez linhas ser útil.
+    #[test]
+    fn a_suspensa_perto_do_rodape_abre_para_cima_e_cabe_na_janela() {
+        let caixa = RectF::new(24.0, 360.0, 160.0, 30.0);
+        let combo = Widget::combo_box("Cliente")
+            .rect(24.0, 360.0, 160.0, 30.0)
+            .bind("cliente", "nome");
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 400.0)
+            .children(vec![combo]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        let janela = RectF::new(0.0, 0.0, 400.0, 400.0);
+        let inter = Interaction {
+            combo_open: Some(1),
+            ..Default::default()
+        };
+        let scene = build(&root, &flat, &[janela, caixa], &app, &inter);
+        let popup = crate::interact::popup_rect(&caixa, 5_000, janela);
+        assert_eq!(
+            popup.height,
+            crate::interact::POPUP_ROW * crate::interact::POPUP_TETO_LINHAS as f32
+        );
+        assert_eq!(
+            popup.bottom(),
+            caixa.y,
+            "a suspensa encosta em cima da caixa"
+        );
+        assert!(
+            popup.y >= janela.y,
+            "a suspensa aberta para baixo sairia da janela de 400 px"
+        );
+        let pintadas: Vec<(usize, &TextSpec)> = scene
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.key.starts_with("Cliente:popup"))
+            .collect();
+        assert_eq!(pintadas.len(), crate::interact::POPUP_TETO_LINHAS);
+        for (esperado, (i, spec)) in pintadas.iter().enumerate() {
+            assert_eq!(spec.text, format!("registro {esperado}"));
+            assert_eq!(scene.text_clips[*i], Some(popup));
+            assert!(
+                spec.rect.y >= janela.y && spec.rect.bottom() <= janela.bottom(),
+                "a linha {} foi pintada fora da janela",
+                spec.key
+            );
+        }
+    }
+
+    /// Janela curta com a caixa no meio: os dois lados têm menos que o teto, então a
+    /// suspensa é cortada no lado que tem mais espaço e a linha de baixo é pintada em
+    /// vez de deixar faixa em branco no pé da caixa.
+    #[test]
+    fn a_suspensa_cortada_pela_janela_pinta_a_linha_de_baixo() {
+        let caixa = RectF::new(0.0, 60.0, 160.0, 30.0);
+        let combo = Widget::combo_box("Cliente")
+            .rect(0.0, 60.0, 160.0, 30.0)
+            .bind("cliente", "nome");
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 120.0)
+            .children(vec![combo]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        let janela = RectF::new(0.0, 0.0, 400.0, 120.0);
+        let inter = Interaction {
+            combo_open: Some(1),
+            ..Default::default()
+        };
+        let scene = build(&root, &flat, &[janela, caixa], &app, &inter);
+        let popup = crate::interact::popup_rect(&caixa, 5_000, janela);
+        // Embaixo cabem 30 px e em cima 60: corta em cima, com 60 px de caixa.
+        assert_eq!(popup.height, 60.0);
+        assert_eq!(popup.y, 0.0);
+        let pintadas: Vec<&TextSpec> = scene
+            .texts
+            .iter()
+            .filter(|spec| spec.key.starts_with("Cliente:popup"))
+            .collect();
+        assert_eq!(
+            pintadas.len(),
+            3,
+            "60 px de caixa pintam {} linhas: a de baixo é cortada, não omitida",
+            pintadas.len()
+        );
+        assert_eq!(pintadas[2].text, "registro 2");
+        assert_eq!(pintadas[2].key, "Cliente:popup2");
+        assert!(
+            pintadas[2].rect.y < popup.bottom(),
+            "a linha cortada começa dentro da caixa"
         );
     }
 

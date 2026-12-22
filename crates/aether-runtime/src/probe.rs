@@ -355,32 +355,40 @@ impl Probe {
         self.soltar_em(ponto)
     }
 
+    /// A suspensa aberta deste ComboBox e a contagem de opções dela: a mesma geometria da
+    /// pintura e do hit-test, conferida contra a janela e não contra a caixa.
+    fn popup_da(&self, widget: &str) -> Option<(RectF, usize)> {
+        let flat = achatados(&self.root);
+        let index = flat.iter().position(|w| w.name == widget)?;
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
+        Some((interact::popup_rect(&rects[index], total, rects[0]), total))
+    }
+
     /// O ponto da linha `n` da lista suspensa de um ComboBox, com a mesma conta da
     /// pintura e do hit-test: a suspensa rolada pinta a fatia a partir da rolagem, então
     /// a opção é clicada onde ela está desenhada.
     fn ponto_da_opcao(&self, widget: &str, linha: usize) -> Option<(f32, f32)> {
-        let flat = achatados(&self.root);
-        let index = flat.iter().position(|w| w.name == widget)?;
-        let caixa = self.retangulo(widget)?;
-        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
-        let popup = interact::popup_rect(&caixa, total);
+        let (popup, total) = self.popup_da(widget)?;
         let rolagem = self
             .inter
             .combo_scroll
             .min(interact::fundo_da_suspensa(total, popup.height));
-        Some((
-            popup.x + 4.0,
-            popup.y + linha as f32 * interact::POPUP_ROW - rolagem + interact::POPUP_ROW / 2.0,
-        ))
+        let topo = popup.y + linha as f32 * interact::POPUP_ROW - rolagem;
+        // A linha cortada pelo pé da caixa tem o meio fora dela, e o autor bate na parte
+        // que está visível. Linha que a suspensa não pinta não tem ponto: clicar nela
+        // fecharia a caixa sem escolher nada.
+        let de = topo.max(popup.y);
+        let ate = (topo + interact::POPUP_ROW).min(popup.bottom());
+        if de >= ate {
+            return None;
+        }
+        Some((popup.x + 4.0, (de + ate) / 2.0))
     }
 
     /// O ponto do meio da suspensa aberta: onde a roda do mouse cai para rolar as opções.
     pub fn ponto_da_suspensa(&self, widget: &str) -> Option<(f32, f32)> {
-        let flat = achatados(&self.root);
-        let index = flat.iter().position(|w| w.name == widget)?;
-        let caixa = self.retangulo(widget)?;
-        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
-        let popup = interact::popup_rect(&caixa, total);
+        let (popup, _) = self.popup_da(widget)?;
         Some((popup.x + popup.width / 2.0, popup.y + popup.height / 2.0))
     }
 
@@ -399,22 +407,28 @@ impl Probe {
     /// então a sonda abre e escolhe uma linha que a suspensa pinta.
     pub fn agir(&mut self, widget: &str) -> &mut Self {
         let flat = achatados(&self.root);
-        let escolha = match flat.iter().position(|w| w.name == widget) {
-            Some(index) if flat[index].kind == WidgetKind::ComboBox => {
-                let total = crate::app::contagem_da_caixa(flat[index], &self.app);
-                let cabem = interact::linhas_da_suspensa(total).max(1);
-                let marcada = self.app.selected(widget).unwrap_or(0);
-                if total < 2 {
-                    0
-                } else {
-                    // A suspensa tem teto de linhas, então a escolha tem de cair dentro do
-                    // que é pintado — do contrário o clique fecharia a caixa sem escolher
-                    // nada e a validação veria uma ação que não faz nada.
-                    (0..cabem).find(|linha| *linha != marcada).unwrap_or(0)
-                }
-            }
-            _ => return self.clicar(widget),
+        let Some(index) = flat.iter().position(|w| w.name == widget) else {
+            return self;
         };
+        if flat[index].kind != WidgetKind::ComboBox {
+            return self.clicar(widget);
+        }
+        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
+        let marcada = self.app.selected(widget).unwrap_or(0);
+        if total < 2 {
+            return self.escolher_caixa(widget, 0);
+        }
+        // A suspensa pinta só o que cabe na janela — abaixo da caixa, ou acima quando
+        // embaixo não tem espaço — então a escolha tem de cair numa linha pintada: do
+        // contrário o clique fecharia a caixa sem escolher nada e a validação veria uma
+        // ação que não faz nada.
+        let Some((popup, _)) = self.popup_da(widget) else {
+            return self;
+        };
+        let cabem = interact::fatia_da_suspensa(total, 0.0, popup.height)
+            .1
+            .max(1);
+        let escolha = (0..cabem).find(|linha| *linha != marcada).unwrap_or(0);
         self.escolher_caixa(widget, escolha)
     }
 
@@ -1185,6 +1199,131 @@ mod tests {
         assert_eq!(
             registro, 1,
             "a ação da sonda escolheu o registro {registro}, fora do que a suspensa pinta"
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
+    /// A caixa colada no rodapé da janela: a suspensa abre para cima, cabe inteira e a
+    /// sonda continua escolhendo o que está pintado — sem janela para conferir, é a sonda
+    /// que prova que a ação não cai numa linha invisível.
+    fn tela_caixa_no_rodape() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
+        root.children.push(
+            Widget::combo_box("Fornecedor")
+                .rect(24.0, 580.0, 312.0, 28.0)
+                .bind("pedido", "cliente")
+                .on_change(|app| app.message("escolhi")),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    #[test]
+    fn a_sonda_no_rodape_abre_para_cima_e_escolhe_o_que_esta_pintado() {
+        let mut probe = Probe::projeto(
+            "Rodape",
+            &[("Rodape", tela_caixa_no_rodape)],
+            vec![("pedido", pedido_grande())],
+        );
+        probe.pressionar("Fornecedor");
+        let (popup, _) = probe.popup_da("Fornecedor").unwrap();
+        assert_eq!(popup.bottom(), 580.0, "a suspensa encosta no topo da caixa");
+        assert!(
+            popup.y >= 0.0,
+            "a suspensa abriu para baixo e sairia da janela de 640 px"
+        );
+        assert_eq!(
+            probe.linhas("Fornecedor").len(),
+            crate::interact::POPUP_TETO_LINHAS + 1,
+            "a suspensa pintou o teto de linhas dentro da janela"
+        );
+
+        probe.agir("Fornecedor");
+        assert_eq!(
+            probe.registro("pedido"),
+            Some((2, 5_000)),
+            "a ação da sonda caiu na linha pintada 1"
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+
+        // Rolada até o fim, o clique alcança o último registro sem sair da janela.
+        probe.pressionar("Fornecedor");
+        let meio = probe.ponto_da_suspensa("Fornecedor").unwrap();
+        probe.rodar_no_ponto(meio, 200_000.0);
+        assert_eq!(probe.linhas("Fornecedor").last().unwrap(), "registro 4999");
+        let ponto = probe.ponto_da_opcao("Fornecedor", 4_999).unwrap();
+        assert!(
+            ponto.1 < 640.0,
+            "a linha clicada está em y = {} , fora da janela",
+            ponto.1
+        );
+        probe.pressionar_em(ponto);
+        probe.soltar_em(ponto);
+        assert_eq!(probe.registro("pedido"), Some((5_000, 5_000)));
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
+    /// Janela tão curta que uma linha cortada é tudo que a suspensa mostra: 22 px de
+    /// espaço embaixo e 20 em cima da caixa. É o caso em que o teto de dez linhas não
+    /// existe e a ação da sonda só pode cair na linha pintada.
+    fn tela_caixa_de_uma_linha() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 70.0);
+        root.children.push(
+            Widget::combo_box("Fornecedor")
+                .rect(24.0, 20.0, 312.0, 28.0)
+                .bind("pedido", "cliente")
+                .on_change(|app| app.message("escolhi")),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    #[test]
+    fn a_sonda_numa_janela_de_uma_linha_clica_o_que_foi_pintado() {
+        let mut probe = Probe::projeto(
+            "Curta",
+            &[("Curta", tela_caixa_de_uma_linha)],
+            vec![("pedido", pedido_grande())],
+        );
+        probe.pressionar("Fornecedor");
+        let (popup, _) = probe.popup_da("Fornecedor").unwrap();
+        assert_eq!(
+            popup.height, 22.0,
+            "embaixo cabem 22 px e é para lá que a caixa abre"
+        );
+        assert!(popup.bottom() <= 70.0, "a suspensa não sai da janela curta");
+        assert_eq!(
+            crate::interact::fatia_da_suspensa(5_000, 0.0, popup.height),
+            (0, 1),
+            "a linha cortada pelo pé da janela é a que se pinta"
+        );
+
+        // A ação da sonda tem de clicar a linha pintada: com o teto de dez linhas ela
+        // clicaria fora da caixa, que fecharia sem escolher nada e deixaria a validação
+        // sem efeito nenhum para relatar.
+        probe.agir("Fornecedor");
+        assert!(
+            probe.inter.combo_open.is_none(),
+            "a caixa continua aberta: a ação da sonda não clicou o que foi pintado"
+        );
+        assert_eq!(probe.registro("pedido"), Some((1, 5_000)));
+    }
+
+    /// A linha de baixo é um fiapo de dois pixels dentro da caixa: o clique cai na parte
+    /// visível dela, não no meio que ficou do lado de fora — que fecharia a caixa sem
+    /// escolher nada.
+    #[test]
+    fn a_sonda_clica_a_parte_visivel_da_linha_cortada() {
+        let mut probe = Probe::projeto(
+            "Curta",
+            &[("Curta", tela_caixa_de_uma_linha)],
+            vec![("pedido", pedido_grande())],
+        );
+        probe.com_area(360.0, 78.0);
+        probe.escolher_caixa("Fornecedor", 1);
+        assert!(probe.inter.combo_open.is_none(), "a escolha fechou a caixa");
+        assert_eq!(
+            probe.registro("pedido"),
+            Some((2, 5_000)),
+            "a linha cortada pelo pé da caixa foi a escolhida"
         );
         assert_eq!(probe.mensagem(), Some("escolhi"));
     }

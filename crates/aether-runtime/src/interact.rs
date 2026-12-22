@@ -75,10 +75,34 @@ pub fn linhas_da_suspensa(total: usize) -> usize {
     total.min(POPUP_TETO_LINHAS)
 }
 
+/// Quantas linhas inteiras cabem numa altura de suspensa. A caixa é cortada pela janela,
+/// então a altura pode não ser múltipla da linha — a linha pela metade não conta como
+/// inteira, mas continua pintada e cortada pelo recorte.
+pub fn linhas_na_altura(altura: f32) -> usize {
+    (altura / POPUP_ROW).floor().max(0.0) as usize
+}
+
 /// Até onde a suspensa rola, em pixels: a coluna inteira menos o teto que já cabe na
 /// caixa. Coluna que cabe toda não rola.
 pub fn fundo_da_suspensa(total: usize, altura: f32) -> f32 {
     (total as f32 * POPUP_ROW - altura).max(0.0)
+}
+
+/// A fatia de linhas que a suspensa pinta: `(primeira, quantas)`. A janela visível é
+/// `rolagem..rolagem+altura`, então pintar só as linhas inteiras deixaria uma faixa em
+/// branco no pé da caixa enquanto ela rola fora do passo da linha — a linha cortada é
+/// pintada e o recorte da caixa é que a aparata.
+pub fn fatia_da_suspensa(total: usize, rolagem: f32, altura: f32) -> (usize, usize) {
+    if total == 0 || altura <= 0.0 {
+        return (0, 0);
+    }
+    let primeira = (rolagem / POPUP_ROW).floor().max(0.0) as usize;
+    if primeira >= total {
+        return (total, 0);
+    }
+    let ultima = (((rolagem + altura) / POPUP_ROW).ceil() as usize).saturating_sub(1);
+    let cabem = ultima.saturating_sub(primeira) + 1;
+    (primeira, cabem.min(total - primeira))
 }
 
 pub fn interactive(kind: WidgetKind) -> bool {
@@ -95,16 +119,24 @@ pub fn interactive(kind: WidgetKind) -> bool {
     )
 }
 
-/// Retângulo da lista suspensa de um ComboBox logo abaixo do componente. `total` é a
-/// contagem de opções — não a coluna materializada — e a caixa tem teto de linhas: o
+/// Retângulo da lista suspensa de um ComboBox: abaixo da caixa, como no Delphi, ou acima
+/// dela quando embaixo não cabe a lista inteira. `janela` é a área da tela (`rects[0]`) e
+/// a suspensa nunca sai dela — sem espaço dos dois lados, é cortada no lado que tem mais.
+/// `total` é a contagem de opções, não a coluna materializada: o teto de linhas vale e o
 /// resto é rolado.
-pub fn popup_rect(rect: &RectF, total: usize) -> RectF {
-    RectF::new(
-        rect.x,
-        rect.bottom(),
-        rect.width,
-        POPUP_ROW * linhas_da_suspensa(total) as f32,
-    )
+pub fn popup_rect(caixa: &RectF, total: usize, janela: RectF) -> RectF {
+    let desejada = POPUP_ROW * linhas_da_suspensa(total) as f32;
+    let embaixo = (janela.bottom() - caixa.bottom()).max(0.0);
+    let em_cima = (caixa.y - janela.y).max(0.0);
+    // Abaixo tem preferência; acima só quando a lista inteira não cabe embaixo.
+    let abre_embaixo = embaixo >= desejada || embaixo >= em_cima;
+    let altura = desejada.min(embaixo.max(em_cima));
+    let y = if abre_embaixo {
+        caixa.bottom()
+    } else {
+        caixa.y - altura
+    };
+    RectF::new(caixa.x, y, caixa.width, altura)
 }
 
 /// Topmost widget interativo sob o ponto: filhos vêm depois do pai no
@@ -158,7 +190,7 @@ pub fn pointer_down(
     if let Some(combo) = inter.combo_open.take() {
         let widget = widgets[combo];
         let total = crate::app::contagem_da_caixa(widget, app);
-        let popup = popup_rect(&rects[combo], total);
+        let popup = popup_rect(&rects[combo], total, rects[0]);
         if total > 0 && popup.contains(point.0, point.1) {
             // A linha escolhida é o índice da coluna, não o da fatia pintada: com a
             // suspensa rolada o clique cai onde a opção está desenhada, e somar a
@@ -345,7 +377,7 @@ pub fn wheel(
     // grande abriria um teto de dez linhas e o resto ficaria fora de alcance.
     if let Some(combo) = inter.combo_open {
         let total = crate::app::contagem_da_caixa(widgets[combo], app);
-        let popup = popup_rect(&rects[combo], total);
+        let popup = popup_rect(&rects[combo], total, rects[0]);
         if popup.contains(point.0, point.1) {
             let current = inter.combo_scroll;
             let updated = (current + delta).clamp(0.0, fundo_da_suspensa(total, popup.height));
@@ -788,26 +820,31 @@ mod tests {
     #[test]
     fn combo_popup_selects_row_and_closes() {
         let combo = Widget::combo_box("Cor")
-            .rect(0.0, 0.0, 120.0, 30.0)
+            .rect(20.0, 20.0, 120.0, 30.0)
             .items(&["Um", "Dois", "Tres"])
             .on_change(noop_handler);
-        let widgets = [&combo];
-        let rects = vec![RectF::new(0.0, 0.0, 120.0, 30.0)];
+        let tela = Widget::container("Tela").rect(0.0, 0.0, 400.0, 400.0);
+        let widgets = [&tela, &combo];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 400.0, 400.0),
+            RectF::new(20.0, 20.0, 120.0, 30.0),
+        ];
         let mut inter = Interaction::default();
         let mut app = App::new(HashMap::new());
-        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (30.0, 30.0));
         assert!(fired.is_empty());
-        assert_eq!(inter.combo_open, Some(0));
-        // Linha 2 do popup: y = 30 + 28*2 + 4 = 90.
-        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 90.0));
+        assert_eq!(inter.combo_open, Some(1));
+        // Linha 2 do popup: y = 50 + 28*2 + 4 = 110.
+        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (30.0, 110.0));
         assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].widget, 1);
         assert_eq!(fired[0].event, EVENT_ON_CHANGE);
         assert_eq!(app.selected("Cor"), Some(2));
         assert_eq!(inter.combo_open, None);
         // Clique fora fecha sem alterar.
-        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
-        assert_eq!(inter.combo_open, Some(0));
-        pointer_down(&mut inter, &widgets, &rects, &mut app, (400.0, 400.0));
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (30.0, 30.0));
+        assert_eq!(inter.combo_open, Some(1));
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (390.0, 390.0));
         assert_eq!(inter.combo_open, None);
         assert_eq!(app.selected("Cor"), Some(2));
     }
@@ -819,18 +856,22 @@ mod tests {
             .on_change(noop_handler)
             .on_scroll(noop_handler)
             .bind("pedido", "cliente");
-        let widgets = [&combo];
-        let rects = vec![RectF::new(0.0, 0.0, 160.0, 30.0)];
-        let parents = vec![usize::MAX];
+        let tela = Widget::container("Tela").rect(0.0, 0.0, 400.0, 400.0);
+        let widgets = [&tela, &combo];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 400.0, 400.0),
+            RectF::new(0.0, 0.0, 160.0, 30.0),
+        ];
+        let parents = vec![usize::MAX, 0];
         let mut app = App::new(HashMap::new());
         app.datasets.insert("pedido".into(), clientes_grandes());
         let mut inter = Interaction::default();
 
         pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
-        assert_eq!(inter.combo_open, Some(0));
+        assert_eq!(inter.combo_open, Some(1));
         let total = crate::app::contagem_da_caixa(&combo, &app);
         assert_eq!(total, 5_000);
-        let popup = popup_rect(&rects[0], total);
+        let popup = popup_rect(&rects[1], total, rects[0]);
         assert_eq!(
             popup.height,
             POPUP_ROW * POPUP_TETO_LINHAS as f32,
@@ -846,7 +887,7 @@ mod tests {
         assert!(moved);
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].event, EVENT_ON_SCROLL);
-        assert_eq!(fired[0].widget, 0);
+        assert_eq!(fired[0].widget, 1);
         let fim = fundo_da_suspensa(total, popup.height);
         assert_eq!(inter.combo_scroll, fim);
 
@@ -864,7 +905,7 @@ mod tests {
 
         // Abrir a caixa de novo volta ao topo da coluna.
         pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
-        assert_eq!(inter.combo_open, Some(0));
+        assert_eq!(inter.combo_open, Some(1));
         assert_eq!(inter.combo_scroll, 0.0);
     }
 
@@ -874,15 +915,19 @@ mod tests {
             .rect(0.0, 0.0, 120.0, 30.0)
             .items(&["Um", "Dois", "Tres"])
             .on_scroll(noop_handler);
-        let widgets = [&combo];
-        let rects = vec![RectF::new(0.0, 0.0, 120.0, 30.0)];
-        let parents = vec![usize::MAX];
+        let tela = Widget::container("Tela").rect(0.0, 0.0, 400.0, 400.0);
+        let widgets = [&tela, &combo];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 400.0, 400.0),
+            RectF::new(0.0, 0.0, 120.0, 30.0),
+        ];
+        let parents = vec![usize::MAX, 0];
         let mut app = App::new(HashMap::new());
         let mut inter = Interaction::default();
 
         pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
-        assert_eq!(inter.combo_open, Some(0));
-        let popup = popup_rect(&rects[0], 3);
+        assert_eq!(inter.combo_open, Some(1));
+        let popup = popup_rect(&rects[1], 3, rects[0]);
         assert_eq!(
             popup.height,
             POPUP_ROW * 3.0,
@@ -913,6 +958,109 @@ mod tests {
         );
         assert!(!moved);
         assert_eq!(inter.combo_scroll, 0.0);
+    }
+
+    #[test]
+    fn a_suspensa_perto_do_rodape_abre_para_cima() {
+        let combo = Widget::combo_box("Cliente")
+            .rect(24.0, 560.0, 160.0, 30.0)
+            .on_change(noop_handler)
+            .on_scroll(noop_handler)
+            .bind("pedido", "cliente");
+        let tela = Widget::container("Tela").rect(0.0, 0.0, 400.0, 640.0);
+        let widgets = [&tela, &combo];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 400.0, 640.0),
+            RectF::new(24.0, 560.0, 160.0, 30.0),
+        ];
+        let parents = vec![usize::MAX, 0];
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), clientes_grandes());
+        let mut inter = Interaction::default();
+
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (30.0, 570.0));
+        assert_eq!(inter.combo_open, Some(1));
+        let total = crate::app::contagem_da_caixa(&combo, &app);
+        let popup = popup_rect(&rects[1], total, rects[0]);
+        // Só 50 px abaixo da caixa: a lista inteira vira para cima e cabe na janela.
+        assert_eq!(popup.height, POPUP_ROW * POPUP_TETO_LINHAS as f32);
+        assert_eq!(popup.bottom(), rects[1].y);
+        assert!(popup.y >= rects[0].y, "a suspensa não sai da janela");
+        assert!(popup.bottom() <= rects[0].bottom());
+
+        let fim = fundo_da_suspensa(total, popup.height);
+        let meio = (popup.x + popup.width / 2.0, popup.y + popup.height / 2.0);
+        let (moved, _) = wheel(
+            &mut inter, &widgets, &rects, &parents, &app, meio, 200_000.0,
+        );
+        assert!(moved);
+        assert_eq!(inter.combo_scroll, fim);
+
+        // Rolada até o fim, a última linha pintada é a da coluna: o registro 5.000.
+        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (104.0, 546.0));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_CHANGE);
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 4_999);
+        assert_eq!(inter.combo_open, None);
+    }
+
+    #[test]
+    fn a_suspensa_cabida_na_janela_rola_dentro_do_que_cabou() {
+        let combo = Widget::combo_box("Cliente")
+            .rect(0.0, 60.0, 160.0, 30.0)
+            .on_change(noop_handler)
+            .on_scroll(noop_handler)
+            .bind("pedido", "cliente");
+        let tela = Widget::container("Tela").rect(0.0, 0.0, 400.0, 120.0);
+        let widgets = [&tela, &combo];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 400.0, 120.0),
+            RectF::new(0.0, 60.0, 160.0, 30.0),
+        ];
+        let parents = vec![usize::MAX, 0];
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), clientes_grandes());
+        let mut inter = Interaction::default();
+
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 70.0));
+        assert_eq!(inter.combo_open, Some(1));
+        let total = crate::app::contagem_da_caixa(&combo, &app);
+        let popup = popup_rect(&rects[1], total, rects[0]);
+        // 30 px abaixo e 60 px acima: a caixa é cortada no lado que tem mais espaço.
+        assert_eq!(popup.height, 60.0);
+        assert_eq!(popup.y, 0.0);
+        assert_eq!(fatia_da_suspensa(total, 0.0, popup.height), (0, 3));
+
+        let meio = (popup.x + popup.width / 2.0, popup.y + popup.height / 2.0);
+        let (moved, _) = wheel(
+            &mut inter, &widgets, &rects, &parents, &app, meio, 200_000.0,
+        );
+        assert!(moved);
+        let fim = fundo_da_suspensa(total, popup.height);
+        assert_eq!(inter.combo_scroll, fim);
+        assert_eq!(
+            fatia_da_suspensa(total, inter.combo_scroll, popup.height),
+            (4_997, 3),
+            "a fatia acompanha a rolagem e para no último registro"
+        );
+
+        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (80.0, 46.0));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_CHANGE);
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 4_999);
+    }
+
+    #[test]
+    fn a_fatia_da_suspensa_cobre_a_janela_visivel() {
+        // A fatia cobre a janela visível inteira: a linha cortada pelo pé conta, porque
+        // pintar só as inteiras deixaria uma faixa em branco enquanto a caixa rola.
+        assert_eq!(fatia_da_suspensa(100, 0.0, 280.0), (0, 10));
+        assert_eq!(fatia_da_suspensa(100, 10.0, 280.0), (0, 11));
+        assert_eq!(fatia_da_suspensa(100, 0.0, 20.0), (0, 1));
+        assert_eq!(fatia_da_suspensa(3, 0.0, 280.0), (0, 3));
+        assert_eq!(fatia_da_suspensa(0, 0.0, 280.0), (0, 0));
+        assert_eq!(fatia_da_suspensa(100, 0.0, 0.0), (0, 0));
+        assert_eq!(fatia_da_suspensa(100, 2_800.0, 280.0), (100, 0));
     }
 
     #[test]
