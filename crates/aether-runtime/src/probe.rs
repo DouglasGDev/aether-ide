@@ -1,0 +1,837 @@
+//! Sonda do app gerado: dirige o mesmo caminho de código da janela — hit-test,
+//! interação, despacho de handler, roteamento e cena pintada — sem abrir janela,
+//! sem GPU e sem tocar no mouse do usuário. É o que valida ação, destino e cor.
+
+use std::collections::HashMap;
+
+use aether_core::Color;
+
+use crate::app::{App, ScreenFn, seed_state};
+use crate::data::Dataset;
+use crate::interact::{self, Fired, Interaction};
+use crate::layout::{RectF, flatten, layout, parents_of};
+use crate::router::Router;
+use crate::scene::{Scene, TextSpec};
+use crate::style::StyleContext;
+use crate::widget::Widget;
+
+/// Cor composta do que foi pintado antes do texto — o fundo real da letra.
+fn fundo_sob(scene: &Scene, spec: &TextSpec) -> Option<[f32; 4]> {
+    let centro = spec.rect.center();
+    let mut base = [0.0f32; 4];
+    let mut pintado = false;
+    for quad in scene
+        .quads
+        .iter()
+        .filter(|quad| quad.rect.contains(centro.0, centro.1))
+    {
+        let alpha = quad.fill[3].clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            continue;
+        }
+        for (canal, fundo) in base.iter_mut().take(3).enumerate() {
+            *fundo = quad.fill[canal] * alpha + *fundo * (1.0 - alpha);
+        }
+        base[3] = (base[3] + alpha).clamp(0.0, 1.0);
+        pintado = true;
+    }
+    pintado.then_some(base)
+}
+
+/// Razão de contraste WCAG entre tinta e fundo: 1 é invisível, 21 é preto no branco.
+/// A fórmula mora no auditor — o relatório e a sonda têm de discordar nunca.
+pub fn contraste(tinta: [f32; 4], fundo: [f32; 4]) -> f32 {
+    aether_core::auditoria::contraste(tinta, fundo)
+}
+
+fn achatados(root: &Widget) -> Vec<&Widget> {
+    let mut out = Vec::new();
+    flatten(root, &mut out);
+    out
+}
+
+fn retangulos(
+    root: &Widget,
+    flat: &[&Widget],
+    area: RectF,
+    scrolls: &[(usize, f32)],
+) -> Vec<RectF> {
+    let design = layout(root);
+    let pais = parents_of(root);
+    let ancorado = crate::layout::apply_anchors(&design, &pais, flat, area);
+    crate::layout::apply_scroll(&ancorado, &pais, scrolls)
+}
+
+/// O app aberto em modo teste.
+pub struct Probe {
+    root: Widget,
+    app: App,
+    inter: Interaction,
+    router: Router,
+    area: RectF,
+}
+
+impl Probe {
+    /// Uma tela só, como o `run_styled` do app gerado de documento único.
+    pub fn tela(mut root: Widget, context: &StyleContext) -> Self {
+        context.resolve(&mut root);
+        let mut state = HashMap::new();
+        seed_state(&root, &mut state);
+        let area = RectF::new(0.0, 0.0, root.width.max(1.0), root.height.max(1.0));
+        Self {
+            root,
+            app: App::new(state),
+            inter: Interaction::default(),
+            router: Router::novo("", Vec::new()),
+            area,
+        }
+    }
+
+    /// O projeto inteiro, como o `run_project_data` do app gerado de um manifesto.
+    pub fn projeto(
+        start: &str,
+        screens: &[(&str, ScreenFn)],
+        fontes: Vec<(&str, Dataset)>,
+    ) -> Self {
+        let registro: Vec<(String, ScreenFn)> = screens
+            .iter()
+            .map(|(nome, build)| (nome.to_string(), *build))
+            .collect();
+        Self::com_router(Router::novo(start, registro), fontes)
+    }
+
+    /// O projeto ainda só desenhado: mesma sonda, mas as telas vêm do `.aether`
+    /// com a ação declarada em vez do código gerado.
+    pub fn desenho(
+        start: &str,
+        docs: &[(&str, aether_core::DesignDocument)],
+        fontes: Vec<(&str, Dataset)>,
+    ) -> Self {
+        let registro: Vec<(String, aether_core::DesignDocument)> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.to_string(), doc.clone()))
+            .collect();
+        Self::com_router(crate::design::router_dos_desenhos(start, &registro), fontes)
+    }
+
+    fn com_router(router: Router, fontes: Vec<(&str, Dataset)>) -> Self {
+        let root = router
+            .abrir_inicio()
+            .expect("o projeto precisa de ao menos uma tela");
+        let mut state = HashMap::new();
+        seed_state(&root, &mut state);
+        let abertas: HashMap<String, Dataset> = fontes
+            .into_iter()
+            .map(|(nome, dataset)| (nome.to_string(), dataset))
+            .collect();
+        let mut app = App::new(state);
+        app.datasets = abertas;
+        if app.tem_fontes() {
+            app.aplicar_ligacoes(&root);
+        }
+        let area = RectF::new(0.0, 0.0, root.width.max(1.0), root.height.max(1.0));
+        Self {
+            root,
+            app,
+            inter: Interaction::default(),
+            router,
+            area,
+        }
+    }
+
+    /// Área útil da janela — é o que as âncoras perseguem.
+    pub fn com_area(&mut self, largura: f32, altura: f32) -> &mut Self {
+        self.area = RectF::new(0.0, 0.0, largura.max(1.0), altura.max(1.0));
+        self
+    }
+
+    pub fn tela_atual(&self) -> &str {
+        self.router.atual()
+    }
+
+    pub fn historico(&self) -> &[String] {
+        self.router.historico()
+    }
+
+    pub fn mensagem(&self) -> Option<&str> {
+        self.app.message.as_deref()
+    }
+
+    pub fn texto(&self, widget: &str) -> Option<String> {
+        self.app.text(widget).map(str::to_string)
+    }
+
+    pub fn valor(&self, widget: &str) -> Option<f64> {
+        self.app.value(widget)
+    }
+
+    pub fn checado(&self, widget: &str) -> Option<bool> {
+        self.app.checked(widget)
+    }
+
+    /// Cursor da fonte: (registro, total).
+    pub fn registro(&self, fonte: &str) -> Option<(usize, usize)> {
+        self.app.fonte(fonte).map(|dataset| dataset.posicao())
+    }
+
+    pub fn app(&self) -> &App {
+        &self.app
+    }
+
+    pub fn cena(&self) -> Scene {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        crate::scene::build(&self.root, &flat, &rects, &self.app, &self.inter)
+    }
+
+    /// O retângulo pintado do componente, já com âncora e scroll.
+    pub fn retangulo(&self, widget: &str) -> Option<RectF> {
+        let flat = achatados(&self.root);
+        let index = flat.iter().position(|w| w.name == widget)?;
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        Some(rects[index])
+    }
+
+    /// Cor com que a letra deste componente foi para a cena.
+    pub fn cor_do_texto(&self, widget: &str) -> Option<[f32; 4]> {
+        let spec = self
+            .cena()
+            .texts
+            .into_iter()
+            .find(|spec| dono_do_texto(spec) == widget)?;
+        Some(spec.color)
+    }
+
+    /// O corpo de letra pintado de cada componente da tela, sem repetir nomes.
+    pub fn letras(&self) -> Vec<(String, f32)> {
+        let mut out: Vec<(String, f32)> = Vec::new();
+        for spec in self.cena().texts {
+            let dono = dono_do_texto(&spec).to_string();
+            if !out.iter().any(|(nome, _)| *nome == dono) {
+                out.push((dono, spec.size));
+            }
+        }
+        out
+    }
+
+    /// O desenho apagou o componente (`enabled = false`)?
+    pub fn desabilitado(&self, widget: &str) -> bool {
+        let flat = achatados(&self.root);
+        flat.iter()
+            .find(|w| w.name == widget)
+            .is_some_and(|w| !w.props.enabled)
+    }
+
+    /// Contraste real entre a letra e o que foi pintado atrás dela.
+    pub fn contraste(&self, widget: &str) -> Option<f32> {
+        let scene = self.cena();
+        let spec = scene
+            .texts
+            .iter()
+            .find(|spec| dono_do_texto(spec) == widget)?;
+        let fundo = fundo_sob(&scene, spec)?;
+        Some(contraste(spec.color, fundo))
+    }
+
+    /// Corpo da letra que foi para a cena — é o que decide o contraste exigido.
+    pub fn tamanho_da_letra(&self, widget: &str) -> Option<f32> {
+        let scene = self.cena();
+        let spec = scene
+            .texts
+            .iter()
+            .find(|spec| dono_do_texto(spec) == widget)?;
+        Some(spec.size)
+    }
+
+    /// Cor de fundo resolvida do componente (sem a mistura com o pai).
+    pub fn cor_do_fundo(&self, widget: &str) -> Option<Color> {
+        let flat = achatados(&self.root);
+        let widget = flat.iter().find(|w| w.name == widget)?;
+        Some(
+            widget
+                .style_for(!widget.props.enabled, false, false, false)
+                .background,
+        )
+    }
+
+    /// O mesmo caminho do `Runner`: handler, refresh das ligações e navegação.
+    fn despachar(&mut self, fired: Vec<Fired>) {
+        let flat = achatados(&self.root);
+        for ev in fired {
+            crate::action::atender_evento(flat[ev.widget], ev.event, &mut self.app);
+        }
+        if self.app.fontes_mudaram() {
+            self.app.aplicar_ligacoes(&self.root);
+        }
+        if let Some(root) = self.router.atender(&mut self.app) {
+            self.root = root;
+            self.inter = Interaction::default();
+            if self.app.tem_fontes() {
+                self.app.aplicar_ligacoes(&self.root);
+            }
+        }
+    }
+
+    fn ponto(&self, widget: &str) -> (f32, f32) {
+        self.retangulo(widget)
+            .unwrap_or_else(|| panic!("o componente {widget} não está na tela"))
+            .center()
+    }
+
+    /// Passa o mouse por cima — é o que liga a variante `hover:`.
+    pub fn passear(&mut self, widget: &str) -> &mut Self {
+        let ponto = self.ponto(widget);
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ponto);
+        self.despachar(fired);
+        self
+    }
+
+    pub fn pressionar(&mut self, widget: &str) -> &mut Self {
+        let ponto = self.ponto(widget);
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let fired = interact::pointer_down(&mut self.inter, &flat, &rects, &mut self.app, ponto);
+        self.despachar(fired);
+        self
+    }
+
+    pub fn soltar(&mut self, widget: &str) -> &mut Self {
+        let ponto = self.ponto(widget);
+        self.soltar_em(ponto)
+    }
+
+    fn soltar_em(&mut self, ponto: (f32, f32)) -> &mut Self {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let pais = parents_of(&self.root);
+        let fired =
+            interact::pointer_up(&mut self.inter, &flat, &rects, &pais, &mut self.app, ponto);
+        self.despachar(fired);
+        self
+    }
+
+    /// Clique completo: passa, aperta e solta no centro do componente.
+    pub fn clicar(&mut self, widget: &str) -> &mut Self {
+        self.passear(widget);
+        self.pressionar(widget);
+        self.soltar(widget)
+    }
+
+    /// Aperta e solta em outro ponto, como o arrasto do slider ou a seleção de texto.
+    pub fn arrastar_ate(&mut self, widget: &str, ate: (f32, f32)) -> &mut Self {
+        self.pressionar(widget);
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ate);
+        self.despachar(fired);
+        self.soltar_em(ate)
+    }
+
+    /// Roda a roda do mouse sobre o componente (`delta` em pixels lógicos).
+    pub fn rodar(&mut self, widget: &str, delta: f32) -> &mut Self {
+        let ponto = self.ponto(widget);
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let pais = parents_of(&self.root);
+        let (_, fired) = interact::wheel(&mut self.inter, &flat, &rects, &pais, ponto, delta);
+        self.despachar(fired);
+        self
+    }
+
+    /// Digita no componente com foco.
+    pub fn teclar(&mut self, texto: &str) -> &mut Self {
+        let Some(focado) = self.inter.focused else {
+            return self;
+        };
+        let flat = achatados(&self.root);
+        let fired =
+            interact::type_text(&mut self.app, flat[focado], &mut self.inter, focado, texto);
+        self.despachar(fired);
+        self
+    }
+
+    pub fn enter(&mut self) -> &mut Self {
+        let Some(focado) = self.inter.focused else {
+            return self;
+        };
+        let flat = achatados(&self.root);
+        let fired = interact::submit(flat[focado], focado);
+        self.despachar(fired);
+        self
+    }
+
+    pub fn apagar(&mut self) -> &mut Self {
+        let Some(focado) = self.inter.focused else {
+            return self;
+        };
+        let flat = achatados(&self.root);
+        let fired = interact::backspace(&mut self.app, flat[focado], &mut self.inter, focado);
+        self.despachar(fired);
+        self
+    }
+
+    pub fn tab(&mut self, reverso: bool) -> &mut Self {
+        let flat = achatados(&self.root);
+        let fired = interact::tab_focus(&mut self.inter, &flat, &self.app, reverso);
+        self.despachar(fired);
+        self
+    }
+}
+
+/// O nome do componente dono de um texto da cena (`"Cliente:label"`).
+fn dono_do_texto(spec: &TextSpec) -> &str {
+    spec.key.split(':').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aether_core::{DataValue, FieldType, StyleSheet};
+
+    const TINTA_CLARA: [f32; 3] = [0.10, 0.10, 0.12];
+    const TINTA_ESCURA: [f32; 3] = [0.95, 0.95, 0.98];
+
+    fn contexto(modo: aether_core::ThemeMode) -> StyleContext {
+        let mut theme = aether_core::Theme::default();
+        theme.set_color(
+            "tinta",
+            Color::rgb(TINTA_CLARA[0], TINTA_CLARA[1], TINTA_CLARA[2]),
+        );
+        theme.set_dark_color(
+            "tinta",
+            Color::rgb(TINTA_ESCURA[0], TINTA_ESCURA[1], TINTA_ESCURA[2]),
+        );
+        StyleContext::new(theme, StyleSheet::default(), modo)
+    }
+
+    fn perto(a: [f32; 4], b: [f32; 4]) -> bool {
+        (0..4).all(|canal| (a[canal] - b[canal]).abs() < 1e-5)
+    }
+
+    /// Mesma tinta, alpha à parte — é o que o placeholder muda.
+    fn mesmo_rgb(a: [f32; 4], b: [f32; 4]) -> bool {
+        (0..3).all(|canal| (a[canal] - b[canal]).abs() < 1e-5)
+    }
+
+    fn fonte() -> Dataset {
+        Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("itens", FieldType::Inteiro)
+            .linha(vec![DataValue::texto("Ana"), DataValue::Inteiro(2)])
+            .linha(vec![DataValue::texto("Bruno"), DataValue::Inteiro(5)])
+            .linha(vec![DataValue::texto("Carla"), DataValue::Inteiro(11)])
+    }
+
+    fn sonda() -> Probe {
+        Probe::projeto(
+            "Pedido",
+            &[("Pedido", pedido), ("Cardapio", cardapio)],
+            vec![("pedido", fonte())],
+        )
+    }
+
+    /// O texto que foi para a cena, não o que está na bolsa de estado.
+    fn pintado(probe: &Probe, widget: &str) -> Option<String> {
+        probe
+            .cena()
+            .texts
+            .into_iter()
+            .find(|spec| dono_do_texto(spec) == widget)
+            .map(|spec| spec.text)
+    }
+
+    fn pedido() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
+        root.children.push(
+            Widget::text_input("Nome")
+                .rect(24.0, 72.0, 312.0, 36.0)
+                .placeholder("seu nome")
+                .bind("pedido", "cliente"),
+        );
+        root.children.push(
+            Widget::slider("Quantidade")
+                .rect(24.0, 124.0, 312.0, 32.0)
+                .range(1.0, 12.0)
+                .bind("pedido", "itens"),
+        );
+        root.children.push(
+            Widget::text_input("Nota")
+                .rect(24.0, 220.0, 312.0, 36.0)
+                .on_submit(|app| app.message("enviou a nota")),
+        );
+        root.children.push(
+            Widget::button("Proximo")
+                .rect(24.0, 280.0, 150.0, 40.0)
+                .text_value(">>")
+                .on_click(|app| {
+                    if let Some(fonte) = app.fonte_mut("pedido") {
+                        fonte.proximo();
+                    }
+                }),
+        );
+        root.children.push(
+            Widget::button("Ir")
+                .rect(186.0, 280.0, 150.0, 40.0)
+                .text_value("cardápio")
+                .on_click(|app| app.push("Cardapio")),
+        );
+        root.children.push(
+            Widget::button("Perdido")
+                .rect(24.0, 340.0, 150.0, 40.0)
+                .text_value("tela que não existe")
+                .on_click(|app| app.goto("Fantasma")),
+        );
+        root.children.push(
+            Widget::button("Volta")
+                .rect(186.0, 340.0, 150.0, 40.0)
+                .text_value("voltar")
+                .on_click(|app| app.back()),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    fn cardapio() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz2")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .background(Color::rgb(0.07, 0.08, 0.11));
+        root.children.push(
+            Widget::text("Cliente")
+                .rect(24.0, 24.0, 200.0, 32.0)
+                .text_value("-")
+                .bind("pedido", "cliente"),
+        );
+        root.children.push(
+            Widget::button("Volta2")
+                .rect(24.0, 80.0, 150.0, 40.0)
+                .text_value("voltar")
+                .on_click(|app| app.back()),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    #[test]
+    fn clicar_anda_o_cursor_pelo_handler() {
+        let mut probe = sonda();
+        assert_eq!(probe.registro("pedido"), Some((1, 3)));
+        assert_eq!(probe.texto("Nome").as_deref(), Some("Ana"));
+        assert_eq!(pintado(&probe, "Nome").as_deref(), Some("Ana"));
+
+        probe.clicar("Proximo");
+
+        assert_eq!(probe.registro("pedido"), Some((2, 3)));
+        assert_eq!(probe.texto("Nome").as_deref(), Some("Bruno"));
+        assert_eq!(probe.valor("Quantidade"), Some(5.0));
+        assert_eq!(pintado(&probe, "Nome").as_deref(), Some("Bruno"));
+    }
+
+    #[test]
+    fn push_muda_a_tela_e_back_traz_de_volta_o_estado_digitado() {
+        let mut probe = sonda();
+        probe.pressionar("Nota");
+        probe.teclar("orç");
+        assert_eq!(probe.texto("Nota").as_deref(), Some("orç"));
+
+        probe.clicar("Ir");
+        assert_eq!(probe.tela_atual(), "Cardapio");
+        assert_eq!(probe.historico(), ["Pedido".to_string()]);
+        // a fonte é do projeto: o cursor não volta à linha 1 ao trocar de tela
+        assert_eq!(probe.registro("pedido"), Some((1, 3)));
+        // o texto ligado chega na cena pintada da tela nova
+        assert_eq!(pintado(&probe, "Cliente").as_deref(), Some("Ana"));
+
+        probe.clicar("Volta2");
+        assert_eq!(probe.tela_atual(), "Pedido");
+        assert!(probe.historico().is_empty());
+        assert_eq!(probe.texto("Nota").as_deref(), Some("orç"));
+        assert_eq!(pintado(&probe, "Nome").as_deref(), Some("Ana"));
+    }
+
+    #[test]
+    fn o_cursor_da_tela_origem_manda_na_tela_aberta() {
+        let mut probe = sonda();
+        probe.clicar("Proximo");
+        probe.clicar("Ir");
+        assert_eq!(probe.tela_atual(), "Cardapio");
+        assert_eq!(probe.registro("pedido"), Some((2, 3)));
+        assert_eq!(pintado(&probe, "Cliente").as_deref(), Some("Bruno"));
+    }
+
+    #[test]
+    fn tela_fora_do_projeto_avisa_e_deixa_a_tela_no_lugar() {
+        let mut probe = sonda();
+        probe.clicar("Perdido");
+        assert_eq!(probe.mensagem(), Some("tela fora do projeto: Fantasma"));
+        assert_eq!(probe.tela_atual(), "Pedido");
+    }
+
+    #[test]
+    fn voltar_sem_historico_nao_sai_da_tela_nem_reclama() {
+        let mut probe = sonda();
+        probe.clicar("Volta");
+        assert_eq!(probe.tela_atual(), "Pedido");
+        assert!(probe.historico().is_empty());
+        assert_eq!(probe.mensagem(), None);
+    }
+
+    #[test]
+    fn app_de_tela_unica_avisa_em_vez_de_sumir_a_tela() {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 200.0, 200.0);
+        root.children.push(
+            Widget::button("Ir")
+                .rect(10.0, 10.0, 100.0, 40.0)
+                .on_click(|app| app.goto("Outra")),
+        );
+        let context = contexto(aether_core::ThemeMode::Light);
+        let mut probe = Probe::tela(root, &context);
+        probe.clicar("Ir");
+        assert_eq!(
+            probe.mensagem(),
+            Some("o app tem uma tela só — gere o projeto para navegar")
+        );
+        assert_eq!(probe.tela_atual(), "");
+    }
+
+    #[test]
+    fn arrastar_o_slider_escreve_o_valor_na_tela() {
+        let mut probe = sonda();
+        let antes = probe.valor("Quantidade").unwrap_or_default();
+        probe.arrastar_ate("Quantidade", (180.0, 140.0));
+        let depois = probe.valor("Quantidade").unwrap_or_default();
+        assert!((depois - 6.5).abs() < 0.01, "depois={depois}");
+        assert!(depois > antes);
+    }
+
+    #[test]
+    fn enter_no_campo_dispara_o_submit() {
+        let mut probe = sonda();
+        probe.pressionar("Nota");
+        probe.teclar("Ana");
+        probe.enter();
+        assert_eq!(probe.mensagem(), Some("enviou a nota"));
+        assert_eq!(probe.texto("Nota").as_deref(), Some("Ana"));
+    }
+
+    #[test]
+    fn rodar_sobre_a_area_desloca_o_conteudo_pintado() {
+        let mut root = Widget::scroll_view("Area").rect(24.0, 100.0, 312.0, 200.0);
+        root.children
+            .push(Widget::text("Alvo").rect(24.0, 250.0, 280.0, 100.0));
+        root.children
+            .push(Widget::text("Rodape").rect(24.0, 300.0, 280.0, 100.0));
+        let context = contexto(aether_core::ThemeMode::Light);
+        let mut probe = Probe::tela(root, &context);
+        let antes = probe.retangulo("Alvo").unwrap().y;
+        probe.rodar("Area", 40.0);
+        let depois = probe.retangulo("Alvo").unwrap().y;
+        assert!(
+            (antes - depois - 40.0).abs() < 0.01,
+            "antes={antes} depois={depois}"
+        );
+    }
+
+    #[test]
+    fn a_letra_vai_para_a_cena_na_cor_resolvida_sobre_o_fundo_pintado() {
+        let mut root = Widget::container("Raiz")
+            .rect(0.0, 0.0, 300.0, 200.0)
+            .background(Color::rgb(0.05, 0.09, 0.20));
+        root.children.push(
+            Widget::text("Rotulo")
+                .rect(20.0, 20.0, 260.0, 32.0)
+                .text_value("Bom contraste")
+                .color(Color::rgb(0.95, 0.97, 1.0)),
+        );
+        let context = contexto(aether_core::ThemeMode::Light);
+        let probe = Probe::tela(root, &context);
+
+        assert!(perto(
+            probe.cor_do_texto("Rotulo").unwrap(),
+            [0.95, 0.97, 1.0, 1.0]
+        ));
+        let razao = probe.contraste("Rotulo").unwrap();
+        assert!(razao > 12.0, "razão {razao}");
+    }
+
+    #[test]
+    fn letra_da_mesma_cor_do_fundo_e_flagrada_pelo_contraste() {
+        let mut root = Widget::container("Raiz")
+            .rect(0.0, 0.0, 300.0, 200.0)
+            .background(Color::rgb(0.90, 0.90, 0.92));
+        root.children.push(
+            Widget::text("Apagado")
+                .rect(20.0, 20.0, 260.0, 32.0)
+                .text_value("Quase invisível")
+                .color(Color::rgb(0.90, 0.90, 0.92)),
+        );
+        let context = contexto(aether_core::ThemeMode::Light);
+        let probe = Probe::tela(root, &context);
+        let razao = probe.contraste("Apagado").unwrap();
+        assert!(razao < 1.2, "razão {razao}");
+    }
+
+    #[test]
+    fn hover_pressionado_e_desabilitado_trocam_a_cor_pintada_da_letra() {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 300.0, 200.0);
+        root.children.push(
+            Widget::button("Salvar")
+                .rect(20.0, 20.0, 200.0, 44.0)
+                .text_value("Confirmar")
+                .classes(&[
+                    "text-white",
+                    "hover:text-amber-300",
+                    "pressed:text-red-500",
+                    "disabled:text-slate-400",
+                ]),
+        );
+        root.children.push(
+            Widget::button("Morto")
+                .rect(20.0, 90.0, 200.0, 44.0)
+                .text_value("Desabilitado")
+                .enabled(false)
+                .classes(&["text-white", "disabled:text-slate-400"]),
+        );
+        let contexto_base = contexto(aether_core::ThemeMode::Light);
+        let mut probe = Probe::tela(root, &contexto_base);
+
+        let amostra = |classe: &str| {
+            let contexto = contexto(aether_core::ThemeMode::Light);
+            let raiz = Widget::text("Amostra")
+                .rect(0.0, 0.0, 100.0, 20.0)
+                .text_value("x")
+                .classes(&[classe]);
+            Probe::tela(raiz, &contexto)
+                .cor_do_texto("Amostra")
+                .expect("a amostra pinta letra")
+        };
+        assert!(perto(
+            probe.cor_do_texto("Salvar").unwrap(),
+            amostra("text-white")
+        ));
+
+        probe.passear("Salvar");
+        assert!(
+            perto(
+                probe.cor_do_texto("Salvar").unwrap(),
+                amostra("text-amber-300")
+            ),
+            "hover: {:?}",
+            probe.cor_do_texto("Salvar")
+        );
+
+        probe.pressionar("Salvar");
+        assert!(perto(
+            probe.cor_do_texto("Salvar").unwrap(),
+            amostra("text-red-500")
+        ));
+
+        let morto = probe.cor_do_texto("Morto").unwrap();
+        assert!(
+            perto(morto, amostra("text-slate-400")),
+            "desabilitado: {morto:?}"
+        );
+    }
+
+    #[test]
+    fn modo_escuro_usa_a_tinta_do_tema_no_modo_escuro() {
+        let raiz = |modo: aether_core::ThemeMode| {
+            let mut root = Widget::container("Raiz").rect(0.0, 0.0, 300.0, 200.0);
+            root.children.push(
+                Widget::text("Rotulo")
+                    .rect(20.0, 20.0, 260.0, 32.0)
+                    .text_value("Rótulo")
+                    .classes(&["text-tinta"]),
+            );
+            let contexto = contexto(modo);
+            Probe::tela(root, &contexto)
+        };
+        let claro = raiz(aether_core::ThemeMode::Light);
+        let escuro = raiz(aether_core::ThemeMode::Dark);
+        assert!(perto(
+            claro.cor_do_texto("Rotulo").unwrap(),
+            [TINTA_CLARA[0], TINTA_CLARA[1], TINTA_CLARA[2], 1.0]
+        ));
+        assert!(perto(
+            escuro.cor_do_texto("Rotulo").unwrap(),
+            [TINTA_ESCURA[0], TINTA_ESCURA[1], TINTA_ESCURA[2], 1.0]
+        ));
+        assert!(escuro.contraste("Rotulo").unwrap() > 4.5);
+    }
+
+    #[test]
+    fn placeholder_entra_na_cena_com_a_metade_da_opacidade() {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 300.0, 200.0);
+        root.children.push(
+            Widget::text_input("Nome")
+                .rect(20.0, 20.0, 260.0, 36.0)
+                .placeholder("seu nome"),
+        );
+        let context = contexto(aether_core::ThemeMode::Light);
+        let mut probe = Probe::tela(root, &context);
+
+        let vazio = probe.cor_do_texto("Nome").unwrap();
+        assert_eq!(pintado(&probe, "Nome").as_deref(), Some("seu nome"));
+        assert!(
+            perto(vazio, [vazio[0], vazio[1], vazio[2], 0.5]),
+            "{vazio:?}"
+        );
+
+        probe.pressionar("Nome");
+        probe.teclar("Ana");
+        let cheio = probe.cor_do_texto("Nome").unwrap();
+        assert_eq!(pintado(&probe, "Nome").as_deref(), Some("Ana"));
+        assert!((cheio[3] - 1.0).abs() < 1e-5, "{cheio:?}");
+    }
+
+    #[test]
+    fn a_letra_focada_muda_de_cor_e_o_tab_roda_o_foco() {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 300.0, 200.0);
+        root.children.push(
+            Widget::text_input("Um")
+                .rect(20.0, 20.0, 260.0, 36.0)
+                .classes(&["focus:text-blue-600"]),
+        );
+        root.children
+            .push(Widget::text_input("Dois").rect(20.0, 70.0, 260.0, 36.0));
+        let context = contexto(aether_core::ThemeMode::Light);
+        let mut probe = Probe::tela(root, &context);
+
+        probe.tab(false);
+        let focado = probe.cor_do_texto("Um").unwrap();
+        let amostra = {
+            let contexto = contexto(aether_core::ThemeMode::Light);
+            Probe::tela(
+                Widget::text("Amostra")
+                    .rect(0.0, 0.0, 100.0, 20.0)
+                    .text_value("x")
+                    .classes(&["text-blue-600"]),
+                &contexto,
+            )
+            .cor_do_texto("Amostra")
+            .unwrap()
+        };
+        assert!(
+            mesmo_rgb(focado, amostra),
+            "foco: {focado:?} != {amostra:?}"
+        );
+        assert!(
+            (focado[3] - 0.5).abs() < 1e-5,
+            "placeholder vazio continua apagado mesmo focado: {focado:?}"
+        );
+
+        probe.teclar("oi");
+        assert_eq!(probe.texto("Um").as_deref(), Some("oi"));
+        let cheio = probe.cor_do_texto("Um").unwrap();
+        assert!(perto(cheio, amostra), "texto focado: {cheio:?}");
+
+        probe.apagar();
+        assert_eq!(probe.texto("Um").as_deref(), Some("o"));
+
+        probe.tab(true);
+        let fora_de_foco = probe.cor_do_texto("Dois").unwrap();
+        assert!(
+            !mesmo_rgb(fora_de_foco, amostra),
+            "\"Dois\" sem foco não pode herdar a cor de foco: {fora_de_foco:?}"
+        );
+    }
+}

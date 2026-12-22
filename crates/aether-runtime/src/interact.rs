@@ -67,19 +67,25 @@ pub fn popup_rect(rect: &RectF, items: &[String]) -> RectF {
 
 /// Topmost widget interativo sob o ponto: filhos vêm depois do pai no
 /// `flatten`, então a varredura reversa prioriza o que foi pintado por cima.
+/// Quem recebe o mouse e o Tab: um componente apagado (`enabled = false`) não
+/// responde — é o comportamento do controle desabilitado no Delphi.
+pub fn pode_interagir(widget: &Widget) -> bool {
+    interactive(widget.kind) && widget.props.enabled
+}
+
 pub fn hit_test(widgets: &[&Widget], rects: &[RectF], point: (f32, f32)) -> Option<usize> {
     widgets
         .iter()
         .enumerate()
         .rev()
-        .find(|(index, widget)| {
-            interactive(widget.kind) && rects[*index].contains(point.0, point.1)
-        })
+        .find(|(index, widget)| pode_interagir(widget) && rects[*index].contains(point.0, point.1))
         .map(|(index, _)| index)
 }
 
 fn fire(widget: &Widget, event: &'static str, out: &mut Vec<Fired>, index: usize) {
-    if widget.handlers.iter().any(|(name, _)| *name == event) {
+    let tem_o_que_rodar = widget.handlers.iter().any(|(name, _)| *name == event)
+        || widget.acao.iter().any(|(name, _)| *name == event);
+    if tem_o_que_rodar {
         out.push(Fired {
             widget: index,
             event,
@@ -304,7 +310,7 @@ pub fn tab_focus(
 ) -> Vec<Fired> {
     let mut fired = Vec::new();
     let targets: Vec<usize> = (0..widgets.len())
-        .filter(|index| interactive(widgets[*index].kind))
+        .filter(|index| pode_interagir(widgets[*index]))
         .collect();
     let Some(&first) = targets.first() else {
         return fired;

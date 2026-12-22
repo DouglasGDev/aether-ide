@@ -93,6 +93,8 @@ pub struct Widget {
     pub props: WidgetProps,
     pub children: Vec<Widget>,
     pub handlers: Vec<(&'static str, Handler)>,
+    /// Ação declarada no desenho; o runtime atende quando não há handler.
+    pub acao: Vec<(&'static str, crate::action::AcaoDeclarada)>,
     /// Classes utilitárias/nomeadas aplicadas ao widget.
     pub classes: Vec<String>,
     /// Âncoras do design; `Anchors::default()` deixa o widget no lugar.
@@ -115,6 +117,7 @@ impl Widget {
             props: WidgetProps::default(),
             children: Vec::new(),
             handlers: Vec::new(),
+            acao: Vec::new(),
             classes: Vec::new(),
             anchors: Anchors::default(),
             bind: None,
@@ -302,6 +305,12 @@ impl Widget {
     }
     pub fn on_scroll(mut self, handler: Handler) -> Self {
         self.handlers.push((aether_core::EVENT_ON_SCROLL, handler));
+        self
+    }
+
+    /// Ação declarada no desenho para um evento, sem código gerado.
+    pub fn acao(mut self, event: &'static str, acao: crate::action::AcaoDeclarada) -> Self {
+        self.acao.push((event, acao));
         self
     }
 

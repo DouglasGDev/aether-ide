@@ -1,0 +1,476 @@
+//! Roda o `.aether` sem gerar código: a mesma árvore que o codegen escreve em
+//! `screens/*.rs`, montada em memória com a ação declarada no lugar do handler.
+//!
+//! É por aqui que o validador confere navegação, cursor da fonte e cor de letra de
+//! um desenho que o autor ainda não compilou — com o [`crate::Probe`] no lugar da
+//! janela.
+
+use std::rc::Rc;
+
+use aether_core::{
+    Color, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler, NavMode,
+    PropertyValue, RUNTIME_EVENTS, supported_events_for,
+};
+
+use crate::action::AcaoDeclarada;
+use crate::data::Dataset;
+use crate::router::{Router, TelaFn};
+use crate::style::StyleContext;
+use crate::widget::Widget;
+
+/// Os eventos que o runtime desktop dispara, como `&'static str` para o widget.
+fn evento_runtime(nome: &str) -> Option<&'static str> {
+    [
+        aether_core::EVENT_ON_CLICK,
+        aether_core::EVENT_ON_CHANGE,
+        aether_core::EVENT_ON_SUBMIT,
+        aether_core::EVENT_ON_FOCUS,
+        aether_core::EVENT_ON_BLUR,
+        aether_core::EVENT_ON_SCROLL,
+    ]
+    .into_iter()
+    .find(|evento| *evento == nome)
+}
+
+/// Um componente do desenho virando widget: retângulo, estilo, ligação e ação.
+pub fn widget_do_componente(node: &ComponentNode, doc: &DesignDocument) -> Widget {
+    let nome = node
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("{:?}", node.component_type));
+    let mut w = construir(&node.component_type, &nome);
+    let (x, y, largura, altura) = if node.id == doc.root.id {
+        (
+            0.0,
+            0.0,
+            doc.metadata.target_width,
+            doc.metadata.target_height,
+        )
+    } else {
+        let largura = match node.layout.width {
+            Dimension::Px(valor) => valor,
+            Dimension::Percent(percentual) => doc.metadata.target_width * percentual / 100.0,
+            Dimension::Auto => 120.0,
+        };
+        let altura = match node.layout.height {
+            Dimension::Px(valor) => valor,
+            Dimension::Percent(percentual) => doc.metadata.target_height * percentual / 100.0,
+            Dimension::Auto => 40.0,
+        };
+        (node.layout.x, node.layout.y, largura, altura)
+    };
+    w = w.rect(x, y, largura, altura);
+    if node.anchors.is_some() {
+        w.anchors = node.anchors;
+    }
+    if !node.classes.is_empty() {
+        let classes: Vec<&str> = node.classes.iter().map(String::as_str).collect();
+        w = w.classes(&classes);
+    }
+    w = propriedades(node, w);
+    if !node.visible {
+        w = w.enabled(false);
+    }
+    if let Some(bind) = &node.data_bind {
+        w = w.bind(&bind.fonte, &bind.campo);
+    }
+    for acao in acoes_do_no(node) {
+        w = w.acao(acao.0, acao.1);
+    }
+    if node.component_type.accepts_children() || !node.children.is_empty() {
+        w = w.children(
+            node.children
+                .iter()
+                .map(|f| widget_do_componente(f, doc))
+                .collect(),
+        );
+    }
+    w
+}
+
+/// A tela do documento, pronta para o `Router`: árvore + tokens do próprio arquivo.
+pub fn tela_do_documento(doc: &DesignDocument) -> (Widget, StyleContext) {
+    let contexto = StyleContext::new(doc.theme.clone(), doc.styles.clone(), doc.mode);
+    (widget_do_componente(&doc.root, doc), contexto)
+}
+
+/// Registro de telas a partir dos desenhos abertos, sem codegen no meio.
+pub fn router_dos_desenhos(start: &str, docs: &[(String, DesignDocument)]) -> Router {
+    let telas: Vec<(String, TelaFn)> = docs
+        .iter()
+        .map(|(nome, doc)| {
+            let doc = doc.clone();
+            (
+                nome.clone(),
+                Rc::new(move || tela_do_documento(&doc)) as TelaFn,
+            )
+        })
+        .collect();
+    Router::com_telas(start, telas)
+}
+
+/// Uma fonte vazia por `DataSource` do manifesto — o esqueleto que o desenho declara.
+pub fn fontes_do_projeto(projeto: &aether_core::AppProject) -> Vec<(String, Dataset)> {
+    projeto
+        .sources
+        .iter()
+        .map(|fonte| (fonte.nome.clone(), Dataset::desde(fonte)))
+        .collect()
+}
+
+fn construir(kind: &ComponentType, nome: &str) -> Widget {
+    match kind {
+        ComponentType::Container | ComponentType::Custom(_) => Widget::container(nome),
+        ComponentType::GroupBox => Widget::group_box(nome),
+        ComponentType::ScrollView => Widget::scroll_view(nome),
+        ComponentType::Text => Widget::text(nome),
+        ComponentType::Memo => Widget::memo(nome),
+        ComponentType::Image => Widget::image(nome),
+        ComponentType::ListView => Widget::list_view(nome),
+        ComponentType::Button => Widget::button(nome),
+        ComponentType::TextInput => Widget::text_input(nome),
+        ComponentType::CheckBox => Widget::check_box(nome),
+        ComponentType::RadioButton => Widget::radio_button(nome),
+        ComponentType::ComboBox => Widget::combo_box(nome),
+        ComponentType::ProgressBar => Widget::progress_bar(nome),
+        ComponentType::Slider => Widget::slider(nome),
+        ComponentType::Switch => Widget::switch(nome),
+    }
+}
+
+fn propriedades(node: &ComponentNode, mut w: Widget) -> Widget {
+    let texto_direto = matches!(
+        node.component_type,
+        ComponentType::Text | ComponentType::Memo | ComponentType::TextInput
+    );
+    if let Some(PropertyValue::String(s)) = node.properties.get("text") {
+        w = if texto_direto {
+            w.text_value(s.trim_end_matches('\n'))
+        } else {
+            w.label(s)
+        };
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("label") {
+        w = w.label(s);
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("placeholder") {
+        w = w.placeholder(s);
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("caption") {
+        w = w.caption(s);
+    }
+    if let Some(PropertyValue::String(s)) = node.properties.get("items") {
+        let itens: Vec<&str> = s
+            .lines()
+            .map(str::trim)
+            .filter(|linha| !linha.is_empty())
+            .collect();
+        w = w.items(&itens);
+    }
+    if let Some(PropertyValue::Boolean(valor)) = node.properties.get("checked") {
+        w = w.checked(*valor);
+    }
+    if let Some(PropertyValue::Boolean(valor)) = node.properties.get("enabled") {
+        w = w.enabled(*valor);
+    }
+    if let Some(PropertyValue::Number(valor)) = node.properties.get("font_size") {
+        w = w.font_size(*valor as f32);
+    }
+    if let Some(cor) = cor(node, "foreground") {
+        w = w.color(cor);
+    }
+    if let Some(cor) = cor(node, "background") {
+        w = w.background(cor);
+    }
+    let min = numero(node, "min");
+    let max = numero(node, "max");
+    if let (Some(min), Some(max)) = (min, max) {
+        w = w.range(min, max);
+    }
+    if let Some(posicao) = numero(node, "position") {
+        w = w.value(posicao);
+    }
+    if let Some(selecionado) = numero(node, "selected") {
+        w = w.selected(selecionado as usize);
+    }
+    w
+}
+
+fn numero(node: &ComponentNode, chave: &str) -> Option<f64> {
+    node.properties.get(chave).and_then(|valor| match valor {
+        PropertyValue::Number(n) => Some(*n),
+        _ => None,
+    })
+}
+
+fn cor(node: &ComponentNode, chave: &str) -> Option<Color> {
+    node.properties.get(chave).and_then(|valor| match valor {
+        PropertyValue::Color(c) => Some(*c),
+        _ => None,
+    })
+}
+
+/// As ações de um componente, evento por evento — o que o autor amarrou na janela
+/// de propriedades e o runtime vai atender sem código gerado.
+pub fn acoes_do_no(node: &ComponentNode) -> Vec<(&'static str, AcaoDeclarada)> {
+    let tipo = chave_do_tipo(&node.component_type);
+    let mut saida = Vec::new();
+    for event in supported_events_for(&tipo) {
+        if !RUNTIME_EVENTS.contains(event) {
+            continue;
+        }
+        let Some(nome) = evento_runtime(event) else {
+            continue;
+        };
+        for binding in node
+            .events
+            .iter()
+            .filter(|binding| binding.event_name == *event)
+        {
+            let funcao = match &binding.handler {
+                EventHandler::CallFunction(nome) => nome.clone(),
+                _ => String::new(),
+            };
+            if binding.nav.is_none() && binding.cursor.is_none() && funcao.is_empty() {
+                continue;
+            }
+            let mut acao = AcaoDeclarada::nova(&funcao);
+            if let Some(cursor) = &binding.cursor {
+                acao = acao.movendo(&cursor.fonte, cursor.op);
+            }
+            if let Some(nav) = &binding.nav {
+                acao = match nav.mode {
+                    NavMode::Back => acao.voltando(),
+                    NavMode::Replace => acao.indo_para(&nav.screen, false),
+                    NavMode::Push => acao.indo_para(&nav.screen, true),
+                };
+            }
+            saida.push((nome, acao));
+        }
+    }
+    saida
+}
+
+fn chave_do_tipo(kind: &ComponentType) -> String {
+    match kind {
+        ComponentType::Custom(nome) => nome.clone(),
+        outra => format!("{outra:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::Probe;
+    use aether_core::{
+        ComponentNode, CursorAction, CursorOp, DataField, DataSource, DataValue, EventBinding,
+        FieldType, LayoutConstraints, NavTarget,
+    };
+
+    fn fonte() -> DataSource {
+        DataSource {
+            nome: "pedido".into(),
+            campos: vec![
+                DataField {
+                    nome: "cliente".into(),
+                    tipo: FieldType::Texto,
+                },
+                DataField {
+                    nome: "itens".into(),
+                    tipo: FieldType::Inteiro,
+                },
+            ],
+            linhas: vec![
+                vec![DataValue::texto("Ana"), DataValue::Inteiro(2)],
+                vec![DataValue::texto("Bruno"), DataValue::Inteiro(5)],
+            ],
+            origem: None,
+        }
+    }
+
+    fn botao(
+        nome: &str,
+        funcao: &str,
+        nav: Option<NavTarget>,
+        cursor: Option<CursorAction>,
+    ) -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::Button).with_name(nome);
+        node.events.push(EventBinding {
+            source: node.id,
+            event_name: aether_core::EVENT_ON_CLICK.to_string(),
+            handler: EventHandler::CallFunction(funcao.to_string()),
+            nav,
+            cursor,
+        });
+        node
+    }
+
+    fn rotulo(nome: &str, x: f32, y: f32) -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::Text).with_name(nome);
+        node.layout = LayoutConstraints {
+            x,
+            y,
+            width: Dimension::Px(160.0),
+            height: Dimension::Px(28.0),
+            ..LayoutConstraints::default()
+        };
+        node
+    }
+
+    fn tela_de(nome: &str, filhos: Vec<ComponentNode>) -> DesignDocument {
+        let mut doc = DesignDocument::new(nome);
+        doc.root = ComponentNode::new(ComponentType::Container).with_name("Tela");
+        doc.root.children = filhos;
+        doc
+    }
+
+    fn sonda(pares: &[(&str, DesignDocument)]) -> Probe {
+        Probe::desenho(
+            pares[0].0,
+            pares,
+            vec![("pedido", Dataset::desde(&fonte()))],
+        )
+    }
+
+    #[test]
+    fn a_acao_declarada_abre_a_tela_e_o_voltar_date_o_caminho_de_volta() {
+        let pedido = tela_de(
+            "Pedido",
+            vec![botao(
+                "Ir",
+                "abrir_cardapio_on_click",
+                Some(NavTarget::to("Cardapio", NavMode::Push)),
+                None,
+            )],
+        );
+        let cardapio = tela_de(
+            "Cardapio",
+            vec![
+                rotulo("Cliente", 20.0, 20.0).com_ligacao("pedido", "cliente"),
+                botao("Volta", "voltar_on_click", Some(NavTarget::back()), None),
+            ],
+        );
+        let pares = [("Pedido", pedido), ("Cardapio", cardapio)];
+        let mut probe = sonda(&pares);
+        assert_eq!(probe.tela_atual(), "Pedido");
+        probe.clicar("Ir");
+        assert_eq!(probe.tela_atual(), "Cardapio");
+        assert_eq!(probe.historico().to_vec(), vec!["Pedido".to_string()]);
+        assert_eq!(probe.texto("Cliente").as_deref(), Some("Ana"));
+        probe.clicar("Volta");
+        assert_eq!(probe.tela_atual(), "Pedido");
+        assert!(probe.historico().is_empty());
+    }
+
+    #[test]
+    fn o_cursor_do_desenho_move_a_fonte_e_a_tela_acompanha() {
+        let doc = tela_de(
+            "Pedido",
+            vec![
+                botao(
+                    "Prox",
+                    "proximo_on_click",
+                    None,
+                    Some(CursorAction::novo("pedido", CursorOp::Proximo)),
+                ),
+                rotulo("Cliente", 20.0, 120.0).com_ligacao("pedido", "cliente"),
+            ],
+        );
+        let mut probe = sonda(&[("Pedido", doc)]);
+        assert_eq!(probe.texto("Cliente").as_deref(), Some("Ana"));
+        assert_eq!(
+            probe.registro("pedido"),
+            Some((1, 2)),
+            "o desenho abre no primeiro registro"
+        );
+        probe.clicar("Prox");
+        assert_eq!(probe.registro("pedido"), Some((2, 2)));
+        assert_eq!(probe.texto("Cliente").as_deref(), Some("Bruno"));
+    }
+
+    #[test]
+    fn a_acao_so_de_codigo_anuncia_o_que_rodou() {
+        let doc = tela_de(
+            "Pedido",
+            vec![botao("Salvar", "confirmar_on_click", None, None)],
+        );
+        let mut probe = sonda(&[("Pedido", doc)]);
+        probe.clicar("Salvar");
+        assert_eq!(probe.mensagem(), Some("executou confirmar_on_click"));
+    }
+
+    #[test]
+    fn a_cor_de_letra_do_desenho_e_medida_na_tela() {
+        let branco = PropertyValue::Color(Color::rgb(1.0, 1.0, 1.0));
+        let preto = PropertyValue::Color(Color::rgb(0.05, 0.05, 0.06));
+        let mut cartao = ComponentNode::new(ComponentType::Container).with_name("Cartao");
+        cartao.properties.set("background", branco.clone());
+        cartao.layout = LayoutConstraints {
+            x: 0.0,
+            y: 0.0,
+            width: Dimension::Px(360.0),
+            height: Dimension::Px(300.0),
+            ..LayoutConstraints::default()
+        };
+        let invisivel = rotulo("Invisivel", 20.0, 20.0)
+            .with_property("text", PropertyValue::String("título".into()))
+            .with_property("foreground", branco);
+        let legivel = rotulo("Legivel", 20.0, 80.0)
+            .with_property("text", PropertyValue::String("título".into()))
+            .with_property("foreground", preto);
+        cartao.children.push(invisivel);
+        cartao.children.push(legivel);
+        let doc = tela_de("Pedido", vec![cartao]);
+        let probe = sonda(&[("Pedido", doc)]);
+        assert!(
+            probe.contraste("Invisivel").unwrap() < 1.2,
+            "letra branca em cartão branco tinha de sair invisível"
+        );
+        assert!(probe.contraste("Legivel").unwrap() > 12.0);
+    }
+
+    #[test]
+    fn a_arvore_vem_como_o_codegen_monta() {
+        let mut combo = ComponentNode::new(ComponentType::ComboBox).with_name("Status");
+        combo.properties.set(
+            "items",
+            PropertyValue::String("novo\npago\n entregue\n".into()),
+        );
+        combo.layout = LayoutConstraints {
+            x: 12.0,
+            y: 24.0,
+            width: Dimension::Percent(50.0),
+            height: Dimension::Px(44.0),
+            ..LayoutConstraints::default()
+        };
+        let mut oculto = ComponentNode::new(ComponentType::Text).with_name("Oculto");
+        oculto.visible = false;
+        let raiz = ComponentNode::new(ComponentType::Container)
+            .with_name("Tela")
+            .with_child(combo)
+            .with_child(oculto);
+        let mut doc = DesignDocument::new("Pedido");
+        doc.root = raiz;
+        let w = widget_do_componente(&doc.root, &doc);
+        assert_eq!(
+            (w.x, w.y, w.width, w.height),
+            (
+                0.0,
+                0.0,
+                doc.metadata.target_width,
+                doc.metadata.target_height
+            ),
+            "a raiz ocupa a tela-alvo, como no código gerado"
+        );
+        let combo = w.find("Status").expect("combo na árvore");
+        assert_eq!(
+            (combo.x, combo.y, combo.width, combo.height),
+            (12.0, 24.0, 180.0, 44.0)
+        );
+        assert_eq!(
+            combo.props.items,
+            vec!["novo".to_string(), "pago".into(), "entregue".into()]
+        );
+        assert!(!w.find("Oculto").expect("texto").props.enabled);
+    }
+}

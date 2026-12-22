@@ -155,6 +155,22 @@ impl Dataset {
         }
     }
 
+    /// O movimento que a declaração do desenho pede — é o que o `DBNavigator`
+    /// faz quando o autor escolhe "próximo registro" sem escrever handler.
+    pub fn mover_para(&mut self, op: aether_core::CursorOp) {
+        match op {
+            aether_core::CursorOp::Primeiro => self.primeiro(),
+            aether_core::CursorOp::Anterior => self.anterior(),
+            aether_core::CursorOp::Proximo => {
+                self.proximo();
+            }
+            aether_core::CursorOp::Ultimo => self.ultimo(),
+            aether_core::CursorOp::Acrescentar => self.acrescentar(),
+            aether_core::CursorOp::Postar => self.postar(),
+            aether_core::CursorOp::Reverter => self.reverter(),
+        }
+    }
+
     fn mover(&mut self, indice: usize) {
         if indice != self.cursor {
             self.cursor = indice;

@@ -4,20 +4,30 @@
 //! os backends mobile chegam nas próximas fases. O API pública (`Widget`,
 //! `App`, `run`) é o contrato que o código gerado usa.
 
+pub mod action;
 pub mod app;
 pub mod data;
+pub mod design;
 pub mod gpu;
 pub mod interact;
 pub mod layout;
+pub mod probe;
+pub mod router;
 pub mod scene;
 pub mod state;
 pub mod style;
+pub mod validar;
 pub mod widget;
 
+pub use action::{AcaoDeclarada, atender_evento};
 pub use app::{App, NavAction, ScreenFn, run, run_project, run_project_data, run_styled};
 pub use data::Dataset;
+pub use design::{fontes_do_projeto, router_dos_desenhos, tela_do_documento, widget_do_componente};
+pub use probe::Probe;
+pub use router::{Router, TelaFn};
 pub use state::ComponentState;
 pub use style::StyleContext;
+pub use validar::{Plano, conferir, planos};
 pub use widget::{Widget, WidgetKind};
 
 pub mod prelude {
@@ -26,8 +36,13 @@ pub mod prelude {
         StyleSheet, StyleState, Theme, ThemeMode, Variant,
     };
 
-    pub use crate::app::{App, ScreenFn, run, run_project, run_project_data, run_styled};
+    pub use crate::action::AcaoDeclarada;
+    pub use crate::app::{
+        App, NavAction, ScreenFn, run, run_project, run_project_data, run_styled,
+    };
     pub use crate::data::Dataset;
+    pub use crate::probe::{Probe, contraste};
+    pub use crate::router::Router;
     pub use crate::state::ComponentState;
     pub use crate::style::StyleContext;
     pub use crate::widget::{Widget, WidgetKind};

@@ -18,9 +18,10 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::{
-    app::{App, NavAction, ScreenFn, seed_state},
+    app::{App, ScreenFn, seed_state},
     interact::{self, Fired, Interaction},
     layout::{RectF, flatten, layout},
+    router::Router,
     scene::{self, Scene, Shape},
     widget::Widget,
 };
@@ -251,13 +252,9 @@ pub struct Runner {
     root: Widget,
     app: App,
     inter: Interaction,
-    /// Registro do `main.rs` gerado: nome da tela → fábrica. Vazio no app de
-    /// tela única, onde não tem para onde ir.
-    screens: Vec<(String, ScreenFn)>,
-    current: String,
-    stack: Vec<String>,
-    /// O que cada tela tinha quando foi trocada — voltar não recomeça limpo.
-    states: HashMap<String, HashMap<String, crate::state::ComponentState>>,
+    /// Registro do `main.rs` gerado: qual tela está aberta, o histórico para trás
+    /// e o estado que cada uma tinha.
+    router: Router,
     gpu: Option<Gpu>,
     buffers: HashMap<String, TextCache>,
     shift: bool,
@@ -273,9 +270,7 @@ impl Runner {
     fn new(
         root: Widget,
         window: Arc<Window>,
-        screens: Vec<(String, ScreenFn)>,
-        current: String,
-        states: HashMap<String, HashMap<String, crate::state::ComponentState>>,
+        router: Router,
         fontes: HashMap<String, crate::data::Dataset>,
     ) -> Self {
         let mut app = App::new(HashMap::new());
@@ -290,10 +285,7 @@ impl Runner {
             root,
             app,
             inter: Interaction::default(),
-            screens,
-            current,
-            stack: Vec::new(),
-            states,
+            router,
             gpu: None,
             buffers: HashMap::new(),
             shift: false,
@@ -311,13 +303,7 @@ impl Runner {
     fn dispatch(&mut self, fired: Vec<Fired>) {
         let flat = widgets_of(&self.root);
         for fired in fired {
-            if let Some((_, handler)) = flat[fired.widget]
-                .handlers
-                .iter()
-                .find(|(name, _)| *name == fired.event)
-            {
-                handler(&mut self.app);
-            }
+            crate::action::atender_evento(flat[fired.widget], fired.event, &mut self.app);
         }
         if self.app.fontes_mudaram() {
             self.app.aplicar_ligacoes(&self.root);
@@ -329,56 +315,14 @@ impl Runner {
     /// Atende o `goto`/`push`/`back` que um handler pediu: troca a árvore, os
     /// tokens e o estado, e limpa o que estava em cima da mesa.
     fn apply_nav(&mut self) {
-        let Some(action) = self.app.nav.take() else {
+        let Some(root) = self.router.atender(&mut self.app) else {
             return;
         };
-        if self.screens.is_empty() {
-            if !matches!(action, NavAction::Back) {
-                self.app.message =
-                    Some("o app tem uma tela só — gere o projeto para navegar".into());
-            }
-            return;
-        }
-        let nome = match &action {
-            NavAction::Back => match self.stack.pop() {
-                Some(nome) => nome,
-                None => return,
-            },
-            NavAction::Goto(nome) | NavAction::Push(nome) => nome.clone(),
-        };
-        let Some(build) = self
-            .screens
-            .iter()
-            .find(|(screen, _)| *screen == nome)
-            .map(|(_, build)| *build)
-        else {
-            self.app.message = Some(format!("tela fora do projeto: {nome}"));
-            return;
-        };
-        if matches!(action, NavAction::Push(_)) {
-            self.stack.retain(|screen| *screen != nome);
-            self.stack.push(self.current.clone());
-        }
-        let (mut root, context) = build();
-        context.resolve(&mut root);
-        self.states
-            .insert(self.current.clone(), std::mem::take(&mut self.app.state));
-        let mut state = self.states.get(&nome).cloned().unwrap_or_default();
-        if state.is_empty() {
-            seed_state(&root, &mut state);
-        }
-        let mensagem = self.app.message.take();
-        let datasets = std::mem::take(&mut self.app.datasets);
-        self.app = App::new(state);
-        self.app.message = mensagem;
-        // A fonte é do projeto, não da tela: voltar não recomeça o cursor.
-        self.app.datasets = datasets;
-        self.current = nome;
         self.root = root;
+        self.inter = Interaction::default();
         if self.app.tem_fontes() {
             self.app.aplicar_ligacoes(&self.root);
         }
-        self.inter = Interaction::default();
         self.buffers.clear();
     }
 
@@ -1085,19 +1029,15 @@ impl ApplicationHandler for Application {
         if self.runner.is_some() {
             return;
         }
+        let router = Router::novo(
+            &std::mem::take(&mut self.current),
+            std::mem::take(&mut self.screens),
+        );
         let root = match self.root.take() {
             Some(root) => root,
-            None => {
-                let build = self
-                    .screens
-                    .iter()
-                    .find(|(screen, _)| *screen == self.current)
-                    .expect("a tela inicial está no registro")
-                    .1;
-                let (mut root, context) = build();
-                context.resolve(&mut root);
-                root
-            }
+            None => router
+                .abrir_inicio()
+                .expect("a tela inicial está no registro"),
         };
         let attributes = Window::default_attributes()
             .with_title(self.title.clone())
@@ -1109,9 +1049,7 @@ impl ApplicationHandler for Application {
         self.runner = Some(Runner::new(
             root,
             window,
-            std::mem::take(&mut self.screens),
-            std::mem::take(&mut self.current),
-            HashMap::new(),
+            router,
             std::mem::take(&mut self.fontes),
         ));
     }
