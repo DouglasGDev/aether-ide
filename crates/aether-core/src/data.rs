@@ -182,8 +182,10 @@ pub struct DataField {
     pub tipo: FieldType,
 }
 
-/// A fonte: esquema + linhas. `origem` registra de onde os dados vieram, só para
-/// exibição — a cópia de trabalho mora no manifesto.
+/// A fonte: esquema + linhas. `origem` diz de onde os dados vieram: pode ser uma
+/// nota de exibição ou um conector que o IDE e o app gerado abrem de verdade
+/// (`crate::connector::Conector`) — as linhas importadas sempre moram no
+/// manifesto, então o desenho continua legível com o arquivo externo ausente.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DataSource {
     pub nome: String,
@@ -349,18 +351,36 @@ impl DataSource {
                 "o CSV não tem a linha de cabeçalho".into(),
             ));
         };
+        let corpo: Vec<Vec<Option<String>>> = corpo
+            .iter()
+            .map(|l| l.iter().cloned().map(Some).collect())
+            .collect();
+        Self::montar(nome, cabecalho, &corpo)
+    }
+
+    /// Monta esquema + linhas a partir de nomes de coluna e valores em texto — a
+    /// mesma regra do CSV, usada pelo SQLite e pelo REST para o autor ver em todo
+    /// conector o mesmo nome de coluna e o mesmo chute de tipo.
+    ///
+    /// Celula vazia é `None`: coluna que a origem não tem não vira texto `"None"`
+    /// na tela, vira o vazio que o `DBText` do Delphi mostra em branco.
+    pub fn montar(
+        nome: &str,
+        cabecalho: &[String],
+        corpo: &[Vec<Option<String>>],
+    ) -> Result<Self, AetherError> {
         if cabecalho.iter().any(|c| c.trim().is_empty()) {
             return Err(AetherError::InvalidDocument(
-                "tem coluna sem nome no cabeçalho do CSV".into(),
+                "tem coluna sem nome na origem dos dados".into(),
             ));
         }
         let mut fonte = Self::new(crate::project::snake_ident(nome).as_str());
         for (i, campo) in cabecalho.iter().enumerate() {
             let valores: Vec<String> = corpo
                 .iter()
-                .map(|l| l.get(i).cloned().unwrap_or_default())
+                .filter_map(|l| l.get(i).cloned().flatten())
                 .collect();
-            // O cabeçalho é do usuário: "Cliente do mês" vira coluna que o código aceita.
+            // O nome é do usuário: "Cliente do mês" vira coluna que o código aceita.
             let raiz = crate::project::snake_ident(campo.trim());
             let mut nome_coluna = if raiz.is_empty() {
                 format!("coluna{}", i + 1)
@@ -378,7 +398,7 @@ impl DataSource {
             });
         }
         for valores in corpo {
-            // Linha torta (coluna de menos ou a mais) não importa: o CSV é do usuário.
+            // Linha torta (coluna de menos ou a mais) não importa: a origem é do usuário.
             if valores.len() != fonte.campos.len() {
                 continue;
             }
@@ -386,7 +406,10 @@ impl DataSource {
                 .campos
                 .iter()
                 .zip(valores)
-                .map(|(campo, bruto)| DataValue::analisar(campo.tipo, bruto))
+                .map(|(campo, bruto)| match bruto.as_deref() {
+                    Some(bruto) => DataValue::analisar(campo.tipo, bruto),
+                    None => DataValue::Vazio,
+                })
                 .collect();
             fonte.linhas.push(linha);
         }

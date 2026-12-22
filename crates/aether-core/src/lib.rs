@@ -1,6 +1,7 @@
 pub mod align;
 pub mod auditoria;
 pub mod commands;
+pub mod connector;
 pub mod data;
 pub mod error;
 pub mod events;
@@ -15,6 +16,7 @@ mod tests;
 
 pub use align::*;
 pub use commands::*;
+pub use connector::*;
 pub use data::*;
 pub use error::*;
 pub use events::*;
