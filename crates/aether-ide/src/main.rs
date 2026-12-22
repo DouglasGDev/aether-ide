@@ -1273,6 +1273,21 @@ impl AetherIde {
         self.data_feed = Some((true, aviso));
     }
 
+    /// Conector cujo arquivo não está no disco — o caso do projeto movido ou do
+    /// banco que ainda não chegou. É aviso, não erro: as linhas do manifesto salvam
+    /// o app, e o `para_o_app` do codegen continua apontando para o mesmo lugar.
+    fn conector_sumico(&self, nome: &str) -> Option<String> {
+        let arquivo = self
+            .project
+            .fonte(nome)?
+            .conector()
+            .ok()
+            .flatten()?
+            .arquivo()?
+            .to_string();
+        (!self.project_folder().join(&arquivo).is_file()).then_some(arquivo)
+    }
+
     /// Abre o conector agora: esquema e linhas da origem entram no desenho, com
     /// desfazer. Se a origem não abre, nada é apagado e o erro aparece por extenso.
     fn buscar_linhas(&mut self, nome: &str) {
@@ -2564,7 +2579,7 @@ impl AetherIde {
                             if ui
                                 .small_button("ligar")
                                 .on_hover_text(
-                                    "Confere a origem e grava na fonte. %VAR% do ambiente                                      é expandido na hora de abrir, então o token fica fora do projeto.",
+                                    "Confere a origem e grava na fonte. %VAR% do ambiente é expandido na hora de abrir, então o token fica fora do projeto.",
                                 )
                                 .clicked()
                             {
@@ -2579,7 +2594,7 @@ impl AetherIde {
                                 if ui
                                     .small_button("buscar linhas")
                                     .on_hover_text(
-                                        "Abre a origem agora e troca o esquema e as linhas do                                          desenho. O que estava lá volta no desfazer.",
+                                        "Abre a origem agora e troca o esquema e as linhas do desenho. O que estava lá volta no desfazer.",
                                     )
                                     .clicked()
                                 {
@@ -2603,10 +2618,23 @@ impl AetherIde {
                                 .flatten()
                                 .map(|plano| plano.rotulo().to_string())
                                 .unwrap_or_else(|| "nota".to_string());
+                            let sumico = self.conector_sumico(&nome_sel);
                             ui.label(
-                                RichText::new(format!("origem ligada: {nota} · {}", resumo.origem))
-                                    .size(10.5)
-                                    .color(MUTED),
+                                RichText::new(match &sumico {
+                                    Some(arquivo) => format!(
+                                        "origem ligada: {nota} · {} — {arquivo} não está no disco",
+                                        resumo.origem
+                                    ),
+                                    None => {
+                                        format!("origem ligada: {nota} · {}", resumo.origem)
+                                    }
+                                })
+                                .size(10.5)
+                                .color(if sumico.is_some() {
+                                    AMBER
+                                } else {
+                                    MUTED
+                                }),
                             );
                         }
                         if resumo.colunas.is_empty() {
@@ -6480,6 +6508,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// O exemplo publicado é o caso real: origem no manifesto abre da pasta do
+    /// projeto e abre da pasta do app gerado, depois do rebase do codegen.
+    #[test]
+    fn o_exemplo_loja_busca_as_linhas_do_banco() {
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/loja");
+        let manifesto = std::fs::read_to_string(raiz.join("loja.aetherproj")).unwrap();
+        let projeto = AppProject::from_ron(&manifesto).unwrap();
+        let fornecedores = projeto.fonte("fornecedores").unwrap();
+        let origem = fornecedores.origem.clone().unwrap();
+        assert_eq!(origem, "sqlite:dados/loja.db#fornecedores");
+
+        let dados = aether_data::fonte("fornecedores", &origem, &raiz).unwrap();
+        assert_eq!(
+            dados
+                .campos
+                .iter()
+                .map(|c| c.nome.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "nome", "prazo", "ativo"]
+        );
+        assert_eq!(dados.linhas.len(), 3, "o banco do exemplo tem 3 linhas");
+        assert_eq!(
+            dados.campos[3].tipo,
+            FieldType::Logico,
+            "o TEXT 'true' do banco vira lógico"
+        );
+
+        let do_app = aether_data::fonte(
+            "fornecedores",
+            &fornecedores
+                .conector()
+                .unwrap()
+                .unwrap()
+                .para_o_app()
+                .escrever(),
+            &raiz.join("loja_app"),
+        )
+        .unwrap();
+        assert_eq!(do_app.linhas.len(), 3, "o gerado não pode cair na reserva");
+    }
+
     #[test]
     fn a_busca_que_nao_abre_deixa_o_desenho_do_mesmo_tamanho() {
         let dir = std::env::temp_dir().join(format!("aether-ide-frio-{}", std::process::id()));
@@ -6537,5 +6606,34 @@ mod tests {
         );
         app.ligar_conector("clientes", "");
         assert!(app.project.fonte("clientes").unwrap().origem.is_none());
+    }
+
+    /// O aviso de arquivo sumido é a única pista de que o app gerado vai cair na
+    /// reserva do manifesto — e nota de exibição ou URL não podem acender o âmbar.
+    #[test]
+    fn o_arquivo_sumido_acende_o_aviso_e_a_url_nao() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-sumico-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dados")).unwrap();
+        let mut app = painel_com_fonte(
+            &dir.display().to_string(),
+            DataSource::new("clientes").with_origem("csv:dados/clientes.csv"),
+        );
+        assert_eq!(
+            app.conector_sumico("clientes").as_deref(),
+            Some("dados/clientes.csv"),
+            "sem arquivo no disco o painel avisa"
+        );
+        std::fs::write(dir.join("dados/clientes.csv"), "id\n1\n").unwrap();
+        assert_eq!(app.conector_sumico("clientes"), None, "no disco, sem aviso");
+        app.project.fonte_mut("clientes").unwrap().origem = Some("https://acme.com/x".into());
+        assert_eq!(
+            app.conector_sumico("clientes"),
+            None,
+            "REST não tem arquivo para sumir"
+        );
+        app.project.fonte_mut("clientes").unwrap().origem = Some("planilha do chefe".into());
+        assert_eq!(app.conector_sumico("clientes"), None, "nota não assusta");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
