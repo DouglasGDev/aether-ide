@@ -1203,6 +1203,12 @@ mod tests {
             campo: "cliente".into(),
         });
         tela.root.children.push(rotulo);
+        let mut caixa = ComponentNode::new(ComponentType::ComboBox).with_name("Fornecedor");
+        caixa.data_bind = Some(DataBind {
+            fonte: "pedido".into(),
+            campo: "cliente".into(),
+        });
+        tela.root.children.push(caixa);
         let files = generate_project(
             &project,
             &[("TelaPrincipal", &tela)],
@@ -1235,6 +1241,18 @@ mod tests {
         assert!(
             content(&files, "src/screens/tela_principal.rs")
                 .contains(".bind(\"pedido\", \"cliente\")")
+        );
+        let tela_gerada = content(&files, "src/screens/tela_principal.rs");
+        assert!(
+            tela_gerada.contains("Widget::combo_box(\"Fornecedor\")"),
+            "a caixa vira combo_box: {tela_gerada}"
+        );
+        assert_eq!(
+            tela_gerada
+                .matches(".bind(\"pedido\", \"cliente\")")
+                .count(),
+            2,
+            "o ComboBox leva a ligação dele também, não só o Texto"
         );
     }
 
