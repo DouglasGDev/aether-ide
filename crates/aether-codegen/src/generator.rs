@@ -743,6 +743,7 @@ pub fn generate_project(
         return Err("o projeto não tem telas para gerar".into());
     }
     let modulos = project_names(screens);
+    let vivas = vivas_de(&project.sources)?;
     let mut files: Vec<GeneratedFile> = Vec::new();
     let mut stubs: Vec<(String, Vec<String>)> = Vec::new();
     let mut registro: Vec<(&str, &str)> = Vec::new();
@@ -792,12 +793,18 @@ pub fn generate_project(
     });
     files.push(GeneratedFile {
         path: "src/main.rs".into(),
-        content: main_rs_project(&project.name, &project.start, &registros, &project.sources),
+        content: main_rs_project(
+            &project.name,
+            &project.start,
+            &registros,
+            &project.sources,
+            &vivas,
+        ),
     });
     if !project.sources.is_empty() {
         files.push(GeneratedFile {
             path: "src/data.rs".into(),
-            content: data_rs(&project.sources)?,
+            content: data_rs(&project.sources, &vivas)?,
         });
     }
     files.push(GeneratedFile {
@@ -811,6 +818,23 @@ pub fn generate_project(
     Ok(files)
 }
 
+/// As fontes que o app recarrega sozinho: nome, origem já rebasada para a pasta do
+/// app e o prazo em segundos. Nota de exibição não tem conector — não há o que
+/// recarregar — e `ttl: 0` é parada, fica de fora.
+fn vivas_de(sources: &[aether_core::DataSource]) -> Result<Vec<(&str, String, u32)>, String> {
+    let mut out = Vec::new();
+    for fonte in sources {
+        let Some(prazo) = fonte.prazo() else {
+            continue;
+        };
+        let Some(plano) = conector_de(fonte)? else {
+            continue;
+        };
+        out.push((fonte.nome.as_str(), plano.para_o_app().escrever(), prazo));
+    }
+    Ok(out)
+}
+
 /// O `main.rs` do app: com fontes declaradas ele pede o registro de dados ao runtime;
 /// sem fontes sai exatamente como antes.
 fn main_rs_project(
@@ -818,6 +842,7 @@ fn main_rs_project(
     start: &str,
     registros: &str,
     sources: &[aether_core::DataSource],
+    vivas: &[(&str, String, u32)],
 ) -> String {
     let mods = if sources.is_empty() {
         "mod handlers;\nmod screens;\n".to_string()
@@ -830,9 +855,15 @@ fn main_rs_project(
             rust_string(nome),
             rust_string(start)
         )
-    } else {
+    } else if vivas.is_empty() {
         format!(
             "    aether_runtime::run_project_data({}, {}, &[\n{registros}    ], data::fontes());",
+            rust_string(nome),
+            rust_string(start)
+        )
+    } else {
+        format!(
+            "    aether_runtime::run_project_vivo({}, {}, &[\n{registros}    ], data::fontes(), data::vivas(), data::recarregar);",
             rust_string(nome),
             rust_string(start)
         )
@@ -862,8 +893,13 @@ fn tem_conector(sources: &[aether_core::DataSource]) -> Result<bool, String> {
     Ok(false)
 }
 
-/// O `src/data.rs` do app: as fontes do manifesto abertas como `Dataset`.
-fn data_rs(sources: &[aether_core::DataSource]) -> Result<String, String> {
+/// O `src/data.rs` do app: as fontes do manifesto abertas como `Dataset`. Quando há
+/// fonte viva (`conector_de` + `prazo`), sai também o relógio que o runtime usa para
+/// recarregar a origem sozinha.
+fn data_rs(
+    sources: &[aether_core::DataSource],
+    vivas: &[(&str, String, u32)],
+) -> Result<String, String> {
     let planos: Vec<Option<aether_core::Conector>> =
         sources.iter().map(conector_de).collect::<Result<_, _>>()?;
     let vivo = planos.iter().any(|p| p.is_some());
@@ -926,6 +962,37 @@ fn aberta(origem: &str, reserva: Dataset) -> Dataset {
         }
     }
     out.push_str("    ]\n}\n");
+    if !vivas.is_empty() {
+        out.push_str(
+            r#"
+/// As fontes que recarregam sozinhas: nome, origem para o app e o prazo em segundos
+/// do manifesto. `ttl: 0` é parada e fica de fora — o número continua gravado.
+pub fn vivas() -> Vec<(&'static str, &'static str, u32)> {
+    vec![
+"#,
+        );
+        for (nome, origem, ttl) in vivas {
+            out.push_str(&format!(
+                "        ({}, {}, {ttl}),\n",
+                rust_string(nome),
+                rust_string(origem)
+            ));
+        }
+        out.push_str("    ]\n}\n");
+        out.push_str(
+            r#"
+/// Abre a origem de uma fonte viva. Erro é erro: o runtime deixa as linhas que já
+/// estavam na tela como estavam e tenta de novo no próximo prazo.
+pub fn recarregar(nome: &str, origem: &str) -> Result<Dataset, String> {
+    Ok(Dataset::desde(&aether_data::fonte(
+        nome,
+        origem,
+        &aether_data::base_do_app(),
+    )?))
+}
+"#,
+        );
+    }
     Ok(out)
 }
 
@@ -1386,6 +1453,114 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         );
     }
 
+    /// Fonte com conector e prazo: o app gerado leva o relógio (`vivas()`) e a função
+    /// que reabre a origem (`recarregar`), e o `main` pede `run_project_vivo`. É o que
+    /// faz a tela acompanhar a origem com a janela parada.
+    #[test]
+    fn a_fonte_com_prazo_gera_o_relogio_e_a_recarga() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("csv:dados/clientes.csv")
+                .with_ttl(30),
+        );
+        // Conector sem prazo abre na abertura, mas não entra no relógio.
+        project.sources.push(
+            DataSource::new("parada")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("csv:dados/parada.csv"),
+        );
+        let files = gerar(&project);
+        let data = content(&files, "src/data.rs");
+        assert!(
+            data.contains(
+                "pub fn vivas() -> Vec<(&'static str, &'static str, u32)> {\n    vec![\n        (\"clientes\", \"csv:../dados/clientes.csv\", 30),\n    ]\n}"
+            ),
+            "o relógio leva a origem rebasada e só as fontes vivas: {data}"
+        );
+        assert!(
+            data.contains("pub fn recarregar(nome: &str, origem: &str) -> Result<Dataset, String>"),
+            "{data}"
+        );
+        assert!(
+            data.contains("aether_data::fonte("),
+            "a recarga abre o conector de verdade, não a reserva: {data}"
+        );
+        let main = content(&files, "src/main.rs");
+        assert!(main.contains("aether_runtime::run_project_vivo("), "{main}");
+        assert!(main.contains("data::fontes(),"), "{main}");
+        assert!(main.contains("data::vivas(),"), "{main}");
+        assert!(
+            main.contains("data::recarregar"),
+            "o runtime recebe a função que reabre a origem: {main}"
+        );
+    }
+
+    /// `ttl: 0` é parada: o manifesto guarda o número e o app não recarrega — nem o
+    /// relógio nem a entrada viva do runtime.
+    #[test]
+    fn o_prazo_zero_deixa_a_fonte_fora_do_relogio() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("csv:dados/clientes.csv")
+                .with_ttl(0),
+        );
+        let files = gerar(&project);
+        let data = content(&files, "src/data.rs");
+        assert!(
+            data.contains("aberta("),
+            "o conector continua abrindo na abertura: {data}"
+        );
+        assert!(!data.contains("pub fn vivas()"), "{data}");
+        assert!(!data.contains("pub fn recarregar"), "{data}");
+        let main = content(&files, "src/main.rs");
+        assert!(main.contains("aether_runtime::run_project_data("), "{main}");
+        assert!(!main.contains("run_project_vivo"), "{main}");
+    }
+
+    /// O app com fonte viva compila contra o runtime de verdade: `run_project_vivo`,
+    /// `data::vivas()` e `data::recarregar` têm que bater de tipos — não basta
+    /// aparecerem no texto gerado.
+    #[test]
+    fn o_app_com_fonte_viva_compila_com_o_relogio() {
+        use aether_core::{DataSource, FieldType};
+        use std::process::Command;
+        let mut project = AppProject::new("loja");
+        let mut fonte = DataSource::new("clientes")
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("csv:dados/clientes.csv")
+            .with_ttl(30);
+        fonte.push_bruto(&["Ana"]);
+        project.sources.push(fonte);
+        let out_dir = std::env::temp_dir().join("aether-codegen-vivo");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let files = gerar_com_runtime(&project);
+        assert!(
+            content(&files, "src/main.rs").contains("aether_runtime::run_project_vivo("),
+            "o app com fonte viva tem que pedir o relógio ao runtime"
+        );
+        for file in &files {
+            let path = out_dir.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.content).unwrap();
+        }
+        let status = Command::new("cargo")
+            .args(["check", "--offline", "--quiet"])
+            .current_dir(&out_dir)
+            .env(
+                "CARGO_TARGET_DIR",
+                std::env::temp_dir().join("aether-codegen-vivo-target"),
+            )
+            .status()
+            .expect("cargo disponível");
+        assert!(status.success(), "o app com fonte viva não compila");
+    }
+
     /// Origem que não é conector é nota de exibição: o app continua só com o
     /// manifesto e não ganha dependência de SQLite nem de HTTPS.
     #[test]
@@ -1596,6 +1771,41 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "o app multi-tela gerado não compila");
+    }
+
+    /// Gera o projeto com uma tela só, para ler o texto dos arquivos gerados.
+    fn gerar(project: &AppProject) -> Vec<GeneratedFile> {
+        generate_project(
+            project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// Igual, mas apontando para o runtime e o `aether-data` do workspace — é o que o
+    /// `cargo check` do app gerado precisa para compilar de verdade.
+    fn gerar_com_runtime(project: &AppProject) -> Vec<GeneratedFile> {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = manifest
+            .parent()
+            .unwrap()
+            .join("aether-runtime")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        generate_project(
+            project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: runtime,
+            },
+        )
+        .unwrap()
     }
 
     fn content(files: &[GeneratedFile], path: &str) -> String {
