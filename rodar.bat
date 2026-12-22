@@ -14,6 +14,8 @@ rem  rodar.bat app        abre o app gerado no runtime nativo (wgpu)
 rem  rodar.bat app loja   abre por nome: examples\loja_app ou examples\loja\loja_app
 rem  rodar.bat test       quatro gates + contrato do codegen + cada exemplo
 rem                       gerado compila no runtime (tela única e multi-tela)
+rem                       + a sonda clica as ações de cada desenho
+rem  rodar.bat validar    sonda em cada examples\*.aether e examples\*\*.aetherproj
 rem  rodar.bat tudo       gates → gera exemplos → IDE
 rem =====================================================================
 set MODO=%~1
@@ -23,12 +25,17 @@ rem A instancia antiga impede o cargo build de regravar o binario novo.
 tasklist /FI "IMAGENAME eq aether-ide.exe" | findstr /i /c:"aether-ide.exe" 1>NUL
 if %ERRORLEVEL%==0 echo Aviso: o IDE ja esta aberto - feche a janela antiga para rodar o codigo novo.
 if /i "%MODO%"=="test" goto gates_only
+if /i "%MODO%"=="validar" goto valida_only
 if /i "%MODO%"=="app" goto preparar_app
 if /i "%MODO%"=="projeto" goto projeto
 if /i "%MODO%"=="tudo" goto tudo
 if /i "%MODO%"=="ide" goto ide
-echo Modo desconhecido: "%MODO%" — use ide, projeto, app, test ou tudo.
+echo Modo desconhecido: "%MODO%" — use ide, projeto, app, validar, test ou tudo.
 exit /b 2
+:valida_only
+echo Validando cada desenho de examples\ com a sonda...
+call :valida_exemplos || goto falhou
+goto fim
 :ide
 echo [1/3] Compilando o workspace...
 cargo build --locked --workspace || goto falhou
@@ -94,6 +101,8 @@ if %ERRORLEVEL%==0 (
 )
 echo cada app gerado compila no runtime...
 call :apps_compilam || exit /b 1
+echo a sonda clica as ações de cada desenho...
+call :valida_exemplos || exit /b 1
 echo Gates verdes.
 exit /b 0
 
@@ -124,6 +133,26 @@ if not "%CODIGO%"=="0" (
   exit /b 1
 )
 echo   %~1 compila.
+exit /b 0
+:valida_exemplos
+set VALIDADOS=0
+rem A mesma porta do botão Executar > Validar o app: cada ação declarada é clicada
+rem pela sonda e conferida contra o desenho. Bloqueio aqui fecha o portão do test.
+for %%f in (examples\*.aether) do (
+  set /a VALIDADOS+=1
+  cargo run --locked -q -p aether-runtime --bin aether-valida -- "%%f" || exit /b 1
+)
+for /d %%d in (examples\*) do (
+  for %%f in ("%%d\*.aetherproj") do (
+    set /a VALIDADOS+=1
+    cargo run --locked -q -p aether-runtime --bin aether-valida -- "%%f" || exit /b 1
+  )
+)
+if "%VALIDADOS%"=="0" (
+  echo Nenhum desenho em examples\ para validar - salve um pelo IDE antes.
+  exit /b 1
+)
+echo   %VALIDADOS% desenhos passaram pela sonda.
 exit /b 0
 :gerar_exemplos
 set EXEMPLO=

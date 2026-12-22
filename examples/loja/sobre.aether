@@ -155,8 +155,8 @@
                         event_name: "onClick",
                         handler: CallFunction("sair_on_click"),
                         nav: Some((
-                            screen: "",
-                            mode: Back,
+                            screen: "Cardapio",
+                            mode: Replace,
                         )),
                     ),
                 ],

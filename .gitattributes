@@ -1,0 +1,4 @@
+# O cmd.exe come bytes ao ler .bat em UTF-8 com final de linha LF: cada linha perde
+# caracteres e o lançador vira lixo. Batch nasce CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
