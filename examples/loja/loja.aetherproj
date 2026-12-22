@@ -30,7 +30,7 @@
                 [Texto("Bruno"), Inteiro(5), Decimal(15.0), Logico(false)],
                 [Texto("Carla"), Inteiro(11), Decimal(240.75), Logico(true)],
             ],
-            origem: Some("dados/pedidos.csv"),
+            origem: Some("csv:dados/pedidos.csv"),
         ),
         (
             nome: "cardapio",
@@ -44,7 +44,22 @@
                 [Texto("Pão de queijo"), Decimal(12.0), Logico(true)],
                 [Texto("Suco natural"), Decimal(8.0), Logico(false)],
             ],
-            origem: Some("dados/cardapio.csv"),
+            origem: Some("csv:dados/cardapio.csv"),
+        ),
+        (
+            nome: "fornecedores",
+            campos: [
+                (nome: "id", tipo: Inteiro),
+                (nome: "nome", tipo: Texto),
+                (nome: "prazo", tipo: Inteiro),
+                (nome: "ativo", tipo: Logico),
+            ],
+            linhas: [
+                [Inteiro(1), Texto("Acme"), Inteiro(7), Logico(true)],
+                [Inteiro(2), Texto("Beta"), Inteiro(15), Logico(false)],
+                [Inteiro(3), Texto("Gama"), Inteiro(3), Logico(true)],
+            ],
+            origem: Some("sqlite:dados/loja.db#fornecedores"),
         ),
     ],
 )

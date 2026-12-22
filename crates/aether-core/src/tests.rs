@@ -762,7 +762,19 @@ fn exemplo_loja_carrega_com_dados_e_cursores() {
     let projeto = AppProject::from_ron(&manifesto).unwrap();
     projeto.validate().unwrap();
     projeto.validate_sources().unwrap();
-    assert_eq!(projeto.sources.len(), 2, "cardapio e pedidos");
+    assert_eq!(projeto.sources.len(), 3, "cardapio, pedidos e fornecedores");
+
+    // No exemplo a origem é conector, não nota: cada arquivo apontado tem que
+    // existir, senão o app gerado cai na reserva do manifesto sem ninguém ver.
+    for fonte in &projeto.sources {
+        let plano = fonte
+            .conector()
+            .unwrap_or_else(|e| panic!("{}: {e}", fonte.nome))
+            .unwrap_or_else(|| panic!("{} sem conector", fonte.nome));
+        if let Some(arquivo) = plano.arquivo() {
+            assert!(raiz.join(arquivo).is_file(), "{arquivo} sumiu do exemplo");
+        }
+    }
 
     let mut docs = Vec::new();
     for tela in &projeto.screens {
