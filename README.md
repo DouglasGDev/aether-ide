@@ -94,6 +94,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Conectores externos (SQLite, REST) alimentando a mesma fonte — `csv:` · `sqlite:arquivo.db#tabela` · `https://api/x#data.itens`, com `%VAR%` do ambiente e recuo para as linhas do manifesto | ✅ |
 | REST autenticado e paginado — `{Authorization: Bearer %TOKEN%; Accept: application/json}` no fim da origem e `?page=*P*` (ou `*N*`) andando sozinho; o token fica no ambiente, nunca no `.aetherproj` nem no código gerado | ✅ |
 | `ListView` do app lendo a fonte: uma linha por registro, a linha marcada é o cursor, clicar troca o registro de toda a tela e a roda rola dentro da caixa | ✅ |
+| Interface organizada num vocabulário de peças — uma superfície por arquivo, contagem em pílula, explicação só no hover ([`docs/design-system.md`](docs/design-system.md)) | ✅ |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
@@ -105,8 +106,8 @@ O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px
 | `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos, serialização, fontes de dados, gramática dos conectores e auditoria estática do desenho |
 | `aether-designer` | Canvas, palette, seleção e preview |
 | `aether-inspector` | Editores de propriedade, estilo (classes) e eventos |
-| `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
-| `aether-ide` | Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app |
+| `aether-widgets` | Catálogo, defaults tipados, tema/ícones compartilhados e o vocabulário de UI (`panel.rs`) que toda superfície do IDE usa |
+| `aether-ide` | Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app — `src/panels/` tem uma superfície por arquivo |
 | `aether-data` | Abre os conectores declarados na fonte: CSV, SQLite somente leitura e REST/JSON virando a mesma `DataSource` do manifesto |
 | `aether-codegen` | Geração de `ui.rs`, `main.rs`, `theme.rs`, `data.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
 | `aether-runtime` | Execução desktop nativa das telas geradas (Taffy + wgpu + glyphon), a ponte desenho→runtime, a sonda sem janela e o validador de ações |
