@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AetherError, AppProject, ComponentNode, ComponentType, DesignDocument};
 
+/// Teto do prazo de recarga: 24 h. Passou disso o número é erro de digitação, não
+/// intenção — o `validate` do manifesto recusa com o teto na mensagem.
+pub const TTL_MAXIMO: u32 = 86_400;
+
 /// Tipos de coluna. Os nomes vão para o RON e para o código gerado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FieldType {
@@ -194,6 +198,10 @@ pub struct DataSource {
     pub linhas: Vec<Vec<DataValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origem: Option<String>,
+    /// Segundos que uma leitura do conector vale. Ausente é fonte parada: o desenho
+    /// continua mandando, mesmo com a origem escrita.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u32>,
 }
 
 /// Ligação de um componente a um campo, como `DataSource` + `DataField` no Delphi.
@@ -314,6 +322,7 @@ impl DataSource {
             campos: Vec::new(),
             linhas: Vec::new(),
             origem: None,
+            ttl: None,
         }
     }
 
@@ -328,6 +337,24 @@ impl DataSource {
     pub fn with_origem(mut self, origem: &str) -> Self {
         self.origem = Some(origem.to_string());
         self
+    }
+
+    /// Prazo da leitura. Zero é «parada», não prazo curto: o autor escreve `ttl: 0`
+    /// para desligar a recarga sem apagar o número do manifesto.
+    pub fn with_ttl(mut self, segundos: u32) -> Self {
+        self.ttl = (segundos > 0).then_some(segundos);
+        self
+    }
+
+    /// Quantos segundos a leitura vale, ou `None` quando a fonte é parada.
+    pub fn prazo(&self) -> Option<u32> {
+        self.ttl.filter(|segundos| *segundos > 0)
+    }
+
+    /// Fonte viva: tem conector que reabre e tem prazo. Sem origem o prazo não tem o
+    /// que recarregar — nota de exibição não se recarrega.
+    pub fn viva(&self) -> bool {
+        self.origem.is_some() && self.prazo().is_some()
     }
 
     pub fn field_index(&self, campo: &str) -> Option<usize> {
@@ -510,6 +537,16 @@ impl DataSource {
                     )));
                 }
             }
+        }
+        // Um prazo absurdo é erro de digitação (`ttl: 300000` quando se quis 300), e o
+        // painel ia recarregar o conector para sempre sem ninguém ver.
+        if let Some(segundos) = self.ttl
+            && segundos > TTL_MAXIMO
+        {
+            return Err(AetherError::InvalidDocument(format!(
+                "o ttl de {} é {} segundos, acima do teto de {TTL_MAXIMO}",
+                self.nome, segundos
+            )));
         }
         Ok(())
     }

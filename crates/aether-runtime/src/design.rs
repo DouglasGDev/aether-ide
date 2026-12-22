@@ -285,6 +285,7 @@ mod tests {
                 vec![DataValue::texto("Bruno"), DataValue::Inteiro(5)],
             ],
             origem: None,
+            ttl: None,
         }
     }
 

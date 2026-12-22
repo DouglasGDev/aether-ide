@@ -629,6 +629,80 @@ fn fonte_recusa_linha_torta_e_valor_fora_do_tipo() {
     assert!(erro.contains("não cabe"), "{erro}");
 }
 
+/// O manifesto gravado antes da fase 28 não tem a chave `ttl`: precisa carregar sem
+/// ela, porque um projeto que não abre é pior que um projeto sem recarga.
+#[test]
+fn manifesto_antigo_carrega_sem_ttl() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Pedido");
+    projeto.sources.push(
+        DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("csv:dados/pedidos.csv"),
+    );
+    let texto = projeto.to_ron().unwrap();
+    assert!(
+        !texto.contains("ttl"),
+        "fonte sem prazo não escreve a chave no manifesto: {texto}"
+    );
+    let lido = AppProject::from_ron(&texto).unwrap();
+    assert_eq!(lido, projeto);
+    let fonte = lido.fonte("pedido").unwrap();
+    assert_eq!(fonte.ttl, None);
+    assert_eq!(fonte.prazo(), None);
+    assert!(
+        !fonte.viva(),
+        "fonte parada não promete recarga, mesmo com origem escrita"
+    );
+}
+
+#[test]
+fn o_prazo_da_fonte_vive_e_volta_do_manifesto() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Pedido");
+    projeto.sources.push(
+        DataSource::new("fornecedores")
+            .with_field("razao", FieldType::Texto)
+            .with_origem("csv:dados/fornecedores.csv")
+            .with_ttl(30),
+    );
+    let texto = projeto.to_ron().unwrap();
+    assert!(
+        texto.contains("ttl"),
+        "o prazo precisa ir para o arquivo: {texto}"
+    );
+    let lido = AppProject::from_ron(&texto).unwrap();
+    let fonte = lido.fonte("fornecedores").unwrap();
+    assert_eq!(fonte.prazo(), Some(30));
+    assert!(fonte.viva());
+}
+
+/// Zero é «parada», e o teto existe para o `ttl: 300000` de quem contou um zero a
+/// mais: sem recusa, o IDE recarregaria o conector para sempre sem ninguém ver.
+#[test]
+fn o_prazo_recusa_o_que_nao_e_prazo() {
+    assert_eq!(DataSource::new("a").with_ttl(0).prazo(), None);
+    let parada = DataSource::new("a")
+        .with_field("x", FieldType::Texto)
+        .with_origem("csv:x.csv")
+        .with_ttl(0);
+    parada.validate().unwrap();
+    assert!(!parada.viva());
+
+    let mut absurdo = DataSource::new("a")
+        .with_field("x", FieldType::Texto)
+        .with_origem("csv:x.csv");
+    absurdo.ttl = Some(TTL_MAXIMO + 1);
+    let erro = absurdo.validate().unwrap_err().to_string();
+    assert!(erro.contains("acima do teto"), "{erro}");
+
+    let mut teto = DataSource::new("a")
+        .with_field("x", FieldType::Texto)
+        .with_origem("csv:x.csv");
+    teto.ttl = Some(TTL_MAXIMO);
+    teto.validate().unwrap();
+}
+
 #[test]
 fn ligacao_aponta_fonte_ou_coluna_que_nao_existem() {
     let mut projeto = AppProject::new("loja");

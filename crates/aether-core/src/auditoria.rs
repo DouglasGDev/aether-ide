@@ -729,6 +729,7 @@ mod tests {
             ],
             linhas: vec![vec![DataValue::texto("Ana"), DataValue::Inteiro(2)]],
             origem: None,
+            ttl: None,
         }
     }
 

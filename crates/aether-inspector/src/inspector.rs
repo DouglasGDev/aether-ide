@@ -1259,6 +1259,7 @@ mod tests {
                 vec![DataValue::texto("Echo"), DataValue::logico(false)],
             ],
             origem: None,
+            ttl: None,
         }]
     }
 
@@ -1327,6 +1328,7 @@ mod tests {
                 .collect(),
             linhas: Vec::new(),
             origem: None,
+            ttl: None,
         }]
     }
 
