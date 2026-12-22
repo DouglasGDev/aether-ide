@@ -1273,19 +1273,19 @@ impl AetherIde {
         self.data_feed = Some((true, aviso));
     }
 
-    /// Conector cujo arquivo não está no disco — o caso do projeto movido ou do
-    /// banco que ainda não chegou. É aviso, não erro: as linhas do manifesto salvam
-    /// o app, e o `para_o_app` do codegen continua apontando para o mesmo lugar.
-    fn conector_sumico(&self, nome: &str) -> Option<String> {
-        let arquivo = self
-            .project
-            .fonte(nome)?
-            .conector()
-            .ok()
-            .flatten()?
-            .arquivo()?
-            .to_string();
-        (!self.project_folder().join(&arquivo).is_file()).then_some(arquivo)
+    /// Por que a origem pode não abrir agora, em uma frase: o arquivo sumiu do disco
+    /// ou a variável de ambiente do token não está definida. É aviso, não erro: as
+    /// linhas do manifesto salvam o app, e o `para_o_app` do codegen continua
+    /// apontando para o mesmo lugar.
+    fn conector_aviso(&self, nome: &str) -> Option<String> {
+        let plano = self.project.fonte(nome)?.conector().ok().flatten()?;
+        let aberto = match plano.expandido() {
+            Ok(aberto) => aberto,
+            Err(erro) => return Some(erro.to_string()),
+        };
+        let arquivo = aberto.arquivo()?;
+        (!self.project_folder().join(arquivo).is_file())
+            .then(|| format!("{arquivo} não está no disco"))
     }
 
     /// Abre o conector agora: esquema e linhas da origem entram no desenho, com
@@ -2570,6 +2570,13 @@ impl AetherIde {
                             .size(10.5)
                             .color(MUTED),
                         );
+                        ui.label(
+                            RichText::new(
+                                "REST — ?page=*P* anda sozinho · {Authorization: Bearer %TOKEN%} autentica",
+                            )
+                            .size(10.5)
+                            .color(MUTED),
+                        );
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.data_origem)
@@ -2579,7 +2586,7 @@ impl AetherIde {
                             if ui
                                 .small_button("ligar")
                                 .on_hover_text(
-                                    "Confere a origem e grava na fonte. %VAR% do ambiente é expandido na hora de abrir, então o token fica fora do projeto.",
+                                    "Confere a origem e grava na fonte. O token fica como %VAR%: o IDE expande na hora de abrir, nunca ao gravar o projeto.",
                                 )
                                 .clicked()
                             {
@@ -2618,11 +2625,11 @@ impl AetherIde {
                                 .flatten()
                                 .map(|plano| plano.rotulo().to_string())
                                 .unwrap_or_else(|| "nota".to_string());
-                            let sumico = self.conector_sumico(&nome_sel);
+                            let aviso = self.conector_aviso(&nome_sel);
                             ui.label(
-                                RichText::new(match &sumico {
-                                    Some(arquivo) => format!(
-                                        "origem ligada: {nota} · {} — {arquivo} não está no disco",
+                                RichText::new(match &aviso {
+                                    Some(motivo) => format!(
+                                        "origem ligada: {nota} · {} — {motivo}",
                                         resumo.origem
                                     ),
                                     None => {
@@ -2630,7 +2637,7 @@ impl AetherIde {
                                     }
                                 })
                                 .size(10.5)
-                                .color(if sumico.is_some() {
+                                .color(if aviso.is_some() {
                                     AMBER
                                 } else {
                                     MUTED
@@ -6608,8 +6615,8 @@ mod tests {
         assert!(app.project.fonte("clientes").unwrap().origem.is_none());
     }
 
-    /// O aviso de arquivo sumido é a única pista de que o app gerado vai cair na
-    /// reserva do manifesto — e nota de exibição ou URL não podem acender o âmbar.
+    /// O aviso da origem é a única pista de que o app gerado vai cair na reserva do
+    /// manifesto — e nota de exibição ou URL viva não podem acender o âmbar.
     #[test]
     fn o_arquivo_sumido_acende_o_aviso_e_a_url_nao() {
         let dir = std::env::temp_dir().join(format!("aether-ide-sumico-{}", std::process::id()));
@@ -6620,20 +6627,84 @@ mod tests {
             DataSource::new("clientes").with_origem("csv:dados/clientes.csv"),
         );
         assert_eq!(
-            app.conector_sumico("clientes").as_deref(),
-            Some("dados/clientes.csv"),
+            app.conector_aviso("clientes").as_deref(),
+            Some("dados/clientes.csv não está no disco"),
             "sem arquivo no disco o painel avisa"
         );
         std::fs::write(dir.join("dados/clientes.csv"), "id\n1\n").unwrap();
-        assert_eq!(app.conector_sumico("clientes"), None, "no disco, sem aviso");
+        assert_eq!(app.conector_aviso("clientes"), None, "no disco, sem aviso");
         app.project.fonte_mut("clientes").unwrap().origem = Some("https://acme.com/x".into());
         assert_eq!(
-            app.conector_sumico("clientes"),
+            app.conector_aviso("clientes"),
             None,
             "REST não tem arquivo para sumir"
         );
+        // Com o token definido a origem está viva; sem ele o âmbar explica, sem vazar o valor.
+        app.project.fonte_mut("clientes").unwrap().origem =
+            Some("https://acme.com/x{Authorization: Bearer %AETHER_TESTE_TOKEN%}".into());
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "abc123") };
+        assert_eq!(
+            app.conector_aviso("clientes"),
+            None,
+            "REST autenticado não assusta"
+        );
+        unsafe { std::env::remove_var("AETHER_TESTE_TOKEN") };
+        let aviso = app.conector_aviso("clientes").unwrap_or_default();
+        assert!(aviso.contains("não está definida"), "{aviso}");
+        assert!(!aviso.contains("abc123"), "o painel não cospe o token");
         app.project.fonte_mut("clientes").unwrap().origem = Some("planilha do chefe".into());
-        assert_eq!(app.conector_sumico("clientes"), None, "nota não assusta");
+        assert_eq!(app.conector_aviso("clientes"), None, "nota não assusta");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// O que entra no projeto é o texto com o marcador: o token nunca é gravado, e a
+    /// origem paginada volta canônica do conferidor.
+    #[test]
+    fn a_origem_autenticada_grava_o_marcador_nao_o_token() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = painel_com_fonte(
+            &dir.display().to_string(),
+            DataSource::new("clientes").with_origem("csv:dados/c.csv"),
+        );
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "abc123") };
+        app.ligar_conector(
+            "clientes",
+            "  https://acme.com/v1/x?page=*P*{Authorization: Bearer %AETHER_TESTE_TOKEN%} ",
+        );
+        let gravada = app.project.fonte("clientes").unwrap().origem.clone();
+        assert_eq!(
+            gravada.as_deref(),
+            Some("https://acme.com/v1/x?page=*P*{Authorization: Bearer %AETHER_TESTE_TOKEN%}"),
+            "{:?}",
+            app.data_feed
+        );
+        assert!(
+            !gravada.unwrap_or_default().contains("abc123"),
+            "vazou o token"
+        );
+        assert_eq!(
+            app.data_feed.clone().unwrap().1,
+            "conector REST ligado em clientes — \"buscar linhas\" traz o esquema e as linhas"
+        );
+        app.ligar_conector("clientes", "https://acme.com/x{Authorization}");
+        assert!(
+            app.data_feed
+                .clone()
+                .unwrap()
+                .1
+                .contains("não é um cabeçalho")
+        );
+        assert!(
+            app.project
+                .fonte("clientes")
+                .unwrap()
+                .origem
+                .as_deref()
+                .unwrap()
+                .contains("*P*"),
+            "origem recusada não troca o que já estava certo"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
