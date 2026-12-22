@@ -189,6 +189,7 @@ dependencies = [
  "glyphon",
  "pollster",
  "taffy",
+ "tempfile",
  "wgpu 30.0.2",
  "winit",
 ]

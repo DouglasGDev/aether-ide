@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use glyphon::{
     Attrs, Buffer, Cache, Color as GlyphColor, Family, FontSystem, Metrics, Resolution, Shaping,
@@ -23,6 +23,7 @@ use crate::{
     layout::{RectF, flatten, layout},
     router::Router,
     scene::{self, Scene, Shape},
+    vivo::{Despertar, Vivas},
     widget::Widget,
 };
 
@@ -248,6 +249,12 @@ fn text_key(spec: &scene::TextSpec) -> String {
     )
 }
 
+/// O tique do relógio das fontes vivas: uma thread acorda o laço de eventos para
+/// regar as fontes vencidas. O winit não tem timer e a janela parada não recebe
+/// evento nenhum — sem isto a fonte viva só recarregaria no próximo clique.
+#[derive(Debug)]
+struct TiqueFonte;
+
 pub struct Runner {
     root: Widget,
     app: App,
@@ -310,6 +317,26 @@ impl Runner {
         }
         self.apply_nav();
         self.window.request_redraw();
+    }
+
+    /// O tique do relógio das fontes vivas: rega as vencidas, deposita o que as
+    /// threads devolveram e recoloca os valores na tela. Devolve se algo mudou —
+    /// disparar uma leitura sozinha não pinta nada.
+    fn tiquear(&mut self, vivas: &mut Vivas) -> bool {
+        vivas.regar();
+        let avisos = vivas.coletar(&mut self.app);
+        if avisos.is_empty() {
+            return false;
+        }
+        // A barra mostra uma linha só: fica o último aviso, que é o mais recente.
+        if let Some(aviso) = avisos.last() {
+            self.app.message(aviso);
+        }
+        if self.app.fontes_mudaram() {
+            self.app.aplicar_ligacoes(&self.root);
+        }
+        self.window.request_redraw();
+        true
     }
 
     /// Atende o `goto`/`push`/`back` que um handler pediu: troca a árvore, os
@@ -1028,37 +1055,14 @@ struct Application {
     current: String,
     /// Fontes abertas quando o manifesto do app declara dados.
     fontes: HashMap<String, crate::data::Dataset>,
+    /// O relógio das fontes vivas, quando o manifesto declara alguma com prazo.
+    vivas: Option<Arc<Mutex<Vivas>>>,
     runner: Option<Runner>,
 }
 
 impl ApplicationHandler for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.runner.is_some() {
-            return;
-        }
-        let router = Router::novo(
-            &std::mem::take(&mut self.current),
-            std::mem::take(&mut self.screens),
-        );
-        let root = match self.root.take() {
-            Some(root) => root,
-            None => router
-                .abrir_inicio()
-                .expect("a tela inicial está no registro"),
-        };
-        let attributes = Window::default_attributes()
-            .with_title(self.title.clone())
-            .with_inner_size(Size::Logical(LogicalSize::new(
-                root.width.max(240.0) as f64,
-                root.height.max(320.0) as f64,
-            )));
-        let window = Arc::new(event_loop.create_window(attributes).expect("janela winit"));
-        self.runner = Some(Runner::new(
-            root,
-            window,
-            router,
-            std::mem::take(&mut self.fontes),
-        ));
+        abrir_janela(self, event_loop);
     }
 
     fn window_event(
@@ -1067,31 +1071,98 @@ impl ApplicationHandler for Application {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        atender_evento(self, event_loop, event);
+    }
+}
+
+/// O mesmo laço, tipado pelo aviso que as threads das fontes vivas mandam: a
+/// janela e o mouse são o mesmo código; o que muda é o [`TiqueFonte`].
+impl ApplicationHandler<TiqueFonte> for Application {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        abrir_janela(self, event_loop);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        atender_evento(self, event_loop, event);
+    }
+
+    /// O relógio falou: rega as fontes vencidas e pinta o que as threads devolveram.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: TiqueFonte) {
+        let Some(vivas) = self.vivas.clone() else {
+            return;
+        };
         let Some(runner) = self.runner.as_mut() else {
             return;
         };
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => runner.resize(size),
-            WindowEvent::RedrawRequested => runner.draw(),
-            WindowEvent::CursorMoved { position, .. } => runner.on_cursor_moved(position),
-            WindowEvent::MouseInput { state, button, .. } => runner.on_mouse_button(state, button),
-            WindowEvent::MouseWheel { delta, .. } => {
-                let amount = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, lines) => -f64::from(lines) * 40.0,
-                    winit::event::MouseScrollDelta::PixelDelta(position) => -position.y,
-                };
-                let position = runner.last_position;
-                runner.on_wheel(position, amount);
-            }
-            WindowEvent::KeyboardInput { event, .. } => runner.on_keyboard(event),
-            WindowEvent::ModifiersChanged(modifiers) => {
-                runner.shift = modifiers.state().shift_key();
-                runner.ctrl = modifiers.state().control_key();
-            }
-            WindowEvent::Ime(Ime::Commit(text)) => runner.on_ime(text),
-            _ => {}
+        // Só o relógio segura a trava, e só para ler `proxima()` — o tique não espera
+        // nada que prenda a janela.
+        if let Ok(mut vivas) = vivas.lock() {
+            runner.tiquear(&mut vivas);
         }
+    }
+}
+
+/// Cria a janela e o runner quando o laço acorda.
+fn abrir_janela(app: &mut Application, event_loop: &ActiveEventLoop) {
+    if app.runner.is_some() {
+        return;
+    }
+    let router = Router::novo(
+        &std::mem::take(&mut app.current),
+        std::mem::take(&mut app.screens),
+    );
+    let root = match app.root.take() {
+        Some(root) => root,
+        None => router
+            .abrir_inicio()
+            .expect("a tela inicial está no registro"),
+    };
+    let attributes = Window::default_attributes()
+        .with_title(app.title.clone())
+        .with_inner_size(Size::Logical(LogicalSize::new(
+            root.width.max(240.0) as f64,
+            root.height.max(320.0) as f64,
+        )));
+    let window = Arc::new(event_loop.create_window(attributes).expect("janela winit"));
+    app.runner = Some(Runner::new(
+        root,
+        window,
+        router,
+        std::mem::take(&mut app.fontes),
+    ));
+}
+
+/// O que a janela faz com cada evento do sistema.
+fn atender_evento(app: &mut Application, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    let Some(runner) = app.runner.as_mut() else {
+        return;
+    };
+    match event {
+        WindowEvent::CloseRequested => event_loop.exit(),
+        WindowEvent::Resized(size) => runner.resize(size),
+        WindowEvent::RedrawRequested => runner.draw(),
+        WindowEvent::CursorMoved { position, .. } => runner.on_cursor_moved(position),
+        WindowEvent::MouseInput { state, button, .. } => runner.on_mouse_button(state, button),
+        WindowEvent::MouseWheel { delta, .. } => {
+            let amount = match delta {
+                winit::event::MouseScrollDelta::LineDelta(_, lines) => -f64::from(lines) * 40.0,
+                winit::event::MouseScrollDelta::PixelDelta(position) => -position.y,
+            };
+            let position = runner.last_position;
+            runner.on_wheel(position, amount);
+        }
+        WindowEvent::KeyboardInput { event, .. } => runner.on_keyboard(event),
+        WindowEvent::ModifiersChanged(modifiers) => {
+            runner.shift = modifiers.state().shift_key();
+            runner.ctrl = modifiers.state().control_key();
+        }
+        WindowEvent::Ime(Ime::Commit(text)) => runner.on_ime(text),
+        _ => {}
     }
 }
 
@@ -1121,12 +1192,42 @@ pub fn run_project_data(
     open_project(title, start, screens, abertas);
 }
 
-fn open_project(
+/// Igual a [`run_project_data`], mas com o relógio das fontes vivas: quando o prazo
+/// do manifesto vence, a origem é lida de novo numa thread e a tela acompanha — até
+/// com a janela parada. É a entrada do `main.rs` gerado quando o projeto declara
+/// alguma fonte viva (conector + `ttl`).
+pub fn run_project_vivo(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: Vec<(&str, crate::data::Dataset)>,
+    vivas: Vec<(&str, &str, u32)>,
+    leitor: crate::vivo::Leitor,
+) {
+    let event_loop = EventLoop::<TiqueFonte>::with_user_event()
+        .build()
+        .expect("winit event loop");
+    let proxy = event_loop.create_proxy();
+    let despertar: Despertar = Arc::new(move || proxy.send_event(TiqueFonte).is_ok());
+    let relogio = Arc::new(Mutex::new(
+        Vivas::novas(vivas, leitor).acordar(Arc::clone(&despertar)),
+    ));
+    crate::vivo::vigiar(Arc::clone(&relogio), despertar);
+    let abertas: HashMap<String, crate::data::Dataset> = fontes
+        .into_iter()
+        .map(|(nome, dataset)| (nome.to_string(), dataset))
+        .collect();
+    let app = monta(title, start, screens, abertas, Some(relogio));
+    rodar(event_loop, app);
+}
+
+fn monta(
     title: &str,
     start: &str,
     screens: &[(&str, ScreenFn)],
     fontes: HashMap<String, crate::data::Dataset>,
-) {
+    vivas: Option<Arc<Mutex<Vivas>>>,
+) -> Application {
     let registro: Vec<(String, ScreenFn)> = screens
         .iter()
         .map(|(nome, build)| (nome.to_string(), *build))
@@ -1138,34 +1239,50 @@ fn open_project(
         .expect("o projeto precisa de ao menos uma tela")
         .0
         .clone();
-    let event_loop = EventLoop::new().expect("winit event loop");
-    let mut app = Application {
+    Application {
         title: title.to_string(),
         root: None,
         screens: registro,
         current: atual,
         fontes,
+        vivas,
         runner: None,
-    };
+    }
+}
+
+/// O laço é tipado pelo aviso que as threads mandam: `()` quando o app não tem
+/// fonte viva e [`TiqueFonte`] quando tem — os dois handlers são o mesmo código.
+fn rodar<T: 'static>(event_loop: EventLoop<T>, mut app: Application)
+where
+    Application: ApplicationHandler<T>,
+{
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("aether-runtime: event loop: {error}");
     }
+}
+
+fn open_project(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: HashMap<String, crate::data::Dataset>,
+) {
+    let app = monta(title, start, screens, fontes, None);
+    rodar(EventLoop::new().expect("winit event loop"), app);
 }
 
 /// Igual a [`run`], mas com os tokens e a biblioteca de classes do documento —
 /// é o que o `main.rs` gerado chama.
 pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleContext) {
     context.resolve(&mut root);
-    let event_loop = EventLoop::new().expect("winit event loop");
-    let mut app = Application {
+    let app = Application {
         title: title.to_string(),
         root: Some(root),
         screens: Vec::new(),
         current: String::new(),
         fontes: HashMap::new(),
+        vivas: None,
         runner: None,
     };
-    if let Err(error) = event_loop.run_app(&mut app) {
-        eprintln!("aether-runtime: event loop: {error}");
-    }
+    rodar(EventLoop::new().expect("winit event loop"), app);
 }

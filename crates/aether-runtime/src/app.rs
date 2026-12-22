@@ -271,6 +271,22 @@ pub fn run_project_data(
     crate::gpu::run_project_data(title, start, screens, fontes);
 }
 
+/// Igual a [`run_project_data`], mas com o relógio das fontes vivas: cada entrada é
+/// `(nome, origem para o app, prazo em segundos)` do manifesto, e `leitor` é a função
+/// que abre a origem (`data::recarregar` no app gerado). Quando o prazo vence a
+/// origem é lida numa thread e a tela acompanha — com a janela parada. É a entrada
+/// do `main.rs` gerado quando o projeto declara alguma fonte viva.
+pub fn run_project_vivo(
+    title: &str,
+    start: &str,
+    screens: &[(&str, ScreenFn)],
+    fontes: Vec<(&str, Dataset)>,
+    vivas: Vec<(&str, &str, u32)>,
+    leitor: crate::vivo::Leitor,
+) {
+    crate::gpu::run_project_vivo(title, start, screens, fontes, vivas, leitor);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
