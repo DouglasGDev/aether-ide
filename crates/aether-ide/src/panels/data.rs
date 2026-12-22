@@ -2,6 +2,11 @@
 
 use crate::*;
 
+/// Teto da coluna de detalhe do painel Fontes. Constante de propósito: derivar o teto do
+/// espaço disponível é a escada que cresce um tique por quadro — o `ScrollArea` só encolhe
+/// o que já foi pedido, então pedir o disponível devolve o disponível pedido.
+const TETO_DA_COLUNA: f32 = 420.0;
+
 impl AetherIde {
     /// As ligações do projeto inteiro, marcando as que ficaram sem fonte ou coluna.
     pub(crate) fn bind_rows(&self) -> Vec<BindRow> {
@@ -1091,6 +1096,14 @@ impl AetherIde {
                                 self.data_renaming = false;
                             }
                         }
+                        // A coluna de detalhe tem teto constante: sem ele, dezoito colunas
+                        // pedem mais caixa que a janela e o painel estoura a tela. O
+                        // cabeçalho fica fora da área — é a régua da coluna, não conteúdo.
+                        egui::ScrollArea::vertical()
+                            .id_salt(egui::Id::new("fonte_inspetor"))
+                            .auto_shrink([false, true])
+                            .max_height(TETO_DA_COLUNA)
+                            .show(ui, |ui| {
                         panel::section(ui, "colunas", None);
                         let marcada = self.data_col_sel;
                         for (i, (coluna, tipo)) in resumo.colunas.iter().enumerate() {
@@ -1363,8 +1376,15 @@ impl AetherIde {
                             (ui.available_width() - 34.0 - barra - (colunas + 1.0) * 6.0).max(0.0);
                         let largura = (sobra / colunas).clamp(56.0, 220.0);
                         let edicao = self.data_edit.clone();
-                        // O cabeçalho fica fora da área rolável: com a régua sempre à
-                        // vista, a linha de baixo continua se lendo pela coluna certa.
+                        // O cabeçalho fica fora da área rolável de linhas: com a régua
+                        // sempre à vista, a linha de baixo continua se lendo pela coluna
+                        // certa. Os dois juntos moram num rolo horizontal só da grade — é
+                        // ela que pede mais largura que a coluna, e sem recorte dezoito
+                        // colunas esticam a janela inteira.
+                        egui::ScrollArea::horizontal()
+                            .id_salt(egui::Id::new(("grade_largura", nome_sel.as_str())))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 0.0);
                             panel::cell(ui, "#", 34.0, true);
@@ -1430,6 +1450,7 @@ impl AetherIde {
                                         self.editar_linha(&nome_sel, i);
                                     }
                                 }
+                            });
                             });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
@@ -1503,6 +1524,7 @@ impl AetherIde {
                                     }
                                 });
                         }
+                            });
                     });
                 });
                 panel::rail_line(ui, vão, topo_da_linha, ui.cursor().min.y);
@@ -1669,7 +1691,7 @@ mod tests {
                 continue;
             };
             let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
-                b.union(caixa_do_painel(&forma.shape))
+                b.union(caixa_do_painel(forma))
             });
             medidas.push((janela, borda));
         }
@@ -1697,6 +1719,64 @@ mod tests {
         assert!(
             borda.min.y >= janela.min.y - 1.0 && borda.max.y <= janela.max.y + 1.0,
             "o painel vazou pela borda: {borda:?} dentro de {janela:?}"
+        );
+    }
+
+    /// Dezoito colunas é o projeto que estoura a caixa: cada coluna é uma linha da
+    /// lista e, sem teto, a coluna de detalhe cresce um tique por quadro e empurra a
+    /// janela para fora da tela. A régua é a janela que o painel pede (900×560).
+    #[test]
+    fn o_painel_nao_passa_da_caixa_com_muitas_colunas() {
+        let ctx = egui::Context::default();
+        let mut app = painel_com_duas_fontes();
+        for i in 0..18 {
+            app.add_coluna("clientes", &format!("coluna{i}"), FieldType::Inteiro);
+        }
+        for _ in 0..6 {
+            app.acrescentar_linha("clientes");
+        }
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut medidas = Vec::new();
+        for quadro in 0..6 {
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                app.quadro = quadro;
+                app.show_data_window(ctx);
+            });
+            let Some(janela) = moldura_da_janela(&saida.shapes) else {
+                assert!(quadro < 2, "o painel nunca pintou a janela");
+                continue;
+            };
+            let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
+                b.union(caixa_do_painel(forma))
+            });
+            medidas.push((janela, borda));
+        }
+        assert!(
+            medidas.len() >= 4,
+            "o painel pintou a janela em {} quadros de 6: a régua não tem o que medir",
+            medidas.len()
+        );
+        let (janela, borda) = medidas[medidas.len() - 1];
+        assert!(borda.is_positive(), "o painel não pintou conteúdo");
+        for (quadro, (caixa, _)) in medidas.iter().enumerate().skip(1) {
+            assert_eq!(
+                *caixa, janela,
+                "a janela mudou de tamanho sozinha no quadro {quadro}: {caixa:?} contra {janela:?}"
+            );
+        }
+        assert!(
+            janela.width() <= 900.0 + 16.0 && janela.height() <= 560.0 + 16.0,
+            "dezoito colunas não podem estourar a caixa que o painel pede: {janela:?}"
+        );
+        assert!(
+            borda.min.y >= janela.min.y - 1.0 && borda.max.y <= janela.max.y + 1.0,
+            "o painel vazou pela borda com dezoito colunas: {borda:?} dentro de {janela:?}"
         );
     }
 
@@ -1800,7 +1880,7 @@ mod tests {
             // Os primeiros quadros de um Context novo só reservam as caixas.
             if let Some(caixa) = moldura_da_janela(&saida.shapes) {
                 let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
-                    b.union(caixa_do_painel(&forma.shape))
+                    b.union(caixa_do_painel(forma))
                 });
                 medidas.push((caixa, borda, nomes_pintados(&saida.shapes, "Campo").len()));
             }
@@ -1899,13 +1979,20 @@ mod tests {
         }
     }
 
-    /// A caixa do que o painel desenhou, de fora a fora, sem a sombra da janela.
-    fn caixa_do_painel(forma: &egui::Shape) -> egui::Rect {
+    /// A caixa que de fato aparece na tela, sem a sombra da janela. O recorte do
+    /// `ScrollArea` manda: sem ele a régua mede o conteúdo que rola por baixo da borda e
+    /// chama de vazamento o que a tela esconde — e um `egui::Window` não recorta o
+    /// próprio conteúdo.
+    fn caixa_do_painel(forma: &egui::epaint::ClippedShape) -> egui::Rect {
+        caixa_visivel(&forma.shape).intersect(forma.clip_rect)
+    }
+
+    fn caixa_visivel(forma: &egui::Shape) -> egui::Rect {
         match forma {
             egui::Shape::Rect(r) if r.blur_width > 0.0 => egui::Rect::NOTHING,
             egui::Shape::Vec(lista) => lista
                 .iter()
-                .fold(egui::Rect::NOTHING, |b, s| b.union(caixa_do_painel(s))),
+                .fold(egui::Rect::NOTHING, |b, s| b.union(caixa_visivel(s))),
             other => other.visual_bounding_rect(),
         }
     }

@@ -656,74 +656,79 @@ impl AetherIde {
                     }
                 });
                 ui.add_space(8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let is_root = self.selection.primary() == Some(self.doc.root.id);
-                    if is_root {
-                        let mut name = self.doc.name.clone();
-                        panel::group(
-                            ui,
-                            "Tela",
-                            Some("o quadro que o runtime abre — o resto é componente"),
-                            |ui| {
-                                panel::row(ui, "nome", 190.0, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut name)
-                                            .desired_width(190.0)
-                                            .hint_text("Nome da tela"),
-                                    )
-                                })
-                                .on_hover_text("Vira a função `tela_*` no código gerado");
-                            },
-                        );
-                        if name != self.doc.name {
-                            let anterior = self.doc.name.clone();
-                            self.doc.name = name.clone();
-                            self.sync_screen_name(&anterior);
-                        }
-                        ui.columns(2, |columns| {
-                            let sizes = [
-                                ("Largura", &mut self.doc.metadata.target_width),
-                                ("Altura", &mut self.doc.metadata.target_height),
-                            ];
-                            for (ui, (label, value)) in columns.iter_mut().zip(sizes) {
-                                let label_response =
-                                    ui.label(egui::RichText::new(label).size(12.0).color(MUTED));
-                                let response = ui
-                                    .add_sized(
-                                        [ui.available_width(), 26.0],
-                                        egui::DragValue::new(value)
-                                            .range(100.0..=4096.0)
-                                            .suffix(" px"),
-                                    )
-                                    .labelled_by(label_response.id);
-                                if response.changed() {
-                                    self.message = "Tamanho da tela alterado".into();
-                                }
+                egui::ScrollArea::vertical()
+                    .id_salt(egui::Id::new("inspector_scroll"))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let is_root = self.selection.primary() == Some(self.doc.root.id);
+                        if is_root {
+                            let mut name = self.doc.name.clone();
+                            panel::group(
+                                ui,
+                                "Tela",
+                                Some("o quadro que o runtime abre — o resto é componente"),
+                                |ui| {
+                                    panel::row(ui, "nome", 190.0, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut name)
+                                                .desired_width(190.0)
+                                                .hint_text("Nome da tela"),
+                                        )
+                                    })
+                                    .on_hover_text("Vira a função `tela_*` no código gerado");
+                                },
+                            );
+                            if name != self.doc.name {
+                                let anterior = self.doc.name.clone();
+                                self.doc.name = name.clone();
+                                self.sync_screen_name(&anterior);
                             }
-                        });
-                        ui.add_space(6.0);
-                    }
-                    let node = self
-                        .selection
-                        .primary()
-                        .and_then(|id| self.doc.root.find(id));
-                    let updates = {
-                        self.inspector.screens = self.other_screens();
-                        if self.fontes_dirty {
-                            self.inspector.fontes = self.project.sources.clone();
-                            self.fontes_dirty = false;
+                            ui.columns(2, |columns| {
+                                let sizes = [
+                                    ("Largura", &mut self.doc.metadata.target_width),
+                                    ("Altura", &mut self.doc.metadata.target_height),
+                                ];
+                                for (ui, (label, value)) in columns.iter_mut().zip(sizes) {
+                                    let label_response = ui
+                                        .label(egui::RichText::new(label).size(12.0).color(MUTED));
+                                    let response = ui
+                                        .add_sized(
+                                            [ui.available_width(), 26.0],
+                                            egui::DragValue::new(value)
+                                                .range(100.0..=4096.0)
+                                                .suffix(" px"),
+                                        )
+                                        .labelled_by(label_response.id);
+                                    if response.changed() {
+                                        self.message = "Tamanho da tela alterado".into();
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
                         }
-                        let hints = aether_inspector::StyleHints::new(&self.doc);
-                        self.inspector.draw(ui, node, is_root, &hints)
-                    };
-                    for update in updates {
-                        self.history
-                            .execute(Box::new(UpdateComponentCommand::new(update)), &mut self.doc);
-                    }
-                    if let Some((id, event)) = self.inspector.take_pending_handler() {
-                        self.open_handler_for(id, &event);
-                    }
-                });
+                        let node = self
+                            .selection
+                            .primary()
+                            .and_then(|id| self.doc.root.find(id));
+                        let updates = {
+                            self.inspector.screens = self.other_screens();
+                            if self.fontes_dirty {
+                                self.inspector.fontes = self.project.sources.clone();
+                                self.fontes_dirty = false;
+                            }
+                            let hints = aether_inspector::StyleHints::new(&self.doc);
+                            self.inspector.draw(ui, node, is_root, &hints)
+                        };
+                        for update in updates {
+                            self.history.execute(
+                                Box::new(UpdateComponentCommand::new(update)),
+                                &mut self.doc,
+                            );
+                        }
+                        if let Some((id, event)) = self.inspector.take_pending_handler() {
+                            self.open_handler_for(id, &event);
+                        }
+                    });
             });
     }
 
