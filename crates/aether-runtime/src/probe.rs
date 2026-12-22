@@ -13,7 +13,7 @@ use crate::layout::{RectF, flatten, layout, parents_of};
 use crate::router::Router;
 use crate::scene::{Scene, TextSpec};
 use crate::style::StyleContext;
-use crate::widget::Widget;
+use crate::widget::{Widget, WidgetKind};
 
 /// Cor composta do que foi pintado antes do texto — o fundo real da letra.
 fn fundo_sob(scene: &Scene, spec: &TextSpec) -> Option<[f32; 4]> {
@@ -353,6 +353,52 @@ impl Probe {
         };
         self.pressionar_em(ponto);
         self.soltar_em(ponto)
+    }
+
+    /// O ponto da linha `n` da lista suspensa de um ComboBox, com a mesma conta da
+    /// pintura e do hit-test.
+    fn ponto_da_opcao(&self, widget: &str, linha: usize) -> Option<(f32, f32)> {
+        let flat = achatados(&self.root);
+        let index = flat.iter().position(|w| w.name == widget)?;
+        let caixa = self.retangulo(widget)?;
+        let popup =
+            interact::popup_rect(&caixa, &crate::app::opcoes_da_caixa(flat[index], &self.app));
+        Some((
+            popup.x + 4.0,
+            popup.y + (linha as f32 + 0.5) * interact::POPUP_ROW,
+        ))
+    }
+
+    /// Abre a suspensa e clica na linha `n`, o gesto do autor no app: numa caixa ligada
+    /// à fonte, isso move o cursor do registro como o clique na grade.
+    pub fn escolher_caixa(&mut self, widget: &str, linha: usize) -> &mut Self {
+        self.pressionar(widget);
+        let Some(ponto) = self.ponto_da_opcao(widget, linha) else {
+            return self;
+        };
+        self.pressionar_em(ponto);
+        self.soltar_em(ponto)
+    }
+
+    /// Bate numa ação como o autor bateria: num ComboBox um clique só abre a caixa,
+    /// então a sonda abre e escolhe uma linha diferente da marcada.
+    pub fn agir(&mut self, widget: &str) -> &mut Self {
+        let flat = achatados(&self.root);
+        let escolha = match flat.iter().position(|w| w.name == widget) {
+            Some(index) if flat[index].kind == WidgetKind::ComboBox => {
+                let total = crate::app::opcoes_da_caixa(flat[index], &self.app).len();
+                let marcada = self.app.selected(widget).unwrap_or(0);
+                if total < 2 {
+                    0
+                } else if marcada + 1 < total {
+                    marcada + 1
+                } else {
+                    0
+                }
+            }
+            _ => return self.clicar(widget),
+        };
+        self.escolher_caixa(widget, escolha)
     }
 
     /// Aperta e solta em outro ponto, como o arrasto do slider ou a seleção de texto.
@@ -928,5 +974,55 @@ mod tests {
         // Rolada, a primeira linha da tela é a segunda da fonte.
         probe.clicar_linha("Clientes", 0);
         assert_eq!(probe.registro("pedido"), Some((2, 3)));
+    }
+
+    /// O DBLookupComboBox da sonda: a suspensa vem da coluna ligada e escolher uma
+    /// linha move o cursor, como o clique na grade.
+    fn tela_caixa() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
+        root.children.push(
+            Widget::combo_box("Fornecedor")
+                .rect(24.0, 40.0, 312.0, 28.0)
+                .bind("pedido", "cliente")
+                .on_change(|app| app.message("escolhi")),
+        );
+        root.children.push(
+            Widget::text("Cliente")
+                .rect(24.0, 200.0, 312.0, 24.0)
+                .bind("pedido", "cliente"),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    #[test]
+    fn a_caixa_da_sonda_abre_a_coluna_e_escolher_troca_o_registro() {
+        let mut probe =
+            Probe::projeto("Caixa", &[("Caixa", tela_caixa)], vec![("pedido", fonte())]);
+        assert_eq!(
+            pintado(&probe, "Fornecedor").as_deref(),
+            Some("Ana"),
+            "a caixa aberta no primeiro registro da fonte"
+        );
+
+        probe.pressionar("Fornecedor");
+        assert_eq!(
+            probe.linhas("Fornecedor"),
+            ["Ana", "Ana", "Bruno", "Carla"],
+            "a suspensa mostra a coluna da fonte, não os itens do desenho"
+        );
+
+        probe.escolher_caixa("Fornecedor", 2);
+        assert_eq!(probe.registro("pedido"), Some((3, 3)));
+        assert_eq!(
+            pintado(&probe, "Fornecedor").as_deref(),
+            Some("Carla"),
+            "a caixa mostra o registro em que o cursor parou"
+        );
+        assert_eq!(
+            pintado(&probe, "Cliente").as_deref(),
+            Some("Carla"),
+            "escolher na caixa troca o registro da tela inteira"
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
     }
 }

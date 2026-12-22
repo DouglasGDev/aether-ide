@@ -136,7 +136,7 @@ pub fn conferir(projeto: &AppProject, docs: &[(String, DesignDocument)]) -> Rela
         let mut probe = match origem {
             Some(antes) => {
                 let mut sonda = Probe::desenho(&antes.tela, &pares, fontes.clone());
-                sonda.clicar(&antes.componente);
+                sonda.agir(&antes.componente);
                 sonda
             }
             None => Probe::desenho(&plano.tela, &pares, fontes.clone()),
@@ -147,7 +147,7 @@ pub fn conferir(projeto: &AppProject, docs: &[(String, DesignDocument)]) -> Rela
             .cursor
             .as_ref()
             .and_then(|(fonte, _)| probe.registro(fonte));
-        probe.clicar(&plano.componente);
+        probe.agir(&plano.componente);
         confere_acao(&mut rel, plano, origem, &antes_tela, antes_cursor, &probe);
     }
 
@@ -452,6 +452,35 @@ mod tests {
             Some("pedido")
         );
         assert_eq!(todas[2].acao.destino().as_deref(), Some("voltar"));
+    }
+
+    /// A caixa suspensa não é componente mudo: a sonda abre a lista e escolhe a linha,
+    /// que é o gesto do autor no app — um clique só abre a suspensa.
+    #[test]
+    fn a_escolha_na_caixa_rodar_a_acao() {
+        let mut docs = docs_bons();
+        let mut caixa = em(no(ComponentType::ComboBox, "Fornecedor"), 20.0, 230.0)
+            .com_ligacao("pedido", "cliente");
+        caixa.events.push(aether_core::EventBinding {
+            source: caixa.id,
+            event_name: aether_core::EVENT_ON_CHANGE.into(),
+            handler: EventHandler::CallFunction("fornecedor_on_change".into()),
+            nav: None,
+            cursor: None,
+        });
+        docs[0].1.root.children.push(caixa);
+        let rel = conferir(&projeto(), &docs);
+        assert!(
+            rel.acoes
+                .iter()
+                .any(|plano| plano.componente == "Fornecedor"),
+            "a ação da caixa entra no inventário"
+        );
+        assert!(
+            achado(&rel, "acao-nao-rodou").is_none(),
+            "escolher a linha dispara o onChange: {}",
+            rel.texto()
+        );
     }
 
     #[test]

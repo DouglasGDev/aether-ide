@@ -83,6 +83,9 @@ impl App {
                         self.set_value(&achado.nome, valor);
                     }
                 }
+                WidgetKind::ComboBox | WidgetKind::ListView => {
+                    self.set_selected(&achado.nome, achado.cursor);
+                }
                 _ => {}
             }
         }
@@ -165,19 +168,20 @@ pub fn ligacao_da_lista<'a>(widget: &Widget, app: &'a App) -> Option<(&'a Datase
     Some((app.fonte(fonte)?, campo.clone()))
 }
 
-/// As linhas que o ListView mostra agora: a coluna inteira da fonte ligada, ou os
-/// itens escritos no desenho.
-pub fn linhas_da_lista(widget: &Widget, app: &App) -> Vec<String> {
+/// As opções que a caixa mostra agora: a coluna inteira da fonte ligada, ou os itens
+/// escritos no desenho. Vale para o `ListView` e para o `ComboBox`.
+pub fn opcoes_da_caixa(widget: &Widget, app: &App) -> Vec<String> {
     match ligacao_da_lista(widget, app) {
         Some((dataset, campo)) => dataset.textos(&campo),
         None => widget.props.items.clone(),
     }
 }
 
-/// Clique numa linha de lista ligada: move o cursor da fonte, que é o que faz os
-/// outros componentes da tela acompanharem o registro — o efeito do DBGrid.
-/// Diz se o registro mudou, para o handler não rodar à toa em clique repetido.
-pub fn escolher_linha(widget: &Widget, app: &mut App, linha: usize) -> bool {
+/// Clique numa opção de caixa ligada: move o cursor da fonte, que é o que faz os
+/// outros componentes da tela acompanharem o registro — o efeito do DBGrid e do
+/// DBLookupComboBox. Diz se o registro mudou, para o handler não rodar à toa em
+/// clique repetido.
+pub fn escolher_opcao(widget: &Widget, app: &mut App, linha: usize) -> bool {
     let Some((fonte, _)) = widget.bind.as_ref() else {
         return false;
     };
@@ -199,6 +203,8 @@ struct Ligacao {
     logico: Option<bool>,
     min: f64,
     max: f64,
+    /// Linha da coluna que está no cursor: o que a caixa marca.
+    cursor: usize,
 }
 
 fn coletar_ligacoes(widget: &Widget, datasets: &HashMap<String, Dataset>, out: &mut Vec<Ligacao>) {
@@ -213,6 +219,7 @@ fn coletar_ligacoes(widget: &Widget, datasets: &HashMap<String, Dataset>, out: &
             logico: dataset.logico(campo),
             min: widget.props.min,
             max: widget.props.max,
+            cursor: dataset.cursor(),
         });
     }
     for child in &widget.children {
@@ -374,11 +381,11 @@ mod tests {
         let mut app = App::new(HashMap::new());
         seed_state(&root, &mut app.state);
         app.datasets.insert("pedido".into(), pedidos());
-        assert_eq!(linhas_da_lista(lista, &app), ["Ana", "Bruno"]);
+        assert_eq!(opcoes_da_caixa(lista, &app), ["Ana", "Bruno"]);
         app.aplicar_ligacoes(&root);
         assert_eq!(app.text("Cliente"), Some("Ana"), "o cursor começa no 1º");
 
-        assert!(escolher_linha(lista, &mut app, 1));
+        assert!(escolher_opcao(lista, &mut app, 1));
         assert_eq!(app.fonte("pedido").unwrap().cursor(), 1);
         app.aplicar_ligacoes(&root);
         assert_eq!(
@@ -388,20 +395,53 @@ mod tests {
         );
 
         assert!(
-            !escolher_linha(lista, &mut app, 1),
+            !escolher_opcao(lista, &mut app, 1),
             "clique na linha atual não repete a ação"
         );
         assert!(
-            !escolher_linha(lista, &mut app, 9),
+            !escolher_opcao(lista, &mut app, 9),
             "linha fora da fonte não existe"
         );
 
         // Sem fonte, a lista vive dos itens escritos no desenho.
         let solta = Widget::list_view("Cor").items(&["azul", "verde"]);
-        assert_eq!(linhas_da_lista(&solta, &app), ["azul", "verde"]);
+        assert_eq!(opcoes_da_caixa(&solta, &app), ["azul", "verde"]);
         assert!(
-            !escolher_linha(&solta, &mut app, 0),
+            !escolher_opcao(&solta, &mut app, 0),
             "sem fonte não há cursor para mover"
+        );
+    }
+
+    /// O `DBLookupComboBox`: a lista suspensa é a coluna da fonte e o valor da caixa
+    /// é o registro marcado — escolher ali move o cursor como escolher na grade.
+    #[test]
+    fn a_caixa_ligada_le_a_coluna_e_a_escolha_move_o_cursor() {
+        let mut root = Widget::container("Painel");
+        root.children
+            .push(Widget::combo_box("Fornecedor").bind("pedido", "cliente"));
+        root.children
+            .push(Widget::text("Cliente").bind("pedido", "cliente"));
+        let caixa = &root.children[0];
+
+        let mut app = App::new(HashMap::new());
+        seed_state(&root, &mut app.state);
+        app.datasets.insert("pedido".into(), pedidos());
+        assert_eq!(opcoes_da_caixa(caixa, &app), ["Ana", "Bruno"]);
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.selected("Fornecedor"), Some(0), "abre no 1º registro");
+
+        assert!(escolher_opcao(caixa, &mut app, 1));
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 1);
+        assert_eq!(
+            app.selected("Fornecedor"),
+            Some(1),
+            "a caixa acompanha o cursor andado por outro caminho"
+        );
+        assert_eq!(
+            app.text("Cliente"),
+            Some("Bruno"),
+            "escolher na caixa troca o registro da tela inteira"
         );
     }
 

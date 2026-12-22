@@ -413,9 +413,7 @@ fn build_scene(
         WidgetKind::ComboBox => {
             scene.quads.push(frame(rect, style));
             let selected = state.map_or(widget.props.selected, |s| s.selected);
-            let value = widget
-                .props
-                .items
+            let value = crate::app::opcoes_da_caixa(widget, app)
                 .get(selected)
                 .cloned()
                 .unwrap_or_default();
@@ -608,8 +606,9 @@ pub fn build(
     walk(&mut scene, root, 0, rects, app, inter, None);
     if let Some(combo) = inter.combo_open {
         let widget = widgets[combo];
+        let opcoes = crate::app::opcoes_da_caixa(widget, app);
         let style = widget.style_for(!widget.props.enabled, false, true, true);
-        let popup = crate::interact::popup_rect(&rects[combo], &widget.props.items);
+        let popup = crate::interact::popup_rect(&rects[combo], &opcoes);
         scene.quads.push(frame(popup, style));
         scene.quad_clips.push(None);
         let selected = app
@@ -617,7 +616,7 @@ pub fn build(
             .get(&widget.name)
             .map_or(widget.props.selected, |s| s.selected);
         let foreground = ink(style.foreground, style.opacity);
-        for (row, item) in widget.props.items.iter().enumerate() {
+        for (row, item) in opcoes.iter().enumerate() {
             let row_rect = RectF::new(
                 popup.x,
                 popup.y + row as f32 * crate::interact::POPUP_ROW,

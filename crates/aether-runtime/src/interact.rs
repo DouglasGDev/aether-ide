@@ -135,13 +135,25 @@ pub fn pointer_down(
     let mut fired = Vec::new();
     // Popup aberto tem prioridade: linha seleciona, fora dele fecha.
     if let Some(combo) = inter.combo_open.take() {
-        let popup = popup_rect(&rects[combo], &widgets[combo].props.items);
-        if popup.contains(point.0, point.1) {
-            let rows = widgets[combo].props.items.len();
-            let row = (((point.1 - popup.y) / POPUP_ROW) as usize).min(rows - 1);
-            let state = app.state.entry(widgets[combo].name.clone()).or_default();
-            state.selected = row;
-            fire(widgets[combo], EVENT_ON_CHANGE, &mut fired, combo);
+        let widget = widgets[combo];
+        let opcoes = crate::app::opcoes_da_caixa(widget, app);
+        let popup = popup_rect(&rects[combo], &opcoes);
+        if !opcoes.is_empty() && popup.contains(point.0, point.1) {
+            let row = (((point.1 - popup.y) / POPUP_ROW) as usize).min(opcoes.len() - 1);
+            let mudou = if widget.bind.is_some() {
+                crate::app::escolher_opcao(widget, app, row)
+            } else {
+                let state = app.state.entry(widget.name.clone()).or_default();
+                if state.selected == row {
+                    false
+                } else {
+                    state.selected = row;
+                    true
+                }
+            };
+            if mudou {
+                fire(widget, EVENT_ON_CHANGE, &mut fired, combo);
+            }
             return fired;
         }
     }
@@ -214,7 +226,7 @@ pub fn pointer_up(
         WidgetKind::ListView => {
             // Linha de altura fixa, deslocada pela rolagem: o clique acerta a linha
             // que está na tela, não uma fatia elástica da caixa.
-            let linhas = crate::app::linhas_da_lista(widget, app);
+            let linhas = crate::app::opcoes_da_caixa(widget, app);
             let caixa = crate::scene::area_das_linhas(widget, rects[index]);
             let fundo = (linhas.len() as f32 * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0);
             let rolagem = inter.rolagem(index).min(fundo);
@@ -227,7 +239,7 @@ pub fn pointer_up(
             };
             if linha < linhas.len() {
                 let mudou = if widget.bind.is_some() {
-                    crate::app::escolher_linha(widget, app, linha)
+                    crate::app::escolher_opcao(widget, app, linha)
                 } else {
                     let state = app.state.entry(widget.name.clone()).or_default();
                     if state.selected == linha {
@@ -312,7 +324,7 @@ pub fn wheel(
     };
     let max_scroll = if widgets[index].kind == WidgetKind::ListView {
         // A lista não tem filhos para medir: o conteúdo são as linhas dela.
-        let linhas = crate::app::linhas_da_lista(widgets[index], app).len() as f32;
+        let linhas = crate::app::opcoes_da_caixa(widgets[index], app).len() as f32;
         let caixa = crate::scene::area_das_linhas(widgets[index], rects[index]);
         (linhas * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0)
     } else {
