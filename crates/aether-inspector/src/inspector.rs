@@ -1,9 +1,9 @@
 use aether_core::{
     Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp, DataBind, DataSource,
-    DesignDocument, Dimension, EventHandler, NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS,
-    ResolvedStyle, StyleResolver, Variant, aceita_ligacao, builtin_utility_suggestions,
-    class_names, document_utility_suggestions, format_class_list, parse_class_list,
-    supported_events_for,
+    DataValue, DesignDocument, Dimension, EventHandler, NavMode, NavTarget, PropertyValue,
+    RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant, aceita_ligacao,
+    builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
+    parse_class_list, supported_events_for,
 };
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
@@ -902,11 +902,64 @@ fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource])
             campo: nome_campo,
         })
     };
-    if desejado != draft.data_bind {
-        draft.data_bind = desejado;
-        return true;
+    if desejado == draft.data_bind {
+        return false;
     }
-    false
+    draft.data_bind = desejado;
+    aplicar_previa_lista(draft, fontes);
+    true
+}
+
+/// Quantas linhas da fonte entram na prévia do desenho. É mostra, não cópia do banco:
+/// o app lê a fonte inteira quando abre.
+const LINHAS_DA_PRANCHETA: usize = 40;
+
+/// A coluna inteira de uma fonte, um texto por registro — o que o `ListView` mostra.
+fn coluna_da_fonte(fontes: &[DataSource], fonte: &str, campo: &str) -> Vec<String> {
+    let Some(fonte) = fontes.iter().find(|f| f.nome == fonte) else {
+        return Vec::new();
+    };
+    let Some(coluna) = fonte.campos.iter().position(|c| c.nome == campo) else {
+        return Vec::new();
+    };
+    fonte
+        .linhas
+        .iter()
+        .take(LINHAS_DA_PRANCHETA)
+        .map(|l| {
+            l.get(coluna)
+                .map(DataValue::texto_exibicao)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// O autor ainda não escreveu itens no desenho?
+fn itens_estao_vazios(draft: &ComponentNode) -> bool {
+    match draft.properties.get("items") {
+        None => true,
+        Some(PropertyValue::String(texto)) => texto.trim().is_empty(),
+        Some(_) => false,
+    }
+}
+
+/// Liga o `ListView` e traz a coluna para a prancheta: o retângulo mostra as linhas
+/// reais da fonte em vez de ficar vazio. Itens escritos à mão não são apagados.
+fn aplicar_previa_lista(draft: &mut ComponentNode, fontes: &[DataSource]) {
+    if draft.component_type != ComponentType::ListView || !itens_estao_vazios(draft) {
+        return;
+    }
+    let Some(DataBind { fonte, campo }) = draft.data_bind.as_ref() else {
+        return;
+    };
+    let (fonte, campo) = (fonte.clone(), campo.clone());
+    let itens = coluna_da_fonte(fontes, &fonte, &campo);
+    if itens.is_empty() {
+        return;
+    }
+    draft
+        .properties
+        .set("items", PropertyValue::String(itens.join("\n")));
 }
 
 /// Botão do movimento de cursor na fonte: os botões do `DBNavigator` do Delphi,
@@ -1157,5 +1210,64 @@ mod tests {
         assert!(hints.completions("bg-marr").contains(&"bg-marrom".into()));
         assert_eq!(hints.completions("bg-marr").len(), 1);
         assert!(hints.presets.iter().any(|p| p == "btn-primary"));
+    }
+
+    fn fornecedores() -> Vec<DataSource> {
+        use aether_core::{DataField, FieldType};
+        vec![DataSource {
+            nome: "fornecedor".into(),
+            campos: vec![
+                DataField {
+                    nome: "razao".into(),
+                    tipo: FieldType::Texto,
+                },
+                DataField {
+                    nome: "ativo".into(),
+                    tipo: FieldType::Logico,
+                },
+            ],
+            linhas: vec![
+                vec![DataValue::texto("Delta"), DataValue::logico(true)],
+                vec![DataValue::texto("Echo"), DataValue::logico(false)],
+            ],
+            origem: None,
+        }]
+    }
+
+    #[test]
+    fn a_lista_ligada_recebe_as_linhas_da_fonte_na_prancheta() {
+        let fontes = fornecedores();
+        let bind = DataBind {
+            fonte: "fornecedor".into(),
+            campo: "razao".into(),
+        };
+
+        let mut lista = ComponentNode::new(ComponentType::ListView);
+        lista.data_bind = Some(bind.clone());
+        aplicar_previa_lista(&mut lista, &fontes);
+        assert_eq!(
+            lista.properties.get("items"),
+            Some(&PropertyValue::String("Delta\nEcho".into())),
+            "a prancheta mostra as linhas reais, não um retângulo vazio"
+        );
+
+        // Item escrito à mão manda: ligar a fonte não apaga o desenho do autor.
+        let mut autoral = ComponentNode::new(ComponentType::ListView)
+            .with_property("items", PropertyValue::String("um\ndois".into()));
+        autoral.data_bind = Some(bind.clone());
+        aplicar_previa_lista(&mut autoral, &fontes);
+        assert_eq!(
+            autoral.properties.get("items"),
+            Some(&PropertyValue::String("um\ndois".into()))
+        );
+
+        // Coluna que não existe na fonte deixa a lista como estava.
+        let mut torto = ComponentNode::new(ComponentType::ListView);
+        torto.data_bind = Some(DataBind {
+            fonte: "fornecedor".into(),
+            campo: "sumida".into(),
+        });
+        aplicar_previa_lista(&mut torto, &fontes);
+        assert!(torto.properties.get("items").is_none());
     }
 }
