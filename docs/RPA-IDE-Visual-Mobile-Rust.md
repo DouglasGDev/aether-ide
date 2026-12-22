@@ -1164,6 +1164,80 @@ rolagem — `popup_rect` devolve `POPUP_ROW * items.len()`, então 5.000 opçõe
 suspensa e a roda não alcança (ela só rola `ScrollView` e `ListView`). Depois dela: acessibilidade,
 empacotamento mobile, escrita de volta em SQLite/REST e a conferência na janela nativa.
 
+### Fase 32 — A suspensa do `ComboBox` com teto e rolagem
+
+**O que era.** A suspensa pintava a coluna inteira. `popup_rect` devolvia `POPUP_ROW * items.len()` e o
+laço de pintura varria todas as opções com recorte `None`: uma caixa ligada a uma fonte de 5.000
+registros fazia uma suspensa de 140.000 px, 5.000 textos por quadro no atlas de glifos e nenhuma chance
+de alcance — `interact::wheel` só punha scroll em `ScrollView` e `ListView`, então a roda sobre a
+suspensa não rolava nada. O clique também não sabia rolar: a linha saía de
+`(point.y - popup.y) / POPUP_ROW`, que com offset constante é sempre a primeira fatia. A Fase 31 tinha
+deixado `opcoes_da_caixa` viva só por causa deste braço; ele era a última materialização por quadro.
+
+**O que foi feito.**
+
+1. `POPUP_TETO_LINHAS = 10` e `popup_rect(caixa, total)`: a caixa tem teto de dez linhas e o resto é
+   rolado. `linhas_da_suspensa(total)` e `fundo_da_suspensa(total, altura)` são a mesma conta da
+   pintura, da roda e do clique — coluna que cabe inteira não rola.
+2. `Interaction::combo_scroll`, zerado quando a caixa abre. Um valor só, porque só existe uma suspensa
+   por vez; uma recarga de fonte que encolhe a coluna não quebra nada porque todos os usos travam em
+   `fundo_da_suspensa`.
+3. A roda ganhou prioridade: com a suspensa aberta e o cursor sobre ela, a roda rola as opções e
+   dispara `onScroll` na caixa, em vez de rolar o `ScrollView` que está por baixo.
+4. A pintura sai da rolagem (`primeira = floor(rolagem / POPUP_ROW)`) e pede a fatia com
+   `textos_na_faixa`. O índice pintado é o **da coluna**: é ele que marca a escolhida, que fica na
+   chave do glifo (`Cliente:popup100`) e que cai na faixa. Linhas e faixa ganharam recorte `Some(popup)`
+   — é o teto que corta a linha pela metade que sobra dele.
+5. O clique soma a rolagem: `row = ((point.y - popup.y + rolagem) / POPUP_ROW).min(total - 1)`. Sem o
+   offset, rolar até o fim e clicar na primeira linha visível escolheria o registro zero.
+6. A sonda acompanhou: `contagem_da_caixa` em vez de materializar a coluna, `rodar_no_ponto` e
+   `ponto_da_suspensa` (a suspensa não é o retângulo do componente, então a roda não alcançava),
+   `ponto_da_opcao` com a rolagem e `agir` escolhendo uma linha **que a suspensa pinta**.
+
+Sete testes novos provam o gesto: `a_suspensa_tem_teto_e_a_roda_rola_o_que_passa_dele` e
+`a_suspensa_pequena_nao_rola_e_fora_dela_a_roda_passa_direto` (interact),
+`a_suspensa_pinta_so_o_teto_de_linhas`, `rolar_a_suspensa_pinta_a_fatia_do_meio` e
+`a_suspensa_pequena_ignora_a_rolagem_que_nao_tem_fundo` (scene), e
+`a_suspensa_de_fonte_grande_tem_teto_rolagem_e_escolha` e
+`a_acao_da_sonda_numa_caixa_grande_escolhe_o_que_esta_pintado` (probe, com 5.000 registros de ponta a
+ponta pela mesma sonda que o `rodar.bat validar` roda).
+
+**Onde o plano desviou.** Três coisas que o plano não previa. (a) O `break` na borda de baixo que o
+`ListView` precisa é **morto** aqui: a fatia é limitada pelo teto e a altura da suspensa é exatamente
+`linhas_da_suspensa(total) * POPUP_ROW`, então nenhuma linha pode começar na borda ou abaixo dela — o
+código foi embora em vez de ficar de guarda, e o teste de pintura asserta `rect.y < popup.bottom()`
+para que um futuro descasamento de `cabem` ainda morda. (b) O harness de mutação mentiu de novo, das
+duas maneiras novas: o `perl s///` com `/` dentro de `\Q...\E` fecha o padrão no meio, e um padrão
+multilinha passa no `grep -F` de conferência porque o `grep` lê a quebra de linha como dois padrões —
+a mutação entra como "aplicada" sem ter aplicado. As quatro que não entraram (fatia do topo, clique sem
+rolagem, pintura sem trava e ponto da sonda sem rolagem) foram refeitas na mão com Edit e cada uma
+morreu no teste que nomeia. (c) O clippy (`field_reassign_with_default`) recusou
+`Interaction::default()` mais atribuição de campo nos três testes de scene; eles usam o inicializador
+com struct update. E a mutação da chave pela fatia só é observável com a suspensa rolada: sem rolagem o
+índice da fatia coincide com o da coluna, então a prova nomeia `rolar_a_suspensa_pinta_a_fatia_do_meio`
+sozinha.
+
+**Entregável.** Só runtime: `interact.rs` (teto, rolagem, roda com prioridade, clique com offset),
+`scene.rs` (fatia, chave absoluta, recorte) e `probe.rs` (sonda). Nenhuma mudança de codegen nem de
+manifesto — o app gerado continua o mesmo desenho. Suites verdes: core 137, data 20, codegen 28 (+1
+ignorado), IDE 71, runtime 109, designer 11, inspector 6, widgets 15; a sonda passa nos dois exemplos
+(inclusive as ações `onChange` do `Fornecedor` e do `Pedidos` da tela Pedido) e os dois `examples/*_app`
+compilam.
+
+**Nível de risco: Baixo-Médio.** A geometria da caixa fechada não mudou; o que mudou é a altura da
+suspensa, que agora tem teto, e o gesto da roda, que antes não fazia nada sobre ela. Dez mutações
+provaram-se uma a uma: sem teto caem quatro testes, a fatia sempre do topo cai dois, a chave pela fatia
+cai um, o clique sem rolagem cai dois, a pintura sem a trava do fundo cai um, a roda ignorando a suspensa
+cai dois, abrir sem zerar a rolagem cai um, sem recorte cai um, o `agir` fora do teto cai um e o ponto da
+sonda sem rolagem cai um. A conferência na janela nativa continua pendente de a tela estar livre.
+
+**Fica para a Fase 33.** A suspensa continua caindo abaixo da caixa sem conferir a janela: numa caixa
+perto do rodapé de uma janela curta, o teto de 280 px transborda e as linhas de baixo ficam pintadas mas
+invisíveis. O conserto precisa da viewport (`rects[0]`) dentro de `popup_rect` e de virar para cima
+quando não há espaço embaixo — o comportamento do Delphi e do Windows. Depois dela: acessibilidade,
+empacotamento mobile, escrita de volta em SQLite/REST, layout responsivo por flex e a conferência na
+janela nativa.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
