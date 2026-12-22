@@ -1029,6 +1029,77 @@ mentir, e o teste fecha isso.
 **Fica para a Fase 30.** TTL no app gerado, acessibilidade, empacotamento mobile, escrita de volta
 em SQLite/REST e a conferência na janela nativa.
 
+---
+
+### Fase 30 — TTL no app gerado: a fonte recarrega sozinha
+
+**O que era.** A Fase 28 deu prazo (`ttl`) ao conector, mas o prazo só valia dentro do IDE: o painel
+**Fontes de dados** relia a origem sozinho e a grade acompanhava. O app gerado abria o conector uma
+vez, na abertura, e parava ali — com a janela quieta, `fornecedores` ficava com as linhas de quando
+o app nasceu para sempre. Era o `TDataSource.Refresh` do Delphi faltando do lado do runtime.
+
+**O que foi feito.**
+
+1. `Dataset::receber(&Dataset)` no runtime troca as linhas pela leitura do conector e devolve
+   `Result<usize, Recusa>`. O cursor acompanha o **registro**, não o índice: a linha de antes segue
+   marcada quando o conector traz a mesma linha reordenada, e quando ela sumiu o cursor fica no
+   vizinho. Duas recusas com nome próprio — `Esquema` (as colunas diferem; só o autor conserta,
+   redesenhando a tela ou a origem) e `EmEdicao` (há um registro em edição; a recarga se cala nesta
+   volta e tenta no prazo seguinte, quando o aperto em postar ou reverter já passou).
+2. `crates/aether-runtime/src/vivo.rs`, novo: `Vivas` guarda um `Plano` por fonte viva (nome, origem
+   para o app, prazo, quando foi lida, a leitura em voo e a recarga que se calou). `regar()` dispara
+   as vencidas — **uma por vez**, porque uma fila só serviria para engolir o que o prazo já
+   substituiu — cada uma numa thread que chama o `Leitor` injetado e devolve pelo canal. `coletar()`
+   colhe o retorno, deposita na fonte aberta e devolve as frases para a barra de status. `proxima()`
+   diz quanto o relógio pode dormir sem mentir.
+3. O winit não tem timer e a janela parada não recebe evento nenhum, então `vigiar()` é um thread que
+   dorme o prazo que falta (ou `TICK_SEGURO` de 5 s quando nenhuma fonte tem prazo) e acorda o laço.
+   O `Despertar` é o proxy do winit embrulhado numa closure: `Window::request_redraw()` a partir de
+   outra thread não é seguro no Windows — o `maybe_queue_on_main` do winit roda a closure na thread
+   quem chama — logo o despertar é `EventLoopProxy::send_event(TiqueFonte)` e o
+   `ApplicationHandler<TiqueFonte>` chama `Runner::tiquar`, que rega, colhe, escreve a mensagem,
+   reaplica as ligações e pede o redraw. As duas impls de handler (a do laço comum e a dos tiques)
+   delegam para as mesmas funções livres: `resumed` e `window_event` são itens **obrigatórios** da
+   trait, não têm default.
+4. O runtime continua sem depender de `aether-data`: `Leitor` é `fn(&str, &str) -> Result<Dataset,
+   String>`, e quem sabe qual conector abrir é o projeto. O codegen emite `data::recarregar` chamando
+   `aether_data::fonte(nome, origem, &base_do_app())` — erro é erro, sem reserva — e `pub fn vivas()`
+   com `(nome, origem rebasada, prazo)` de cada fonte viva. O `%VAR%` continua sem tocar o manifesto:
+   a expansão é do conector, na abertura.
+5. O `main.rs` gerado tem três formas: `run_project` (sem fonte), `run_project_data` (fonte sem
+   prazo) e `run_project_vivo` (fonte viva). `ttl: 0` é parada e fica fora do relógio — o número
+   continua gravado no manifesto.
+6. As regras da Fase 28 valem dentro do app: erro não apaga nada (as linhas boas ficam, a tentativa
+   marca o relógio e uma origem fora do ar não vira leitura a cada tique), esquema que muda cala a
+   fonte com o motivo na barra de status, registro em edição se cala só nesta volta.
+
+**Onde o plano desviou.** O plano dizia só "o runtime reabrindo o conector sozinho"; o que apareceu
+no meio do caminho foi o despertador. A primeira ideia era pedir o redraw da janela direto na thread
+da leitura, e o código do winit no Windows desmentiu isso (a closure roda em quem chama, não no laço)
+— daí o `EventLoop` tipado, o proxy e o `vigiar`. A segunda foi a política de recusa: o painel da
+Fase 28 calava a voz com a estampa, e aqui ficou dividido — esquema que muda **cala de vez** (a tela
+foi desenhada com aquelas colunas; nenhuma recarga seguinte conserta), registro em edição se cala
+**uma volta só** (o aperto em postar passa e o prazo seguinte entra). Terceira: `Vivas::calada` virou
+pública porque a pergunta «por que ela parou de recarregar» tem de ter dono, e é a barra de status.
+
+**Entregável.** `crates/aether-runtime/src/vivo.rs`, `Dataset::receber`/`Recusa` no runtime,
+`run_project_vivo` no runtime e no codegen, `data::vivas()`/`data::recarregar` no app gerado, e
+`examples/loja/loja_app` regerado com `run_project_vivo` (o `fornecedores` de `ttl: 30` é a fonte
+viva do exemplo).
+
+**Nível de risco: Médio.** O laço de eventos ganha uma segunda impl de handler e um thread novo; o
+pior defeito possível é a janela parar de pintar ou o relógio girar em falso. Os dois têm teste:
+`o_relogio_dorme_o_prazo_e_acorda_quando_vence` prova que 200 ms com prazo de 1 s não acordam nada e
+que um segundo e meio acordam, e `a_leitura_que_volta_acorda_o_laco` prova que a thread da leitura
+toca o despertador. As mutações provaram uma a uma — tirar o filtro de prazo do `vivas_de` coloca a
+fonte parada no relógio e quebra os dois testes do codegen, trocar o `run_project_vivo` por
+`run_project_data` deixa `vivas()` código morto e o app sem recarregar, não marcar `calada` na
+recusa de esquema faz a fonte martelar o conector, e dormir zero no `vigiar` gira em falso. A
+conferência na janela nativa continua pendente de a tela estar livre.
+
+**Fica para a Fase 31.** Acessibilidade, empacotamento mobile, escrita de volta em SQLite/REST e a
+conferência na janela nativa.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
