@@ -2,6 +2,8 @@
 
 **RAD visual em Rust, no espírito do Delphi: arraste a tela, escreva só a lógica, rode nativo — sem WebView.**
 
+Página do projeto: <https://douglasgdev.github.io/aether-ide/> — a mesma ideia, as telas reais e como rodar.
+
 ![O designer do Aether com a biblioteca de componentes, a prancheta e o inspector](docs/assets/ide-designer.png)
 
 Você desenha a interface arrastando componentes (Texto, Botão, Campo de texto, Lista, Slider, Switch…) numa prancheta com coordenadas absolutas, ajusta tudo no Object Inspector e dá duplo clique para cair direto no handler do evento. O Aether gera o projeto Rust: `ui.rs` é do gerador, `main.rs` é do gerador, **`handlers.rs` é seu** — o IDE nunca sobrescreve sua lógica, apenas completa os stubs que faltam.

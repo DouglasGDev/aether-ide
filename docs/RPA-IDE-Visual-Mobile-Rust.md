@@ -7,7 +7,11 @@
 
 ## Estado da implementação
 
-A etapa desktop implementa designer com egui/eframe, quatro componentes, coordenadas absolutas, inspector, undo/redo e persistência RON. Veja o README para execução e validação. Codegen, runtime e mobile não estão implementados. Os exemplos de APIs abaixo são esboços: não são contratos compiláveis do workspace. Os prazos originais são estimativas não validadas, não compromissos.
+A etapa desktop está implementada: designer com egui/eframe, codegen do projeto Rust e runtime
+native com Taffy + wgpu + glyphon. O estado atual e o que foi entregue em cada fase ficam no
+README e no AGENTS.md; este documento é o plano-alvo, não um inventário de funcionalidades.
+Mobile (Android e iOS) continua planejado. Os exemplos de APIs abaixo são esboços: não são
+contratos compiláveis do workspace. Os prazos originais são estimativas não validadas, não compromissos.
 
 A pesquisa original abaixo precisa ser revalidada em documentação oficial antes de escolher o runtime mobile. Não confundir renderização nativa própria com controles Android/UIKit, nem maturidade de uma biblioteca com maturidade de sua integração mobile.
 
@@ -986,6 +990,44 @@ conferência na janela nativa continua pendente de a tela estar livre.
 empacotamento mobile, a página inicial no GitHub e a escrita de volta em SQLite/REST.
 
 ---
+
+### Fase 29 — A página inicial no GitHub Pages
+
+**O que era.** O repositório tinha README e plano, mas nenhuma vitrine: quem chegava por um link
+via só a tabela de fases e os comandos. O pedido era "cria uma pagina inicial no github pra
+publciar o app, a ideia dele".
+
+**O que foi feito.**
+
+1. `docs/index.html`: página única, html estático com CSS embutido — sem build, sem framework,
+   sem fonte externa. A paleta vem dos tokens do IDE (`ACCENT`, `SELECTED`, `TEXT`, `MUTED`,
+   `BORDER` de `aether-widgets/src/ui.rs`) e o tema escuro nasce de `prefers-color-scheme`,
+   igual ao modo escuro que o runtime já traz.
+2. Seções na ordem da leitura: a ideia, as telas (as três capturas reais do repositório), o que
+   já funciona em seis grupos, o fluxo de oito passos, a arquitetura por crate, como rodar
+   (`cargo` e `rodar.bat`), as fases e o rodapé com os links dos documentos.
+3. `docs/.nojekyll`, para o Pages não passar Jekyll por cima do html e dos assets.
+4. Pages servido de `main` em `/docs`: cada push na main republica a vitrine junto com o código
+   que ela descreve, sem passo extra de publicação.
+5. Contrato de teste no `aether-ide` — `a_pagina_inicial_promete_o_que_o_repositorio_tem` confere
+   imagem por imagem, âncora por âncora e pílula por grupo contra o repositório.
+6. Verificação antes de publicar: contraste medido nos dois temas (todos os pares ≥ 4,5:1),
+   layout medido em 1280 px e num iframe de 420 px sem overflow horizontal, e capturas headless
+   do topo, do meio e da página inteira.
+
+**Onde o plano desviou.** Nada de gerador de site: a página é um arquivo versionado junto com o
+código, porque a vitrine tem de subir na mesma fase que ela descreve. A contagem das pílulas
+nasceu no teste e não à mão — a primeira versão contava o bloco inteiro do split e a última fatia
+levava o resto do documento (19 itens onde a lista tinha 6).
+
+**Entregável.** `docs/index.html`, `docs/.nojekyll`, o teste do contrato e a página publicada em
+`https://douglasgdev.github.io/aether-ide/`.
+
+**Nível de risco: Baixo.** Nada no runtime ou no codegen muda; o pior defeito possível é a vitrine
+mentir, e o teste fecha isso.
+
+**Fica para a Fase 30.** TTL no app gerado, acessibilidade, empacotamento mobile, escrita de volta
+em SQLite/REST e a conferência na janela nativa.
 
 ## 6. Matriz de Risco e Realismo
 
