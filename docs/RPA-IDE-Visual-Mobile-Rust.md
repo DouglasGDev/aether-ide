@@ -823,6 +823,20 @@ codegen 25, IDE 58, runtime 81, designer 10, inspector 4, widgets 15.
 superfície do IDE e o vocabulário do `panel.rs`. O risco vivo é a geometria estar provada em headless: a
 conferência na janela nativa com o projeto real aberto continua pendente de a tela estar livre.
 
+**Achado na janela nativa (logo depois do merge):** o `Aceito` do `examples/tela_demo.aether` — um CheckBox com
+`label: "Aceito os termos"` — saiu **sem letra na prancheta**, enquanto o app gerado mostra a frase. A causa é a
+mesma família do resto da fase: duas superfícies lendo contratos diferentes. O codegen
+(`generator.rs:173-185`) e o runtime (`design.rs:146-155`) aceitam `text` **e** `label` — os dois escrevem no
+mesmo `props.text`, `label` por cima — e a prancheta lia uma chave por tipo (`text` no CheckBox, `label` no
+Button), então o que o autor escreveu na outra chave ficava mudo só no desenho. `canvas.rs` passou a ter
+`legenda(node)` com a precedência do app, usado em Texto, Botão, Caixa de seleção, Botão de opção, Campo e Memo
+(o `caption` do GroupBox é campo próprio e ficou como estava), e
+`a_prancheta_pinta_a_legenda_de_qualquer_das_duas_chaves` pinta os seis tipos headless e exige a letra no que
+foi desenhado — com o `label` cobrindo o `text` no Radio e o `label` do campo vencendo o placeholder. A mutação
+que reimplanta o comportamento velho devolve exatamente o sintoma relatado: `["", "Entrar já", "Cartão"]` sem
+o "Aceito os termos". O `Switch` continua sem desenho próprio na prancheta porque o app também não pinta
+legenda nele — prévia e app combinam nos dois lados.
+
 **Fica para a Fase 27:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada na grade e
 no quadro de ligações, caixa com busca digitada (filtro da coluna), acessibilidade e empacotamento mobile.
 
