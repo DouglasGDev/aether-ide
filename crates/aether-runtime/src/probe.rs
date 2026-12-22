@@ -976,6 +976,75 @@ mod tests {
         assert_eq!(probe.registro("pedido"), Some((2, 3)));
     }
 
+    /// A sonda de catálogo grande: a mesma tela da DBGrid, com 5.000 registros na fonte.
+    fn tela_lista_grande() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
+        root.children.push(
+            Widget::list_view("Clientes")
+                .rect(24.0, 40.0, 312.0, 132.0)
+                .bind("pedido", "cliente")
+                .on_change(|app| app.message("escolhi")),
+        );
+        root.children.push(
+            Widget::text("Cliente")
+                .rect(24.0, 200.0, 312.0, 24.0)
+                .bind("pedido", "cliente"),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    fn sonda_lista_grande() -> Probe {
+        let mut dataset = Dataset::novo("pedido").coluna("cliente", FieldType::Texto);
+        for i in 0..5_000 {
+            let nome = format!("registro {i}");
+            dataset = dataset.linha(vec![DataValue::texto(&nome)]);
+        }
+        Probe::projeto(
+            "Lista",
+            &[("Lista", tela_lista_grande)],
+            vec![("pedido", dataset)],
+        )
+    }
+
+    /// A sonda só alcança o que está na tela: uma fonte de 5.000 registros pinta a fatia
+    /// da caixa, a roda chega ao último registro e o clique troca o registro da tela.
+    #[test]
+    fn a_sonda_de_catalogo_grande_alcanca_o_ultimo_registro() {
+        let mut probe = sonda_lista_grande();
+        let pintadas = probe.linhas("Clientes");
+        assert!(
+            pintadas.len() <= 8,
+            "5.000 registros pintaram {} linhas numa caixa de 132 px",
+            pintadas.len()
+        );
+        assert_eq!(pintadas.first().unwrap(), "registro 0");
+
+        probe.rodar("Clientes", 200_000.0);
+        let pintadas = probe.linhas("Clientes");
+        assert_eq!(
+            pintadas.last().unwrap(),
+            "registro 4999",
+            "a roda alcança o fim da fonte, não o começo da fatia"
+        );
+
+        probe.clicar_linha("Clientes", 0);
+        let (registro, total) = probe.registro("pedido").unwrap();
+        assert_eq!(total, 5_000, "a fonte inteira continua na memória");
+        assert!(
+            registro >= 4_990,
+            "rolada até o fim o clique caiu no registro {registro}"
+        );
+        // O registro escolhido é o que está pintado na primeira linha da tela, e o campo
+        // da tela acompanhou — o efeito DBGrid, com a lista virtualizada.
+        let escolhido = probe.app().fonte("pedido").unwrap().texto("cliente");
+        assert_eq!(probe.linhas("Clientes").first().unwrap(), &escolhido);
+        assert_eq!(
+            pintado(&probe, "Cliente").as_deref(),
+            Some(escolhido.as_str())
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
     /// O DBLookupComboBox da sonda: a suspensa vem da coluna ligada e escolher uma
     /// linha move o cursor, como o clique na grade.
     fn tela_caixa() -> (Widget, StyleContext) {

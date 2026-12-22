@@ -225,10 +225,11 @@ pub fn pointer_up(
         WidgetKind::ComboBox => {}
         WidgetKind::ListView => {
             // Linha de altura fixa, deslocada pela rolagem: o clique acerta a linha
-            // que está na tela, não uma fatia elástica da caixa.
-            let linhas = crate::app::opcoes_da_caixa(widget, app);
+            // que está na tela, não uma fatia elástica da caixa. Só a contagem é
+            // pedida — a lista virtualizada não tem as linhas todas na memória.
+            let total = crate::app::contagem_da_caixa(widget, app);
             let caixa = crate::scene::area_das_linhas(widget, rects[index]);
-            let fundo = (linhas.len() as f32 * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0);
+            let fundo = (total as f32 * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0);
             let rolagem = inter.rolagem(index).min(fundo);
             let altura = crate::app::LINHA_DA_LISTA;
             let escolha = (point.1 - caixa.y + rolagem) / altura;
@@ -237,7 +238,7 @@ pub fn pointer_up(
             } else {
                 escolha as usize
             };
-            if linha < linhas.len() {
+            if linha < total {
                 let mudou = if widget.bind.is_some() {
                     crate::app::escolher_opcao(widget, app, linha)
                 } else {
@@ -323,8 +324,10 @@ pub fn wheel(
         return (false, fired);
     };
     let max_scroll = if widgets[index].kind == WidgetKind::ListView {
-        // A lista não tem filhos para medir: o conteúdo são as linhas dela.
-        let linhas = crate::app::opcoes_da_caixa(widgets[index], app).len() as f32;
+        // A lista não tem filhos para medir: o conteúdo são as linhas dela, e a
+        // contagem basta — materializar a coluna inteira só para rolar seria o
+        // trabalho que a virtualização veio evitar.
+        let linhas = crate::app::contagem_da_caixa(widgets[index], app) as f32;
         let caixa = crate::scene::area_das_linhas(widgets[index], rects[index]);
         (linhas * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0)
     } else {
@@ -1078,6 +1081,64 @@ mod tests {
         let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, ponto);
         assert_eq!(fired.len(), 1);
         assert_eq!(app.selected("Cor"), Some(8));
+    }
+
+    /// Uma fonte com milhares de registros, como um catálogo de verdade.
+    fn clientes_grandes() -> crate::data::Dataset {
+        use aether_core::{DataValue, FieldType};
+        let mut dataset = crate::data::Dataset::novo("pedido").coluna("cliente", FieldType::Texto);
+        for i in 0..5_000 {
+            let nome = format!("registro {i}");
+            dataset = dataset.linha(vec![DataValue::texto(&nome)]);
+        }
+        dataset
+    }
+
+    /// A roda alcança o fim de uma fonte grande e o clique escolhe o registro que está
+    /// na tela — a contagem vem da coluna ligada, sem materializar o texto dela.
+    #[test]
+    fn a_roda_e_o_clique_alcancam_um_registro_grande() {
+        let caixa = RectF::new(0.0, 0.0, 200.0, 90.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 200.0, 90.0)
+            .on_change(noop_handler)
+            .bind("pedido", "cliente");
+        let widgets = [&lista];
+        let rects = vec![caixa];
+        let parents = vec![usize::MAX];
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), clientes_grandes());
+        let mut inter = Interaction::default();
+        assert!(
+            wheel(
+                &mut inter,
+                &widgets,
+                &rects,
+                &parents,
+                &app,
+                (10.0, 40.0),
+                200_000.0
+            )
+            .0
+        );
+        let dentro = crate::scene::area_das_linhas(&lista, caixa);
+        let fim = (5_000.0 * crate::app::LINHA_DA_LISTA - dentro.height).max(0.0);
+        assert_eq!(
+            inter.rolagem(0),
+            fim,
+            "5.000 registros numa caixa de {:.0} px: o fim da rolagem é {fim}",
+            dentro.height
+        );
+        // Rolada até o fim, o clique pega o registro que está na tela, não o primeiro.
+        let ponto = (10.0, dentro.y + crate::app::LINHA_DA_LISTA * 0.5);
+        pointer_down(&mut inter, &widgets, &rects, &mut app, ponto);
+        let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, ponto);
+        assert_eq!(fired.len(), 1);
+        let cursor = app.fonte("pedido").unwrap().cursor();
+        assert!(
+            cursor >= 4_990,
+            "rolada até o fim o clique caiu no registro {cursor}"
+        );
     }
 
     #[test]

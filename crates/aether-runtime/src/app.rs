@@ -168,12 +168,37 @@ pub fn ligacao_da_lista<'a>(widget: &Widget, app: &'a App) -> Option<(&'a Datase
     Some((app.fonte(fonte)?, campo.clone()))
 }
 
-/// As opções que a caixa mostra agora: a coluna inteira da fonte ligada, ou os itens
-/// escritos no desenho. Vale para o `ListView` e para o `ComboBox`.
+/// As opções que a caixa mostra na suspensa: a coluna inteira da fonte ligada, ou os
+/// itens escritos no desenho. É a única que materializa o texto — a pintura da lista e
+/// a roda do mouse pedem a fatia e a contagem, não a coluna toda.
 pub fn opcoes_da_caixa(widget: &Widget, app: &App) -> Vec<String> {
     match ligacao_da_lista(widget, app) {
         Some((dataset, campo)) => dataset.textos(&campo),
         None => widget.props.items.clone(),
+    }
+}
+
+/// Quantas opções a caixa tem, sem materializar o texto. A roda do mouse e o clique
+/// só precisam da contagem — é ela que diz até onde rolar e até onde escolher — e uma
+/// fonte com milhares de registros não pode pagar uma coluna inteira de `String` por
+/// quadro para isso.
+pub fn contagem_da_caixa(widget: &Widget, app: &App) -> usize {
+    match ligacao_da_lista(widget, app) {
+        Some((dataset, campo)) => dataset.total_da_coluna(&campo),
+        None => widget.props.items.len(),
+    }
+}
+
+/// A opção que a caixa mostra fechada: o texto do registro no índice `linha`. Ler uma
+/// linha não precisa da coluna inteira.
+pub fn opcao_da_caixa(widget: &Widget, app: &App, linha: usize) -> String {
+    match ligacao_da_lista(widget, app) {
+        Some((dataset, campo)) => dataset
+            .textos_na_faixa(&campo, linha, linha + 1)
+            .first()
+            .cloned()
+            .unwrap_or_default(),
+        None => widget.props.items.get(linha).cloned().unwrap_or_default(),
     }
 }
 
@@ -426,6 +451,31 @@ mod tests {
             !escolher_opcao(&solta, &mut app, 0),
             "sem fonte não há cursor para mover"
         );
+    }
+
+    /// A contagem e a opção única que a pintura e a roda pedem sem materializar a
+    /// coluna inteira: uma fonte grande não pode pagar o texto todo por quadro.
+    #[test]
+    fn a_contagem_e_a_opcao_da_caixa_leram_a_fatia_de_um_registro() {
+        let lista = Widget::list_view("Clientes").bind("pedido", "cliente");
+        let caixa = Widget::combo_box("Fornecedor").bind("pedido", "cliente");
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), pedidos());
+        assert_eq!(contagem_da_caixa(&lista, &app), 2);
+        assert_eq!(contagem_da_caixa(&caixa, &app), 2);
+        assert_eq!(opcao_da_caixa(&caixa, &app, 1), "Bruno");
+        assert_eq!(
+            opcao_da_caixa(&caixa, &app, 9),
+            "",
+            "fora da fonte não há o que ler"
+        );
+
+        let sem_coluna = Widget::list_view("Clientes").bind("pedido", "inexistente");
+        assert_eq!(contagem_da_caixa(&sem_coluna, &app), 0);
+
+        let solta = Widget::list_view("Cor").items(&["azul", "verde"]);
+        assert_eq!(contagem_da_caixa(&solta, &app), 2);
+        assert_eq!(opcao_da_caixa(&solta, &app, 1), "verde");
     }
 
     /// O `DBLookupComboBox`: a lista suspensa é a coluna da fonte e o valor da caixa

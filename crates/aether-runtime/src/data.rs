@@ -379,10 +379,30 @@ impl Dataset {
     /// O texto de uma coluna inteira, registro por registro — é a lista que um
     /// `ListView` ligado mostra. Coluna que não existe devolve lista vazia.
     pub fn textos(&self, campo: &str) -> Vec<String> {
+        self.textos_na_faixa(campo, 0, self.linhas.len())
+    }
+
+    /// Quantos registros têm texto nesta coluna. Coluna que não existe dá zero, igual
+    /// à lista vazia que a pintura faz — é assim que a roda e o clique sabem até onde
+    /// rolar e até onde escolher sem materializar o texto de nada.
+    pub fn total_da_coluna(&self, campo: &str) -> usize {
+        if self.campos.iter().any(|(n, _)| n == campo) {
+            self.linhas.len()
+        } else {
+            0
+        }
+    }
+
+    /// O texto de uma coluna numa fatia de registros, do `de` (inclusivo) ao `ate`
+    /// (exclusivo). É a fatia que um `ListView` virtualizado pinta: o índice é o da
+    /// fonte, a fatia só recorta — nada é renumerado.
+    pub fn textos_na_faixa(&self, campo: &str, de: usize, ate: usize) -> Vec<String> {
         let Some(posicao) = self.campos.iter().position(|(n, _)| n == campo) else {
             return Vec::new();
         };
-        self.linhas
+        let fim = ate.min(self.linhas.len());
+        let inicio = de.min(fim);
+        self.linhas[inicio..fim]
             .iter()
             .map(|l| {
                 l.get(posicao)
@@ -613,5 +633,42 @@ mod tests {
         // Postado o registro, o próximo prazo volta a poder recarregar.
         d.postar();
         assert_eq!(d.receber(&novo), Ok(0));
+    }
+
+    /// A fatia é o que a lista virtualizada pinta: o índice é o da fonte e a fatia só
+    /// recorta — nada é renumerado, senão a faixa do cursor cairia em outra linha.
+    #[test]
+    fn a_fatia_recorta_a_coluna_sem_renumerar() {
+        let d = fonte();
+        assert_eq!(d.textos_na_faixa("cliente", 1, 3), ["Bruno", "Cíntia"]);
+        assert_eq!(
+            d.textos_na_faixa("cliente", 0, 2),
+            ["Ana", "Bruno"],
+            "o fim da fatia é exclusivo"
+        );
+        assert_eq!(
+            d.textos_na_faixa("cliente", 2, 99),
+            ["Cíntia"],
+            "pedir além do fim recorta, não estoura"
+        );
+        assert!(
+            d.textos_na_faixa("cliente", 3, 5).is_empty(),
+            "fatia além da última linha não tem o que pintar"
+        );
+        assert!(d.textos_na_faixa("inexistente", 0, 3).is_empty());
+        assert_eq!(d.textos("cliente"), ["Ana", "Bruno", "Cíntia"]);
+    }
+
+    /// A contagem que a roda do mouse e o clique pedem sem materializar o texto.
+    #[test]
+    fn a_contagem_da_coluna_ve_a_coluna_que_nao_existe() {
+        let d = fonte();
+        assert_eq!(d.total_da_coluna("cliente"), 3);
+        assert_eq!(d.total_da_coluna("inexistente"), 0);
+        assert_eq!(
+            d.textos("inexistente").len(),
+            d.total_da_coluna("inexistente"),
+            "a contagem bate com o que a pintura mostraria"
+        );
     }
 }

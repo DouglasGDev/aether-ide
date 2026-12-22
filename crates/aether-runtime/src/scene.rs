@@ -413,10 +413,7 @@ fn build_scene(
         WidgetKind::ComboBox => {
             scene.quads.push(frame(rect, style));
             let selected = state.map_or(widget.props.selected, |s| s.selected);
-            let value = crate::app::opcoes_da_caixa(widget, app)
-                .get(selected)
-                .cloned()
-                .unwrap_or_default();
+            let value = crate::app::opcao_da_caixa(widget, app, selected);
             let inner = content(rect, pad);
             scene.texts.push(text_of(
                 widget,
@@ -442,29 +439,47 @@ fn build_scene(
         WidgetKind::ListView => {
             scene.quads.push(frame(rect, style));
             let inner = content(rect, pad);
-            // Ligado a uma fonte, o ListView mostra a coluna inteira e marca o cursor
+            // Ligado a uma fonte, o ListView mostra a coluna da fonte e marca o cursor
             // do registro: a lista e os campos da tela acompanham um ao outro sem
             // ninguém sincronizar. Sem fonte aberta, são os itens do desenho.
             let ligada = crate::app::ligacao_da_lista(widget, app);
-            let linhas: Vec<String> = match &ligada {
-                Some((dataset, campo)) => dataset.textos(campo),
-                None => widget.props.items.clone(),
+            let total = match &ligada {
+                Some((dataset, campo)) => dataset.total_da_coluna(campo),
+                None => widget.props.items.len(),
             };
             let marcada = match &ligada {
                 Some((dataset, _)) => dataset.cursor(),
                 None => state.map_or(0, |s| s.selected),
             };
-            let fundo = (linhas.len() as f32 * crate::app::LINHA_DA_LISTA - inner.height).max(0.0);
+            let altura = crate::app::LINHA_DA_LISTA;
+            let fundo = (total as f32 * altura - inner.height).max(0.0);
             let rolagem = inter.rolagem(index).min(fundo);
-            for (linha, item) in linhas.iter().enumerate() {
-                let y = inner.y + linha as f32 * crate::app::LINHA_DA_LISTA - rolagem;
+            // A linha tem altura fixa, então a primeira visível sai da rolagem e o laço
+            // para na borda de baixo: uma fonte com milhares de registros custa o mesmo
+            // quadro do que uma com dez. O índice pintado é o da fonte, não o da fatia —
+            // é ele que marca o cursor e o que fica na chave do texto no atlas de glifos.
+            let primeira = (rolagem / altura).floor().max(0.0) as usize;
+            let cabem = (inner.height / altura).ceil() as usize + 2;
+            let fatia: Vec<String> = match &ligada {
+                Some((dataset, campo)) => {
+                    dataset.textos_na_faixa(campo, primeira, primeira + cabem)
+                }
+                None => widget
+                    .props
+                    .items
+                    .iter()
+                    .skip(primeira)
+                    .take(cabem)
+                    .cloned()
+                    .collect(),
+            };
+            for (folha, item) in fatia.iter().enumerate() {
+                let linha = primeira + folha;
+                let y = inner.y + linha as f32 * altura - rolagem;
                 if y >= inner.bottom() {
                     break;
                 }
-                if y + crate::app::LINHA_DA_LISTA <= inner.y {
-                    continue;
-                }
-                let row_rect = RectF::new(inner.x, y, inner.width, crate::app::LINHA_DA_LISTA);
+                let row_rect = RectF::new(inner.x, y, inner.width, altura);
                 if linha == marcada {
                     scene.quads.push(quad(row_rect, faint(accent, TINT)));
                 }
@@ -782,6 +797,98 @@ mod tests {
             scene.text_clips.iter().all(|c| *c == Some(caixa)),
             "nenhuma linha pinta fora da caixa"
         );
+    }
+
+    /// Uma fonte com milhares de registros, como um catálogo de verdade.
+    fn clientes_grandes() -> crate::data::Dataset {
+        use aether_core::{DataValue, FieldType};
+        let mut dataset = crate::data::Dataset::novo("cliente").coluna("nome", FieldType::Texto);
+        for i in 0..5_000 {
+            let nome = format!("registro {i}");
+            dataset = dataset.linha(vec![DataValue::texto(&nome)]);
+        }
+        dataset
+    }
+
+    /// Uma fonte com milhares de registros não pode custar um quadro por registro: a
+    /// lista pinta só a fatia que cabe na caixa.
+    #[test]
+    fn uma_lista_grande_pinta_so_a_fatia_que_cabe_na_caixa() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 220.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 160.0, 220.0)
+            .bind("cliente", "nome");
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        let mut scene = Scene::default();
+        build_scene(&mut scene, &lista, 0, caixa, &app, &Interaction::default());
+        let dentro = area_das_linhas(&lista, caixa);
+        let cabem = (dentro.height / crate::app::LINHA_DA_LISTA).ceil() as usize;
+        assert!(
+            scene.texts.len() <= cabem + 1,
+            "5.000 registros pintaram {} linhas numa caixa de {:.0} px",
+            scene.texts.len(),
+            dentro.height
+        );
+        for (esperado, spec) in scene.texts.iter().enumerate() {
+            assert_eq!(
+                spec.key,
+                format!("Clientes:row{esperado}"),
+                "a chave do texto guarda o índice da fonte — é ela que fica no atlas de glifos"
+            );
+        }
+    }
+
+    /// Rolada até o meio da fonte, a fatia é a do meio: o índice pintado é o da fonte e
+    /// a faixa do cursor cai na linha do registro atual, não na da fatia.
+    #[test]
+    fn rolar_ate_o_meio_da_fonte_pinta_a_fatia_do_meio() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 220.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 160.0, 220.0)
+            .bind("cliente", "nome");
+        let mut app = App::new(std::collections::HashMap::new());
+        let mut dados = clientes_grandes();
+        dados.ir_para(2_502);
+        app.datasets.insert("cliente".into(), dados);
+        let mut inter = Interaction::default();
+        inter
+            .scrolls
+            .push((0, crate::app::LINHA_DA_LISTA * 2_500.0));
+        let mut scene = Scene::default();
+        build_scene(&mut scene, &lista, 0, caixa, &app, &inter);
+        let dentro = area_das_linhas(&lista, caixa);
+        assert_eq!(scene.texts.first().unwrap().text, "registro 2500");
+        assert_eq!(scene.texts.first().unwrap().key, "Clientes:row2500");
+        assert_eq!(
+            scene.texts.first().unwrap().rect.y,
+            dentro.y,
+            "a fatia começa no topo da caixa, sem varrer as 2.500 linhas de cima"
+        );
+        // quads: moldura da caixa + faixa do registro 2502, na terceira linha pintada.
+        assert_eq!(scene.quads.len(), 2);
+        assert_eq!(
+            scene.quads[1].rect.y,
+            dentro.y + crate::app::LINHA_DA_LISTA * 2.0
+        );
+    }
+
+    /// A ligação que aponta para uma coluna que não existe deixa a lista vazia: a caixa
+    /// não ganha fundo para rolar nem uma linha para pintar.
+    #[test]
+    fn a_coluna_que_nao_existe_deixa_a_lista_vazia() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 220.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 160.0, 220.0)
+            .bind("cliente", "inexistente");
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        let mut inter = Interaction::default();
+        inter.scrolls.push((0, 500.0));
+        let mut scene = Scene::default();
+        build_scene(&mut scene, &lista, 0, caixa, &app, &inter);
+        assert!(scene.texts.is_empty());
+        assert_eq!(scene.quads.len(), 1, "só a moldura da caixa");
     }
 
     #[test]
