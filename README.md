@@ -99,6 +99,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Painel **Fontes de dados** em lista + inspetor: a fonte se lê na linha (colunas, registros, ligações), editor abre só quando o autor pede, a grade tem cabeçalho de coluna e linha digitável no prumo | ✅ |
 | Grade de registros virtualizada — só o recorte visível é desenhado, então uma fonte com centenas de linhas continua alcançável na roda; o cabeçalho fica fora da área rolável e cada caixa roda sozinha | ✅ |
 | Busca de coluna digitada no **Campo** ligado ao `ComboBox`: três letras bastam, Enter escolhe quando sobra um acerto e o campo volta ao valor ligado quando o cursor sai — igual ao autocomplete da aba **Estilo**, que agora aparece na tela | ✅ |
+| Fonte viva no painel: prazo (`ttl`) no manifesto, recarga automática quando o prazo vence, chip com a idade da leitura e a estampa que preserva a edição do autor — a recarga que não bate cala a voz em vez de amassar a grade | ✅ |
+| Gravar na origem: o aperto no botão passa a grade por cima do CSV que é a origem, com escrita temporária + `rename` para o arquivo nunca ficar pela metade; SQLite e REST recusam com nome próprio e o cabeçalho que não confere barra a escrita | ✅ |
 | Layout responsivo por flex, lista virtualizada no app, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.

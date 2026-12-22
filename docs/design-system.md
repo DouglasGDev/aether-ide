@@ -24,6 +24,9 @@ Daí as proibições, todas nascidas de tela poluída que já existiu:
 | Tom inventado na hora (`Color32::from_rgb` local) | o mesmo aviso sai de cor diferente em cada painel | `Tone::{Neutral,Accent,Warn,Bad}::cor()` |
 | `ui.separator()` dentro de `ui.horizontal` | a régua pede a altura *disponível*: a janela cresce um tique por quadro até sair da tela | `rail` + `rail_line` |
 | `ScrollArea::vertical().auto_shrink([false, false])` | o espaço reservado vira buraco quando a lista está no começo | `auto_shrink([false, true])` + `max_height` |
+| `max_height(ui.available_height())` dentro de container que mede o conteúdo | o teto vira escada: cada quadro pede mais caixa que o anterior (`579,1 → 607,7` px) e a janela sai da tela | `max_height(constante)` + `id_salt` próprio |
+| Grade com célula de largura mínima fixa e sem rolo | dezoito colunas a 56 px esticam a janela para 1529 px | `ScrollArea::horizontal()` em volta do cabeçalho **e** das linhas |
+| Número com cota conhecida em `TextEdit` | o autor digita `300000` e o campo engole | `DragValue` com `range`, `speed`, `suffix` e a cota no hover |
 | Lista de painel feita de `selectable_label` com a contagem no hover | o dado só aparece se o autor desconfia dele | `line_row` / `item` |
 | Célula de grade com a largura do próprio texto | uma coluna comprida empurra as vizinhas para fora | `cell` / `cell_editor` na largura combinada |
 

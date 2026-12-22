@@ -3484,6 +3484,11 @@ mod tests {
         let fornecedores = projeto.fonte("fornecedores").unwrap();
         let origem = fornecedores.origem.clone().unwrap();
         assert_eq!(origem, "sqlite:dados/loja.db#fornecedores");
+        assert_eq!(
+            fornecedores.ttl,
+            Some(30),
+            "o exemplo carrega o prazo, para o painel ter fonte viva de verdade"
+        );
 
         let dados = aether_data::fonte("fornecedores", &origem, &raiz).unwrap();
         assert_eq!(

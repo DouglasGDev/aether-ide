@@ -60,6 +60,7 @@
                 [Inteiro(3), Texto("Gama"), Inteiro(3), Logico(true)],
             ],
             origem: Some("sqlite:dados/loja.db#fornecedores"),
+            ttl: Some(30),
         ),
     ],
 )

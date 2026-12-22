@@ -899,6 +899,92 @@ pendente de a tela estar livre.
 **Fica para a Fase 28:** TTL e recarregar sozinho, escrita de volta no conector, coluna de inspetor com altura
 limitada, acessibilidade e empacotamento mobile.
 
+### Fase 28 — Fonte viva: o prazo, a gravação de volta e a coluna que cabe na caixa
+
+Os três itens que a Fase 27 deixou na lista fecham o contrato de fonte de dados: o conector passa a ter prazo,
+o painel avisa quando o prazo vence sem amassar o que o autor escreveu, e o aperto no botão escreve de volta no
+CSV que é a origem.
+
+1. **O prazo mora no manifesto** (`aether-core/src/data.rs`): `DataSource.ttl: Option<u32>` com
+   `#[serde(default, skip_serializing_if = "Option::is_none")]` — manifesto antigo carrega sem a chave e a chave
+   ausente não volta sozinha quando o projeto é gravado. `TTL_MAXIMO = 86_400` s, e `validate` **recusa** prazo
+   fora da cota em vez de clampar: `ttl: 300000` quando se quis 300 é erro de digitação, não prazo curto. Zero é
+   «parada», não prazo mínimo.
+2. **A busca passou por segundo plano** (`panels/data.rs`): `buscar_linhas` só dispara. `disparar_busca` abre a
+   thread do conector, guarda `fonte_em_voo` e o `fonte_rx`, e `poll_fontes` — ao lado de `poll_run` no
+   `update()` — colhe o retorno e chama `aplicar_busca`. O quadro do aperto não lê disco: as linhas velhas
+   continuam velhas até a thread entregar. `Receiver` não é `Clone`, então o `poll_fontes` tira o canal, esvazia
+   e o devolve quando está vazio.
+3. **A janela acorda sozinha:** thread não acorda egui, então `proxima_recarga()` devolve o tempo até a próxima
+   leitura e `ctx.request_repaint_after(atras)` mantém o tique vivo — 250 ms enquanto há busca no ar, e nada
+   quando a janela está fechada ou a recarga se calou.
+4. **O chip diz a idade** (`estado_da_fonte`): `lendo…`, `parada` (sem prazo), `há 12 s · vale 30 s`,
+   `obsoleta` quando `elapsed() >= ttl`, e `recarga calada` quando a recarga automática se calou. O prazo se
+   edita com `DragValue` (`range(0..=TTL_MAXIMO)`, `speed(1.0)`, `suffix(" s")`) — **desvio do plano**, que pedia
+   `TextEdit::singleline(&mut self.data_ttl).desired_width(38.0)`: número com cota não aceita dígito a mais, e a
+   cota vai no hover. A linha só aparece com origem guardada — fonte sem conector é nota de exibição, e linha de
+   controle que não faz nada polui.
+5. **A estampa preserva a edição do autor:** `estampa_da_fonte` é o RON de `(campos, linhas)` da fonte, semeada
+   ao abrir o projeto, importar CSV, renomear e desfazer. A recarga automática só aplica quando a estampa do
+   conector bate com a da grade; quando não bate, `fonte_recusada` guarda a fonte, o chip vira `recarga calada`
+   e a mensagem diz que o aperto no botão é que passa por cima. Sem o silêncio a recarga viraria tempestade: uma
+   fonte recusada ou com a origem morta releria a cada 250 ms para sempre — por isso a tentativa fracassada também
+   marca o relógio (`fonte_lida_em`), e a nova busca só depois de um prazo inteiro.
+6. **A recarga automática não gasta o desfazer:** o caminho `auto` não chama `touch_fontes`, então o `Ctrl+Z`
+   continua desfazendo o gesto do autor e não a leitura que chegou sozinha.
+7. **Gravar na origem** (`gravar_na_origem`): só no aperto, por cima e sem cópia — os exemplos do projeto são
+   versionados, e a mensagem diz o caminho e quantas linhas foram. O alvo é `Conector::analisar(origem)` resolvido
+   em `project_folder().join(caminho)`; a escrita é `<alvo>.aether-tmp` + `rename`, para o arquivo nunca ficar
+   pela metade se a queda acontecer no meio (rename falhou → o temporário sai junto). Três recusas com nome
+   próprio: `sqlite: é somente leitura — nada no Aether muda o banco`, `https: é GET — o Aether nunca escreve na
+   API` e o cabeçalho do arquivo que não confere com as colunas da fonte — reescrevê-lo calaria quem lê o CSV por
+   fora do Aether. Depois de gravar a estampa é remarcada: o arquivo passou a ser a grade, e a recarga seguinte
+   leria o que ela mesma acabou de escrever.
+8. **A coluna do painel cabe na caixa** — o limite que a Fase 27 registrou como pendência. A coluna de detalhe
+   vive num `ScrollArea::vertical().id_salt("fonte_inspetor").auto_shrink([false, true]).max_height(TETO_DA_COLUNA)`
+   com **constante**: derivar o teto do espaço disponível é a escada que cresceu `579,1 → 607,7` px, porque o teto
+   do `ScrollArea` só encolhe o que já foi pedido (`scroll_area.rs:933-939`). O cabeçalho da coluna fica fora da
+   área. E a medição achou um defeito além do plano: **a largura** também estourava — dezoito colunas a 56 px
+   pedem 1150 px e um `egui::Window` não recorta o próprio conteúdo, então a janela ia a `1529×1001`. A grade
+   ganhou um rolo `horizontal` só dela, com o cabeçalho **dentro** (cabeçalho e linhas andam juntos, para a
+   coluna certa continuar embaixo do nome). O inspetor lateral (`chrome.rs`) ganhou
+   `id_salt("inspector_scroll")` + `auto_shrink([false, true])`: era um `Id::new("scroll_area")` sem salto dentro
+   de `SidePanel::right("inspector")` — a mesma armadilha da Fase 27, latente.
+9. **A régua passou a medir o que aparece:** `caixa_do_painel` interseca a caixa da forma com o `clip_rect` dela.
+   Sem isso a medição contava como vazamento o conteúdo que rola por baixo da borda — e, com o teto novo, os dois
+   dentes de contenção teriam reprovação falsa.
+10. **As porteiras** (todas headless, sem injeção de input nem captura de tela): `manifesto_antigo_carrega_sem_ttl`,
+    `o_prazo_da_fonte_vive_e_volta_do_manifesto` e `o_prazo_recusa_o_que_nao_e_prazo` (core);
+    `buscar_linhas_nao_le_no_quadro_do_aperto`, `poll_fontes_aplica_as_linhas_da_fonte_certa` e
+    `renomear_fonte_descarta_a_busca_no_ar` (IDE); `o_painel_mostra_a_idade_da_busca`,
+    `auto_recarga_nao_amassa_edicao_do_autor`, `a_recarga_auto_preserva_o_ultimo_gesto`,
+    `gravar_na_origem_escreve_o_csv_e_limpa_o_temporario`, `gravar_recusa_sqlite_e_https`,
+    `gravar_recusa_o_cabecalho_que_nao_e_da_fonte` e `o_painel_nao_passa_da_caixa_com_muitas_colunas` (painel).
+    As mutações provaram uma a uma: chamar `aether_data::fonte` no quadro do aperto devolve linhas velhas como
+    novas; aplicar por índice de `sources` amassa a fonte errada; inverter `elapsed() >= ttl` tira o `obsoleta`;
+    tirar a comparação da estampa sobrescreve a linha editada; `copy` no lugar de `rename` deixa o
+    `.aether-tmp` sobrar na pasta; trocar os braços das recusas faz o sqlite prometer o que o REST não faz;
+    inverter a guarda do cabeçalho apaga a recusa; `max_height(f32::INFINITY)` devolve a janela crescendo um tique
+    por quadro (`713,7 → 803,7`); e o rolo `vertical` no lugar do `horizontal` devolve a janela a `1529` px de
+    largura. A mutação da idade, a primeira rodada, pegou um estouro de aritmética em `idade - prazo` antes da
+    sentença — por isso a segunda rodada (`idade >= u64::MAX`) é a que prova o defeito.
+11. **O exemplo publicado carrega o prazo:** `examples/loja/loja.aetherproj` ganhou `ttl: Some(30)` em
+    `fornecedores` (origem `sqlite:dados/loja.db#fornecedores`, que o `aether-data` lê de verdade), e
+    `o_exemplo_loja_busca_as_linhas_do_banco` agora exige o `Some(30)` — o manifesto do exemplo é o caso real que
+    a sonda e o `rodar.bat test` leem.
+
+**Entregável:** a fonte viva tem prazo e recarga automática que respeita a edição do autor, o aperto no botão
+grav a grade no CSV da origem com as três recusas de contrato, e o painel para de estourar a caixa que ele mesmo
+pede. Suites verdes: core 137, data 20, codegen 25, IDE 70, runtime 81, designer 11, inspector 6, widgets 15.
+
+**Nível de risco:** Médio. A escrita de volta toca arquivo do autor — por isso só no aperto, sem cópia, com
+escrita temporária + `rename` e guarda de cabeçalho; o `%VAR%` do REST continua sem tocar o manifesto nem o
+código gerado. Risco vivo: a geometria da coluna está provada em headless com a régua que mede o que aparece — a
+conferência na janela nativa continua pendente de a tela estar livre.
+
+**Fica para a Fase 29:** TTL no app gerado (o runtime reabrindo o conector sozinho), acessibilidade,
+empacotamento mobile, a página inicial no GitHub e a escrita de volta em SQLite/REST.
+
 ---
 
 ## 6. Matriz de Risco e Realismo
