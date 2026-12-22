@@ -518,12 +518,6 @@ impl AetherIde {
                     .map(|c| (c.nome.clone(), c.tipo.rotulo().to_string()))
                     .collect(),
                 linhas: fonte.linhas.len(),
-                grade: fonte
-                    .linhas
-                    .iter()
-                    .take(GRADE_LIMITE)
-                    .map(|l| l.iter().map(DataValue::texto_exibicao).collect())
-                    .collect(),
             });
         let snapshot = self.data_snapshot.clone();
         let liga = |fonte: &str, campo: Option<&str>| -> usize {
@@ -594,6 +588,9 @@ impl AetherIde {
                         );
                         let escolha = selecionada.clone();
                         egui::ScrollArea::vertical()
+                            // Sem salto próprio as duas áreas do painel dividem o mesmo id e
+                            // o mesmo estado: a roda sobre a grade mexia na lista.
+                            .id_salt(egui::Id::new("fontes_lista"))
                             .auto_shrink([false, true])
                             .max_height(300.0)
                             .show(ui, |ui| {
@@ -883,40 +880,66 @@ impl AetherIde {
                         if let Some(motivo) = self.conector_aviso(&nome_sel) {
                             panel::chip(ui, "origem não abre", Tone::Warn).on_hover_text(motivo);
                         }
-                        let fora = resumo.linhas.saturating_sub(resumo.grade.len());
-                        let dica = if fora > 0 {
-                            format!(
-                                "a grade traz os primeiros {GRADE_LIMITE} de {}; clique a linha \
-                                 para digitar nela",
-                                resumo.linhas
-                            )
+                        let dica = if resumo.linhas == 0 {
+                            "nada registrado ainda"
                         } else {
-                            "clique a linha para digitar nela — gravar escreve no projeto"
-                                .to_string()
+                            "clique a linha para digitar nela — gravar escreve no projeto; a grade \
+                             pinta só as linhas da tela e o resto vem rolando"
                         };
-                        panel::section(ui, "registros", Some(&dica));
+                        panel::section(ui, "registros", Some(dica));
                         let colunas = resumo.colunas.len().max(1) as f32;
-                        let sobra = (ui.available_width() - 34.0 - (colunas + 1.0) * 6.0).max(0.0);
+                        // Com mais linhas que a caixa cabe, a barra vertical come o canto
+                        // direito da grade: a régua desconta ela para a última coluna não
+                        // terminar embaixo do cursor.
+                        let altura = panel::LINE_H + 2.0;
+                        let barra = if resumo.linhas as f32 * altura > 220.0 {
+                            ui.spacing().scroll.allocated_width()
+                        } else {
+                            0.0
+                        };
+                        let sobra =
+                            (ui.available_width() - 34.0 - barra - (colunas + 1.0) * 6.0).max(0.0);
                         let largura = (sobra / colunas).clamp(56.0, 220.0);
                         let edicao = self.data_edit.clone();
+                        // O cabeçalho fica fora da área rolável: com a régua sempre à
+                        // vista, a linha de baixo continua se lendo pela coluna certa.
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 0.0);
+                            panel::cell(ui, "#", 34.0, true);
+                            for (coluna, _) in &resumo.colunas {
+                                panel::cell(ui, coluna, largura, true);
+                            }
+                        });
                         egui::ScrollArea::vertical()
+                            // O salto leva o nome da fonte: trocar de fonte devolve a grade ao
+                            // começo e a roda mexe nela, não no painel em volta.
+                            .id_salt(egui::Id::new(("grade_fontes", nome_sel.as_str())))
                             .auto_shrink([false, true])
                             .max_height(220.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 0.0);
-                                    panel::cell(ui, "#", 34.0, true);
-                                    for (coluna, _) in &resumo.colunas {
-                                        panel::cell(ui, coluna, largura, true);
-                                    }
-                                });
-                                if resumo.grade.is_empty() {
+                            .show_rows(ui, altura, resumo.linhas, |ui, visiveis| {
+                                if visiveis.is_empty() {
                                     panel::empty_state(
                                         ui,
                                         "Nenhum registro — + linha ou importar CSV.",
                                     );
+                                    return;
                                 }
-                                for (i, linha) in resumo.grade.iter().enumerate() {
+                                // Só o recorte vira texto: um projeto com 5.000 registros
+                                // pinta ~10 linhas por quadro, não 5.000.
+                                let pintadas: Vec<Vec<String>> = self
+                                    .project
+                                    .fonte(&nome_sel)
+                                    .map(|fonte| {
+                                        fonte.linhas[visiveis.clone()]
+                                            .iter()
+                                            .map(|l| {
+                                                l.iter().map(DataValue::texto_exibicao).collect()
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                for (folha, linha) in pintadas.iter().enumerate() {
+                                    let i = visiveis.start + folha;
                                     let editando = edicao
                                         .as_ref()
                                         .is_some_and(|(f, idx)| *idx == i && f == &nome_sel);
@@ -990,21 +1013,33 @@ impl AetherIde {
                                 "ligações quebradas",
                                 Some("clica na linha para selecionar o componente na tela"),
                             );
-                            for linha in &quebradas {
-                                let alvo = linha.flow.component.clone();
-                                let detalhe = format!(
-                                    "{}.{} · tela {}",
-                                    linha.flow.bind.fonte, linha.flow.bind.campo, linha.screen
-                                );
-                                let nome = if alvo.is_empty() {
-                                    "componente sem nome"
-                                } else {
-                                    &alvo
-                                };
-                                if panel::item(ui, nome, &detalhe, false).clicked() {
-                                    self.select_by_name(&alvo);
-                                }
-                            }
+                            // O achado também é lista: sem recorte, os 200 itens viravam 200
+                            // rótulos pintados em cada quadro. A caixa mostra cinco e o
+                            // resto vem rolando.
+                            let total = quebradas.len();
+                            egui::ScrollArea::vertical()
+                                .id_salt(egui::Id::new("ligacoes_quebradas"))
+                                .auto_shrink([false, true])
+                                .max_height(120.0)
+                                .show_rows(ui, panel::LINE_H + 2.0, total, |ui, visiveis| {
+                                    for linha in &quebradas[visiveis] {
+                                        let alvo = linha.flow.component.clone();
+                                        let detalhe = format!(
+                                            "{}.{} · tela {}",
+                                            linha.flow.bind.fonte,
+                                            linha.flow.bind.campo,
+                                            linha.screen
+                                        );
+                                        let nome = if alvo.is_empty() {
+                                            "componente sem nome"
+                                        } else {
+                                            &alvo
+                                        };
+                                        if panel::item(ui, nome, &detalhe, false).clicked() {
+                                            self.select_by_name(&alvo);
+                                        }
+                                    }
+                                });
                         }
                     });
                 });
@@ -1156,15 +1191,26 @@ mod tests {
                 app.quadro = quadro;
                 app.show_data_window(ctx);
             });
-            let janela = moldura_da_janela(&saida.shapes).expect("o painel não pintou a janela");
+            // O primeiro quadro de um Context novo só reserva as caixas, sem pintar
+            // nenhuma: a régua começa no quadro em que há janela e exige que ela apareça
+            // antes do quadro 3, senão não há o que medir.
+            let Some(janela) = moldura_da_janela(&saida.shapes) else {
+                assert!(quadro < 2, "o painel nunca pintou a janela");
+                continue;
+            };
             let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
                 b.union(caixa_do_painel(&forma.shape))
             });
             medidas.push((janela, borda));
         }
-        let (janela, borda) = medidas[5];
+        assert!(
+            medidas.len() >= 4,
+            "o painel pintou a janela em {} quadros de 6: a régua não tem o que medir",
+            medidas.len()
+        );
+        let (janela, borda) = medidas[medidas.len() - 1];
         assert!(borda.is_positive(), "o painel não pintou conteúdo");
-        for (quadro, (caixa, _)) in medidas.iter().enumerate().skip(2) {
+        for (quadro, (caixa, _)) in medidas.iter().enumerate().skip(1) {
             assert_eq!(
                 *caixa, janela,
                 "a janela mudou de tamanho sozinha no quadro {quadro}: {caixa:?} contra {janela:?}"
@@ -1182,6 +1228,176 @@ mod tests {
             borda.min.y >= janela.min.y - 1.0 && borda.max.y <= janela.max.y + 1.0,
             "o painel vazou pela borda: {borda:?} dentro de {janela:?}"
         );
+    }
+
+    /// A grade é virtualizada: com 5.000 registros ela pinta só as linhas da tela e o rolo
+    /// chega no último. O resumo antigo copiava os primeiros 40 para o painel, então o
+    /// resto dos registros não existia para o autor — nem rolando.
+    #[test]
+    fn a_grade_pinta_a_tela_e_chega_no_ultimo_registro() {
+        let mut app = painel_com_duas_fontes();
+        let fonte = app
+            .project
+            .fonte_mut("clientes")
+            .expect("a fonte do teste existe");
+        fonte.linhas.extend(
+            (1..=5_000i64).map(|i| vec![DataValue::Inteiro(i), DataValue::texto(&format!("r{i}"))]),
+        );
+
+        let ctx = egui::Context::default();
+        let mut entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut âncora = None;
+        let mut chegou = false;
+        for quadro in 0..10 {
+            entrada.events = Vec::new();
+            if let Some(ponto) = âncora {
+                entrada.events.push(egui::Event::PointerMoved(ponto));
+            }
+            if quadro >= 2 {
+                entrada.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40_000.0),
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                app.quadro = quadro;
+                app.show_data_window(ctx);
+            });
+            let marcadas = registros_da_grade(&saida.shapes);
+            if quadro == 1 {
+                âncora = marcadas
+                    .iter()
+                    .find(|(texto, _)| texto == "r1")
+                    .map(|(_, caixa)| caixa.center());
+            }
+            assert!(
+                marcadas.len() <= 20,
+                "a grade pintou {} de 5.000 registros no quadro {quadro}: ela não recorta a tela",
+                marcadas.len()
+            );
+            chegou |= marcadas.iter().any(|(texto, _)| texto == "r5000");
+        }
+        assert!(
+            âncora.is_some(),
+            "a grade não pintou o primeiro registro — sem âncora não há onde rolar"
+        );
+        assert!(
+            chegou,
+            "rolar sobre a grade nunca revelou o último registro de 5.000"
+        );
+    }
+
+    /// O quadro de ligações é lista como a grade: 200 achados se recortam na caixa, a
+    /// janela não cresce sozinha atrás deles e nada pinta fora dela.
+    #[test]
+    fn as_ligacoes_quebradas_se_recortam_na_caixa() {
+        let mut app = painel_com_duas_fontes();
+        app.data_refresh = u64::MAX; // o snapshot é do teste, não do documento
+        app.data_snapshot = (0..200)
+            .map(|i| BindRow {
+                screen: "TelaPrincipal".into(),
+                flow: aether_core::BindFlow {
+                    component: format!("Campo{i}"),
+                    bind: aether_core::DataBind {
+                        fonte: "clientes".into(),
+                        campo: "sumido".into(),
+                    },
+                },
+                quebrado: true,
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut medidas: Vec<(egui::Rect, egui::Rect, usize)> = Vec::new();
+        for quadro in 0..5 {
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                app.quadro = quadro;
+                app.show_data_window(ctx);
+            });
+            // Os primeiros quadros de um Context novo só reservam as caixas.
+            if let Some(caixa) = moldura_da_janela(&saida.shapes) {
+                let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
+                    b.union(caixa_do_painel(&forma.shape))
+                });
+                medidas.push((caixa, borda, nomes_pintados(&saida.shapes, "Campo").len()));
+            }
+        }
+        assert!(
+            medidas.len() >= 3,
+            "o painel pintou a janela em {} quadros de 5: a régua não tem o que medir",
+            medidas.len()
+        );
+        let (janela, _, pintadas) = medidas[medidas.len() - 1];
+        assert!(
+            pintadas > 0 && pintadas <= 12,
+            "o quadro de ligações pintou {pintadas} de 200 achados: não recorta a tela"
+        );
+        for (_, (caixa, borda, _)) in medidas.iter().enumerate().skip(1) {
+            assert_eq!(
+                *caixa, janela,
+                "a janela mudou de tamanho sozinha com 200 ligações: {caixa:?} contra {janela:?}"
+            );
+            assert!(
+                borda.max.y <= janela.max.y + 1.0 && borda.min.y >= janela.min.y - 1.0,
+                "o quadro vazou pela borda da janela: {borda:?} dentro de {janela:?}"
+            );
+        }
+    }
+
+    /// Os rótulos pintados que começam com `prefixo`.
+    fn nomes_pintados(formas: &[egui::epaint::ClippedShape], prefixo: &str) -> Vec<String> {
+        let mut achados = Vec::new();
+        for forma in formas {
+            textos_pintados(&forma.shape, &mut |texto, _| {
+                if texto.starts_with(prefixo) {
+                    achados.push(texto.to_string());
+                }
+            });
+        }
+        achados
+    }
+
+    /// Os rótulos `r<N>` que a grade mostrou, com a caixa de cada um.
+    fn registros_da_grade(formas: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        let mut achados = Vec::new();
+        for forma in formas {
+            textos_pintados(&forma.shape, &mut |texto, caixa| {
+                let corpo = texto.strip_prefix('r').unwrap_or("");
+                if !corpo.is_empty() && corpo.bytes().all(|b| b.is_ascii_digit()) {
+                    achados.push((texto.to_string(), *caixa));
+                }
+            });
+        }
+        achados
+    }
+
+    /// Percorre o texto pintado, descendo nas listas aninhadas.
+    fn textos_pintados(forma: &egui::Shape, visita: &mut impl FnMut(&str, &egui::Rect)) {
+        match forma {
+            egui::Shape::Text(t) => visita(
+                t.galley.text(),
+                &egui::Rect::from_min_size(t.pos, t.galley.size()),
+            ),
+            egui::Shape::Vec(lista) => {
+                for s in lista {
+                    textos_pintados(s, visita);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A Window é a maior caixa sem sombra do quadro.

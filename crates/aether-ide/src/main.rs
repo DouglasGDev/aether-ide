@@ -145,16 +145,13 @@ struct FontesUndo {
 }
 
 /// O que o painel Dados mostra da fonte escolhida, copiado para não prender o
-/// projeto enquanto os botões mexem nele.
+/// projeto enquanto os botões mexem nele. As linhas do registro ficam no projeto: a
+/// grade recorta só as visíveis, então nada é copiado duas vezes.
 #[derive(Clone)]
 struct FonteResumo {
     colunas: Vec<(String, String)>,
     linhas: usize,
-    grade: Vec<Vec<String>>,
 }
-
-/// Registros à vista no painel: a grade não pinta mil linhas por quadro.
-const GRADE_LIMITE: usize = 40;
 
 /// O que fazer com as ligações quando o painel Dados mexe no esquema.
 #[derive(Clone, Debug)]
