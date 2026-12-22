@@ -122,7 +122,8 @@ O vocabulário tem teste próprio em `panel.rs`: as medidas que a convenção pr
 (uma linha de seção, selo de 14 px, campo que não estoura a linha, contraste das
 pílulas, a linha de lista quadrada e a grade no prumo). Interação se testa batendo no
 widget de verdade — ver os cliques reais em
-[`panels/structure.rs`](../crates/aether-ide/src/panels/structure.rs), que usam
+[`panels/data.rs`](../crates/aether-ide/src/panels/data.rs) e em
+[`inspector.rs`](../crates/aether-inspector/src/inspector.rs), que usam
 `Event::PointerMoved`/`PointerButton` num `egui::Context` headless. Não vale
 reimplementar o layout no teste para afirmar algo sobre ele.
 
@@ -132,4 +133,29 @@ Geometria de janela se mede no que foi pintado: `FullOutput.shapes` traz as caix
 ([`panels/data.rs`](../crates/aether-ide/src/panels/data.rs)) roda seis quadros do
 painel headless e exige que a Window não mude de tamanho entre eles e que nada pinte
 por fora dela — a sombra da janela fica de fora da conta porque é desenhada fora de
-propósito.
+propósito. Contagem de linha se lê do **texto pintado** (`Text::visual_bounding_rect()`),
+não das caixas: um retângulo de `Shape::Rect` com `blur_width > 0` é a sombra, e ela fica
+de fora da medida de propósito.
+
+## Suspensa que escolhe
+
+Duas superfícies pedem uma lista nascida embaixo de um campo: o autocomplete de
+**classes** na aba Estilo e a busca de **coluna** num `ComboBox` ligado
+([`inspector.rs`](../crates/aether-ide/src/inspector.rs)). O egui não faz isso sozinho
+e as três regras abaixo vêm de defeito observado, não de gosto:
+
+- `popup_below_widget` devolve `None` para quem não abriu a suspensa. A lista precisa
+  de `memory.open_popup(id)` no mesmo quadro em que é montada e de `close_popup()` no
+  escolha — e `close_popup` só quando **a sua** está aberta (`is_popup_open(id)`),
+  senão ela fecha a suspensa de outro widget.
+- Com `PopupCloseBehavior::CloseOnClick` a lista morre no quadro do **aperto**, então o
+  escolha nunca existe. Use `IgnoreClicks` e feche você mesmo depois de escolher.
+- No quadro do aperto o egui já devolve o foco do campo. Quem monta a lista a partir de
+  `response.has_focus()` vê a lista esvaziar justo na hora de escolher — a lista vive
+  enquanto a suspensa está aberta, e o escolha pega em
+  `is_pointer_button_down_on()`, não em `clicked()`.
+
+Os testes `a_busca_de_coluna_filtra_e_escolhe` e
+`o_autocompletar_de_classe_surge_na_tela_e_escolhe` batem assim de verdade (mover →
+apertar → soltar) e ainda exigem um quadro parado depois: uma `Area` nova gasta o
+primeiro quadro medindo a si mesma, e a janela parada é o estado que o autor vê.

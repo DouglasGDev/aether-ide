@@ -840,6 +840,65 @@ legenda nele — prévia e app combinam nos dois lados.
 **Fica para a Fase 27:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada na grade e
 no quadro de ligações, caixa com busca digitada (filtro da coluna), acessibilidade e empacotamento mobile.
 
+### Fase 27 — Fonte viva: a grade que rola e a coluna achada digitando
+
+O que a Fase 26 deixou na lista — «lista virtualizada na grade e no quadro de ligações, caixa com busca digitada
+(filtro da coluna)» — era o resto do contrato de fonte de dados: o conector REST paginado da Fase 23 traz
+registros demais para a surface pintá-los todos, e o `DataField` de uma tabela importada não cabe num suspenso
+que se rola.
+
+1. **A grade lê o projeto, não uma cópia** (`panels/data.rs`): `FonteResumo.grade` e o `GRADE_LIMITE = 40`
+   morreram — o corte visível sai do `show_rows` e as células vêm de `project.fonte(nome).linhas[visiveis]`,
+   fatiadas e convertidas por `texto_exibicao` só para o trecho pintado. Um projeto com 5.000 registros pinta
+   ~10 linhas por quadro em vez de 5.000, e o último registro chega a ser visto: a sonda mede a roda e obtém
+   `r1 → r473 → r1266 → r2279 → r3442 → r4706 → r4991`.
+2. **O cabeçalho fica fora da área rolável** e a régua desconta `ui.spacing().scroll.allocated_width()` quando
+   há barra — com a barra dentro da caixa, a última coluna terminava embaixo do cursor.
+3. **Defeito real achado no caminho**: as duas áreas do painel não tinham `id_salt`, então as duas
+   `ScrollArea` dividiam o mesmo estado (`make_persistent_id(Id::new("scroll_area"))`) e a roda sobre a grade
+   mexia na **lista de fontes**. `id_salt("grade_fontes", nome)` e `id_salt("fontes_lista")` separam as duas;
+   o salto leva o nome da fonte, então trocar de fonte devolve a grade ao começo. Com o salto, o primeiro quadro
+   de um `Context` novo voltou a não pintar nada — a régua de geometria passou a começar no primeiro quadro em
+   que há janela pintada e exige que ela apareça antes do quadro 3.
+4. **O quadro de ligações quebradas também é lista** (200 itens): caixa de 120 px com `show_rows`, cinco linhas
+   à vista, o resto rolando; o dente mede `(janela, borda, pintadas)` por quadro pintado e exige
+   `0 < pintadas <= 12`, janela do mesmo tamanho em todos os quadros e a barra dentro da moldura.
+5. **A coluna se escolhe digitando** (`draw_data_bind`, `inspector.rs:828`): o `ComboBox` do `Campo` virou um
+   `TextEdit` cujo texto é filtro desubstring case-insensitive sobre as colunas da fonte, com a lista de
+   sugestões numa suspensa, Enter escolhendo quando sobra um acerto e o buffer voltando ao valor ligado quando o
+   cursor sai — texto torto que não virou escolha não deixa rastro no desenho.
+6. **A suspensa que nunca existia**: `popup_below_widget` do egui devolve `None` para quem não chamou
+   `open_popup` — nada no repositório chamava, então **o autocomplete de classes da aba Estilo estava escrito no
+   código e nunca apareceu na janela**, e é função que o README anuncia. As duas superfícies agora abrem e
+   fecham a suspensa explicitamente, e mais duas regras valem para as duas: o escolha pega em
+   `is_pointer_button_down_on()` e não em `clicked()`, porque no quadro do aperto o egui já devolveu o foco do
+   campo (`context.rs:1352-1355`) e a lista não estaria desenhada na soltura; e a lista se recalcula enquanto a
+   suspensa está aberta (`response.has_focus() || aberta`), senão ela fecha no próprio aperto que deveria
+   escolhê-la. O `PopupCloseBehavior` é `IgnoreClicks` com fechamento próprio — o `else if aberta` não toca na
+   suspensa de nenhum outro widget.
+7. **As porteiras:** `a_grade_pinta_a_tela_e_chega_no_ultimo_registro`, `as_ligacoes_quebradas_se_recortam_na_caixa`
+   (IDE), `a_busca_de_coluna_filtra_e_escolhe` e `o_autocompletar_de_classe_surge_na_tela_e_escolhe` (inspector).
+   Os dentes foram provados por mutação: voltar o corte para 40 linhas reproduz o registro inalcançável, tirar
+   `show_rows` devolve «200 de 200 achados», tirar o `.filter(...)` do filtro pinta `endereco` sob a busca `tel`,
+   comentar `open_popup` faz a lista sumir da janela e trocar `is_pointer_button_down_on()` por `clicked()` liga
+   a coluna errada (`id` no lugar de `telefone`).
+8. **Limite conhecido, registrado**: num projeto patológico (200 ligações quebradas **e** muitas colunas) o
+   painel ainda passa da caixa de 560 px pedida. O conserto estrutural é uma coluna de inspetor rolável com
+   altura limitada; a tentativa com `ui.available_height()` realimentou o layout e esticou a janela de
+   `579.1` para `607.7` px, então foi revertida — as porteiras ficaram em estabilidade e contenção, não em altura
+   absoluta.
+
+**Entregável:** a grade aguenta o registro que o conector traz, o autor acha a coluna digitando três letras, e o
+autocomplete de classes passa a existir na tela. Suites verdes: core 134, data 20, codegen 25, IDE 60,
+runtime 81, designer 11, inspector 6, widgets 15.
+
+**Nível de risco:** Baixo. Documento, codegen e runtime não mudaram; o que mudou é a surface do IDE e do
+inspetor. Risco vivo: a suspensa tem geometria provada em headless — a conferência na janela nativa continua
+pendente de a tela estar livre.
+
+**Fica para a Fase 28:** TTL e recarregar sozinho, escrita de volta no conector, coluna de inspetor com altura
+limitada, acessibilidade e empacotamento mobile.
+
 ---
 
 ## 6. Matriz de Risco e Realismo
