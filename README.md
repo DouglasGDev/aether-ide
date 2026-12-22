@@ -104,7 +104,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Fonte viva no painel: prazo (`ttl`) no manifesto, recarga automática quando o prazo vence, chip com a idade da leitura e a estampa que preserva a edição do autor — a recarga que não bate cala a voz em vez de amassar a grade | ✅ |
 | Gravar na origem: o aperto no botão passa a grade por cima do CSV que é a origem, com escrita temporária + `rename` para o arquivo nunca ficar pela metade; SQLite e REST recusam com nome próprio e o cabeçalho que não confere barra a escrita | ✅ |
 | Fonte viva no app gerado: o prazo do manifesto vale dentro do app — o runtime reabre o conector numa thread quando vence, o cursor segue o registro (não o índice) e a linha que chegou acorda o laço para pintar na hora, com a janela parada; origem fora do ar deixa as linhas como estavam, esquema que muda cala a fonte com o motivo na barra de status, registro em edição se cala uma volta só e `ttl: 0` é parada | ✅ |
-| Layout responsivo por flex, lista virtualizada no app, acessibilidade, empacotamento mobile | 🚧 pendente |
+| Lista virtualizada no app: o `ListView` ligado a uma fonte pinta só a fatia que cabe na caixa — 5.000 registros custam o mesmo quadro de dez, o índice da fonte é o que marca o cursor e o que fica na chave do glifo, e a roda e o clique medem a contagem sem materializar a coluna | ✅ |
+| Layout responsivo por flex, acessibilidade, empacotamento mobile, suspensa do `ComboBox` com teto e rolagem | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
 

@@ -1100,6 +1100,70 @@ conferência na janela nativa continua pendente de a tela estar livre.
 **Fica para a Fase 31.** Acessibilidade, empacotamento mobile, escrita de volta em SQLite/REST e a
 conferência na janela nativa.
 
+### Fase 31 — Lista virtualizada no app: só a fatia que cabe na caixa
+
+**O que era.** O `ListView` do app gerado desenhava a coluna inteira. `build_scene` chamava
+`dataset.textos(campo)` — um `Vec<String>` com o catálogo todo — e varria as linhas uma a uma: o
+`break` na borda de baixo parava a pintura, mas o `continue` das linhas de cima varria o catálogo
+inteiro a cada quadro. Com 5.000 registros e a janela parada, cada quadro pagava 5.000 `String` e uma
+varredura de 5.000 passos para desenhar dez linhas. A roda do mouse e o clique faziam a mesma conta só
+para saber até onde rolar e até onde escolher. No IDE a grade já era virtualizada desde a Fase 27
+(`ScrollArea::show_rows`); no app, não — e era a pendência que o README deixava em aberto.
+
+**O que foi feito.**
+
+1. `Dataset::textos_na_faixa(campo, de, ate)` recorta a coluna num intervalo de registros e
+   `Dataset::total_da_coluna(campo)` dá a contagem sem materializar texto. Coluna que não existe devolve
+   zero nas duas contas — é o que a pintura já mostrava vazio, e é assim que a caixa não ganha fundo
+   para rolar quando a ligação aponta para nada. `textos()` virou a fatia do catálogo inteiro, para a
+   suspensa do `ComboBox` continuar com uma só implementação.
+2. A pintura da lista sai da rolagem em vez de varrer do zero: `primeira = floor(rolagem /
+   LINHA_DA_LISTA)`, a fatia pede `ceil(altura_da_caixa / LINHA) + 2` registros e o laço continua
+   parando na borda de baixo, com o mesmo recorte por shader de antes. A geometria não mudou — o que
+   mudou é de onde ela começa.
+3. O índice pintado é o **da fonte**, não o da fatia. É ele que marca o cursor (`linha == marcada`) e o
+   que fica na chave do texto (`Clientes:row2500`) no atlas de glifos: renumerar a fatia faria o atlas
+   thrashar a cada quadro de rolagem e a faixa do registro atual cairia em outra linha.
+4. `contagem_da_caixa` e `opcao_da_caixa` no runtime: a roda e o hit-test do clique pedem a contagem, a
+   caixa fechada lê uma linha. `opcoes_da_caixa` (a coluna inteira) ficou só para a suspensa do
+   `ComboBox`, que é a única que ainda pinta todas as opções.
+5. Oito testes novos provam o recorte: `a_fatia_recorta_a_coluna_sem_renumerar` e
+   `a_contagem_da_coluna_ve_a_coluna_que_nao_existe` (data), `uma_lista_grande_pinta_so_a_fatia_que_cabe_na_caixa`,
+   `rolar_ate_o_meio_da_fonte_pinta_a_fatia_do_meio` e `a_coluna_que_nao_existe_deixa_a_lista_vazia`
+   (scene), `a_roda_e_o_clique_alcancam_um_registro_grande` (interact),
+   `a_contagem_e_a_opcao_da_caixa_leram_a_fatia_de_um_registro` (app) e
+   `a_sonda_de_catalogo_grande_alcanca_o_ultimo_registro` (probe, com 5.000 registros de ponta a ponta
+   pela sonda que o `rodar.bat validar` roda).
+
+**Onde o plano desviou.** O plano dizia só "lista virtualizada no app"; o que o código exigiu foi que o
+índice continuasse absoluto — a fatia recorta, não renumera. E a prova de mutação mentiu duas vezes no
+meio do caminho, e as duas vale registrar: (a) a primeira versão do teste de contagem aceitava
+`cabem + 2` e não pegava o `break` faltando, porque a fatia já limitava o pedido — fechar em `cabem + 1`
+pegou; (b) o harness de mutação restaurava o arquivo com `mv` e devolvia o mtime velho, então o cargo
+reusava o binário mutado e a rodada seguinte repetia a falha da anterior — desde então o harness confere
+se a mutação entrou (`grep` do substituto) e dá `touch` no arquivo depois de restaurar. A nona mutação
+(`opcao_da_caixa` sem a fatia) nem chegou a entrar: o padrão não casava porque a chamada está quebrada
+em três linhas.
+
+**Entregável.** Runtime: `Dataset::textos_na_faixa`/`total_da_coluna`, `contagem_da_caixa`/`opcao_da_caixa`,
+o braço do `ListView` em `scene.rs` e a roda e o clique em `interact.rs`. Nenhuma mudança de codegen nem
+de manifesto — o app gerado continua o mesmo desenho, só que agora escala. Suites verdes: core 137, data
+20, codegen 28 (+1 ignorado), IDE 71, runtime 102, designer 11, inspector 6, widgets 15; a sonda passa
+nos dois exemplos e os dois `examples/*_app` compilam.
+
+**Nível de risco: Baixo-Médio.** A geometria da linha não mudou (mesma `area_das_linhas`, mesmo `break`,
+mesmo recorte), então o pior defeito é uma linha a mais ou a menos na fatia — e as mutações provaram uma
+a uma: sem virtualizar (`textos_na_faixa(campo, 0, total)`) três testes caem, a fatia sempre do topo
+caem quatro, a faixa pelo índice da fatia e a chave pela fatia caem uma cada, tirar o corte da borda
+caem duas, a contagem sem conferir a coluna cai duas, a fatia com um registro a mais cai uma, a roda
+medindo os itens do desenho cai três e a caixa fechada sem fatia cai duas. A conferência na janela
+nativa continua pendente de a tela estar livre.
+
+**Fica para a Fase 32.** A suspensa do `ComboBox` ainda pinta a coluna inteira e não tem teto nem
+rolagem — `popup_rect` devolve `POPUP_ROW * items.len()`, então 5.000 opções fariam 140.000 px de
+suspensa e a roda não alcança (ela só rola `ScrollView` e `ListView`). Depois dela: acessibilidade,
+empacotamento mobile, escrita de volta em SQLite/REST e a conferência na janela nativa.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
