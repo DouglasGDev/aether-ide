@@ -5,9 +5,10 @@ use aether_core::{
     builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
     parse_class_list, supported_events_for,
 };
+use aether_widgets::panel::{self, Tone};
 use aether_widgets::ui::{
     ACCENT, BORDER, CANVAS, MUTED, SELECTED, SURFACE, TEXT, component_icon, component_name,
-    draw_style_swatch, paint_icon, paint_style_rect, section,
+    draw_style_swatch, paint_icon, paint_style_rect,
 };
 use egui::{Response, RichText, Ui};
 
@@ -98,18 +99,7 @@ impl ObjectInspector {
             self.draft = node.cloned();
         }
         let Some(draft) = &mut self.draft else {
-            ui.label(
-                RichText::new("Selecione um componente")
-                    .size(13.0)
-                    .color(TEXT),
-            );
-            ui.label(
-                RichText::new(
-                    "Escolha um item na estrutura ou na tela para ver suas propriedades.",
-                )
-                .size(12.0)
-                .color(MUTED),
-            );
+            panel::empty_state(ui, "Nada selecionado — escolha um item na tela.");
             return updates;
         };
         let mut changed = false;
@@ -148,36 +138,30 @@ impl ObjectInspector {
 
             match tab {
                 InspectorTab::Properties => {
-                    section(ui, "IDENTIDADE");
+                    panel::section(
+                        ui,
+                        "identidade",
+                        Some("o nome é o que aparece na estrutura; o identificador é fixo"),
+                    );
                     let label = field_label(ui, "Nome");
                     let name = draft.name.get_or_insert_with(String::new);
                     let response = text_field(ui, name, "name").labelled_by(label.id);
                     changed |= response.changed();
                     commit |= response.lost_focus();
-                    ui.horizontal(|ui| {
-                        field_label(ui, "Identificador");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("#{}", draft.id.0))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(MUTED),
-                            );
-                        });
-                    });
-                    let response = compact_row(ui, "Visível", 32.0, |ui| {
+                    panel::key_value(ui, "Identificador", &format!("#{}", draft.id.0));
+                    let response = panel::row(ui, "Visível", 32.0, |ui| {
                         ui.add_enabled(!is_root, egui::Checkbox::without_text(&mut draft.visible))
                     });
                     changed |= response.changed();
                     commit |= response.changed();
 
-                    section(ui, "GEOMETRIA");
+                    panel::section(
+                        ui,
+                        "geometria",
+                        Some("posição e tamanho em pixels da tela; os marcadores abaixo travam a distância até as bordas do pai"),
+                    );
                     if is_root {
-                        ui.label(
-                            RichText::new("A geometria da raiz é definida pela tela.")
-                                .size(12.0)
-                                .color(MUTED),
-                        );
+                        panel::empty_state(ui, "A raiz é a própria tela.");
                     } else {
                         draw_geometry(ui, draft, &mut changed, &mut commit);
                     }
@@ -198,13 +182,13 @@ impl ObjectInspector {
                         }
                     }
                     for (title, properties, empty_label) in [
-                        ("CONTEÚDO", content, "Sem propriedades de conteúdo."),
-                        ("ESTADO", state, "Sem propriedades de estado."),
-                        ("APARÊNCIA", appearance, "Sem propriedades de aparência."),
+                        ("conteúdo", content, "Nada aqui."),
+                        ("estado", state, "Nada aqui."),
+                        ("aparência", appearance, "Nada aqui."),
                     ] {
-                        section(ui, title);
+                        panel::section(ui, title, None);
                         if properties.is_empty() {
-                            ui.label(RichText::new(empty_label).size(12.0).color(MUTED));
+                            panel::empty_state(ui, empty_label);
                         }
                         for (key, mut value) in properties {
                             let immediate = matches!(
@@ -228,14 +212,22 @@ impl ObjectInspector {
                             }
                         }
                     }
-                    section(ui, "DADOS");
+                    panel::section(
+                        ui,
+                        "dados",
+                        Some("como DataSource + DataField no Delphi: o componente mostra o registro atual da fonte"),
+                    );
                     if draw_data_bind(ui, draft, &self.fontes) {
                         changed = true;
                         commit = true;
                     }
                 }
                 InspectorTab::Style => {
-                    section(ui, "CLASSES");
+                    panel::section(
+                        ui,
+                        "classes",
+                        Some("tokens separados por espaço, como no Tailwind; prefixos hover:, pressed:, focus: e disabled: criam variantes"),
+                    );
                     let mut text = format_class_list(&draft.classes);
                     let response = text_field(ui, &mut text, "classes").on_hover_text(
                         "Tokens separados por espaço, como no Tailwind: bg-blue-600 rounded-lg p-4. Prefixos hover:, pressed:, focus: e disabled: criam variantes.",
@@ -287,22 +279,21 @@ impl ObjectInspector {
                     }
                     let resolution = hints.resolver.resolve_node(draft);
                     if !resolution.unknown.is_empty() {
-                        ui.label(
-                            RichText::new(format!(
-                                "não reconhece: {}",
-                                resolution.unknown.join(", ")
-                            ))
-                            .size(11.0)
-                            .color(egui::Color32::from_rgb(206, 78, 64)),
-                        );
+                        panel::chip(
+                            ui,
+                            &panel::plural(
+                                resolution.unknown.len(),
+                                "token não reconhecido",
+                                "tokens não reconhecidos",
+                            ),
+                            Tone::Bad,
+                        )
+                        .on_hover_text(format!(
+                            "a cascata ignora: {}",
+                            resolution.unknown.join(", ")
+                        ));
                     }
                     if !hints.presets.is_empty() {
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new("Clique para aplicar uma classe nomeada:")
-                                .size(11.0)
-                                .color(MUTED),
-                        );
                         ui.horizontal_wrapped(|ui| {
                             for preset in &hints.presets {
                                 let used = draft
@@ -336,7 +327,11 @@ impl ObjectInspector {
                             }
                         });
                     }
-                    section(ui, "RESOLVIDO");
+                    panel::section(
+                        ui,
+                        "resolvido",
+                        Some("o estilo que resulta da cascata: tema + classes + estilo do componente"),
+                    );
                     let base = &resolution.state.base;
                     draw_style_swatch(ui, base, "Aa");
                     for (label, value) in [
@@ -373,19 +368,13 @@ impl ObjectInspector {
                         ),
                         ("opacidade", format!("{:.0}%", base.opacity * 100.0)),
                     ] {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(label).size(12.0).color(MUTED));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(value).monospace().size(11.0).color(TEXT),
-                                    );
-                                },
-                            );
-                        });
+                        panel::key_value(ui, label, &value);
                     }
-                    section(ui, "ESTADOS");
+                    panel::section(
+                        ui,
+                        "estados",
+                        Some("a roupa do componente em cada estado do mouse; \"herda\" usa a do estado normal"),
+                    );
                     for (label, variant) in [
                         ("normal", Variant::Base),
                         ("hover", Variant::Hover),
@@ -400,14 +389,14 @@ impl ObjectInspector {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.label(
-                                        RichText::new(if style == base {
-                                            "herda"
+                                    panel::chip(
+                                        ui,
+                                        if style == base { "herda" } else { "próprio" },
+                                        if style == base {
+                                            Tone::Neutral
                                         } else {
-                                            "próprio"
-                                        })
-                                        .size(11.0)
-                                        .color(if style == base { MUTED } else { ACCENT }),
+                                            Tone::Accent
+                                        },
                                     );
                                 },
                             );
@@ -415,13 +404,13 @@ impl ObjectInspector {
                     }
                 }
                 InspectorTab::Events => {
-                    section(ui, "VÍNCULOS");
+                    panel::section(
+                        ui,
+                        "vínculos",
+                        Some("o handler Rust chamado quando o evento dispara; o destino e o cursor vêm do desenho"),
+                    );
                     if draft.events.is_empty() {
-                        ui.label(
-                            RichText::new("Nenhum evento vinculado ainda.")
-                                .size(12.0)
-                                .color(MUTED),
-                        );
+                        panel::empty_state(ui, "Nenhum evento vinculado.");
                     }
                     let mut removed: Option<String> = None;
                     let mut navs: Vec<Option<NavTarget>> =
@@ -483,7 +472,11 @@ impl ObjectInspector {
                     }
 
                     ui.add_space(6.0);
-                    section(ui, "DISPONÍVEIS");
+                    panel::section(
+                        ui,
+                        "disponíveis",
+                        Some("duplo clique abre o handler Rust na janela de código — as funções são conectadas na geração"),
+                    );
                     for event in supported_events_for(&format!("{:?}", draft.component_type)) {
                         let bound = draft
                             .events
@@ -521,12 +514,7 @@ impl ObjectInspector {
                             pending_handler = Some((draft.id, (*event).to_string()));
                         }
                     }
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("As funções Rust serão conectadas na geração de código.")
-                            .size(11.0)
-                            .color(MUTED),
-                    );
+
                 }
             }
         });
@@ -596,41 +584,6 @@ fn multiline_field(ui: &mut Ui, text: &mut String, id: &str) -> Response {
             .text_color(TEXT)
             .background_color(SURFACE),
     )
-}
-
-fn compact_row(
-    ui: &mut Ui,
-    label: &str,
-    editor_width: f32,
-    editor: impl FnOnce(&mut Ui) -> Response,
-) -> Response {
-    ui.horizontal(|ui| {
-        let label_width =
-            (ui.available_width() - editor_width - ui.spacing().item_spacing.x).max(0.0);
-        let label_response = ui
-            .allocate_ui_with_layout(
-                egui::vec2(label_width, 28.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_width(label_width);
-                    ui.add(
-                        egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).truncate(),
-                    )
-                    .on_hover_text(label)
-                },
-            )
-            .inner;
-        ui.allocate_ui_with_layout(
-            egui::vec2(editor_width, 28.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_width(editor_width);
-                editor(ui).labelled_by(label_response.id)
-            },
-        )
-        .inner
-    })
-    .inner
 }
 
 fn read_only_field(ui: &mut Ui, text: &str) {
@@ -768,16 +721,16 @@ fn property_editor(
             };
             Some(field.labelled_by(label_response.id))
         }
-        PropertyValue::Number(number) => Some(compact_row(ui, &label, 88.0, |ui| {
+        PropertyValue::Number(number) => Some(panel::row(ui, &label, 88.0, |ui| {
             ui.add_sized(
                 [88.0, 28.0],
                 egui::DragValue::new(number).range(number_range(key)),
             )
         })),
-        PropertyValue::Boolean(value) => Some(compact_row(ui, &label, 32.0, |ui| {
+        PropertyValue::Boolean(value) => Some(panel::row(ui, &label, 32.0, |ui| {
             ui.add(egui::Checkbox::without_text(value))
         })),
-        PropertyValue::Color(color) => Some(compact_row(ui, &label, 120.0, |ui| {
+        PropertyValue::Color(color) => Some(panel::row(ui, &label, 120.0, |ui| {
             let mut rgba = color.to_rgba_bytes();
             let response = ui.color_edit_button_srgba_unmultiplied(&mut rgba);
             if response.changed() {
@@ -808,18 +761,13 @@ fn property_editor(
 /// no Delphi: a tela não guarda o valor, ela mostra o registro atual da fonte.
 fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource]) -> bool {
     if !aceita_ligacao(&draft.component_type) {
-        ui.label(
-            RichText::new("Este componente não mostra campos de uma fonte.")
-                .size(11.5)
-                .color(MUTED),
-        );
+        panel::empty_state(ui, "Este componente não mostra campos de fonte.");
         return false;
     }
     if fontes.is_empty() {
-        ui.label(
-            RichText::new("Nenhuma fonte no projeto — Projeto › Fontes de dados…")
-                .size(11.5)
-                .color(MUTED),
+        panel::empty_state(
+            ui,
+            "Nenhuma fonte no projeto — use Projeto › Fontes de dados.",
         );
         return false;
     }
