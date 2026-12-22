@@ -154,6 +154,42 @@ impl App {
     }
 }
 
+/// Altura de uma linha do ListView. Fixa, como no `TListBox` do Delphi: o que não
+/// cabe na caixa rola com a roda do mouse, em vez de espremer as linhas.
+pub const LINHA_DA_LISTA: f32 = 22.0;
+
+/// A fonte e a coluna que alimentam um componente de lista. `None` quando a ligação
+/// aponta para uma fonte que não está aberta — aí a lista vive dos itens do desenho.
+pub fn ligacao_da_lista<'a>(widget: &Widget, app: &'a App) -> Option<(&'a Dataset, String)> {
+    let (fonte, campo) = widget.bind.as_ref()?;
+    Some((app.fonte(fonte)?, campo.clone()))
+}
+
+/// As linhas que o ListView mostra agora: a coluna inteira da fonte ligada, ou os
+/// itens escritos no desenho.
+pub fn linhas_da_lista(widget: &Widget, app: &App) -> Vec<String> {
+    match ligacao_da_lista(widget, app) {
+        Some((dataset, campo)) => dataset.textos(&campo),
+        None => widget.props.items.clone(),
+    }
+}
+
+/// Clique numa linha de lista ligada: move o cursor da fonte, que é o que faz os
+/// outros componentes da tela acompanharem o registro — o efeito do DBGrid.
+/// Diz se o registro mudou, para o handler não rodar à toa em clique repetido.
+pub fn escolher_linha(widget: &Widget, app: &mut App, linha: usize) -> bool {
+    let Some((fonte, _)) = widget.bind.as_ref() else {
+        return false;
+    };
+    match app.fonte_mut(fonte) {
+        Some(dataset) if linha < dataset.total() && dataset.cursor() != linha => {
+            dataset.ir_para(linha);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// O que uma ligação resolveu no registro atual da fonte.
 struct Ligacao {
     nome: String,
@@ -324,6 +360,49 @@ mod tests {
         assert_eq!(app.checked("Pago"), Some(false));
         assert_eq!(app.value("Desconto"), Some(15.0));
         assert!(!app.fontes_mudaram(), "a mudança já foi consumida");
+    }
+
+    #[test]
+    fn a_lista_ligada_le_a_coluna_e_o_clique_move_o_cursor() {
+        let mut root = Widget::container("Painel");
+        root.children
+            .push(Widget::text("Cliente").bind("pedido", "cliente"));
+        root.children
+            .push(Widget::list_view("Clientes").bind("pedido", "cliente"));
+        let lista = &root.children[1];
+
+        let mut app = App::new(HashMap::new());
+        seed_state(&root, &mut app.state);
+        app.datasets.insert("pedido".into(), pedidos());
+        assert_eq!(linhas_da_lista(lista, &app), ["Ana", "Bruno"]);
+        app.aplicar_ligacoes(&root);
+        assert_eq!(app.text("Cliente"), Some("Ana"), "o cursor começa no 1º");
+
+        assert!(escolher_linha(lista, &mut app, 1));
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 1);
+        app.aplicar_ligacoes(&root);
+        assert_eq!(
+            app.text("Cliente"),
+            Some("Bruno"),
+            "clicar a linha troca o registro da tela inteira"
+        );
+
+        assert!(
+            !escolher_linha(lista, &mut app, 1),
+            "clique na linha atual não repete a ação"
+        );
+        assert!(
+            !escolher_linha(lista, &mut app, 9),
+            "linha fora da fonte não existe"
+        );
+
+        // Sem fonte, a lista vive dos itens escritos no desenho.
+        let solta = Widget::list_view("Cor").items(&["azul", "verde"]);
+        assert_eq!(linhas_da_lista(&solta, &app), ["azul", "verde"]);
+        assert!(
+            !escolher_linha(&solta, &mut app, 0),
+            "sem fonte não há cursor para mover"
+        );
     }
 
     #[test]

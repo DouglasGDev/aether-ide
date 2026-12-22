@@ -41,6 +41,27 @@ pub struct Interaction {
 /// Altura de linha da lista suspensa do ComboBox.
 pub const POPUP_ROW: f32 = 28.0;
 
+impl Interaction {
+    /// Quanto este componente já rolou, em pixels verticais.
+    pub fn rolagem(&self, index: usize) -> f32 {
+        self.scrolls
+            .iter()
+            .find(|(scroll_index, _)| *scroll_index == index)
+            .map_or(0.0, |(_, value)| *value)
+    }
+
+    fn andar(&mut self, index: usize, valor: f32) {
+        match self
+            .scrolls
+            .iter_mut()
+            .find(|(scroll_index, _)| *scroll_index == index)
+        {
+            Some(entry) => entry.1 = valor,
+            None => self.scrolls.push((index, valor)),
+        }
+    }
+}
+
 pub fn interactive(kind: WidgetKind) -> bool {
     matches!(
         kind,
@@ -174,14 +195,15 @@ pub fn pointer_up(
         return fired;
     }
     let widget = widgets[index];
-    let state = app.state.entry(widget.name.clone()).or_default();
     match widget.kind {
         WidgetKind::Button => fire(widget, EVENT_ON_CLICK, &mut fired, index),
         WidgetKind::CheckBox | WidgetKind::Switch => {
+            let state = app.state.entry(widget.name.clone()).or_default();
             state.checked = !state.checked;
             fire(widget, EVENT_ON_CHANGE, &mut fired, index);
         }
         WidgetKind::RadioButton => {
+            let state = app.state.entry(widget.name.clone()).or_default();
             if !state.checked {
                 state.checked = true;
                 fire(widget, EVENT_ON_CLICK, &mut fired, index);
@@ -190,12 +212,34 @@ pub fn pointer_up(
         }
         WidgetKind::ComboBox => {}
         WidgetKind::ListView => {
-            let rows = widget.props.items.len().max(1);
-            let row_height = rects[index].height / rows as f32;
-            let row = ((point.1 - rects[index].y) / row_height) as usize;
-            if row < widget.props.items.len() && row != state.selected {
-                state.selected = row;
-                fire(widget, EVENT_ON_CHANGE, &mut fired, index);
+            // Linha de altura fixa, deslocada pela rolagem: o clique acerta a linha
+            // que está na tela, não uma fatia elástica da caixa.
+            let linhas = crate::app::linhas_da_lista(widget, app);
+            let caixa = crate::scene::area_das_linhas(widget, rects[index]);
+            let fundo = (linhas.len() as f32 * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0);
+            let rolagem = inter.rolagem(index).min(fundo);
+            let altura = crate::app::LINHA_DA_LISTA;
+            let escolha = (point.1 - caixa.y + rolagem) / altura;
+            let linha = if escolha < 0.0 {
+                usize::MAX
+            } else {
+                escolha as usize
+            };
+            if linha < linhas.len() {
+                let mudou = if widget.bind.is_some() {
+                    crate::app::escolher_linha(widget, app, linha)
+                } else {
+                    let state = app.state.entry(widget.name.clone()).or_default();
+                    if state.selected == linha {
+                        false
+                    } else {
+                        state.selected = linha;
+                        true
+                    }
+                };
+                if mudou {
+                    fire(widget, EVENT_ON_CHANGE, &mut fired, index);
+                }
             }
         }
         _ => {}
@@ -241,13 +285,15 @@ pub fn pointer_move(
     fired
 }
 
-/// Roda do mouse: move o scroll do ScrollView mais profundo sob o cursor e dispara
-/// `onScroll` nele. `rects` são os retângulos sem scroll; o bool diz se algo deslocou.
+/// Roda do mouse: move o scroll do ScrollView — ou o deslocação das linhas de um
+/// ListView — mais profundo sob o cursor, e dispara `onScroll` nele. `rects` são os
+/// retângulos sem scroll; o bool diz se algo deslocou.
 pub fn wheel(
     inter: &mut Interaction,
     widgets: &[&Widget],
     rects: &[RectF],
     parents: &[usize],
+    app: &App,
     point: (f32, f32),
     delta: f32,
 ) -> (bool, Vec<Fired>) {
@@ -257,46 +303,43 @@ pub fn wheel(
         .enumerate()
         .rev()
         .find(|(index, widget)| {
-            widget.kind == WidgetKind::ScrollView && rects[*index].contains(point.0, point.1)
+            matches!(widget.kind, WidgetKind::ScrollView | WidgetKind::ListView)
+                && rects[*index].contains(point.0, point.1)
         })
         .map(|(index, _)| index);
     let Some(index) = target else {
         return (false, fired);
     };
-    let extent = widgets
-        .iter()
-        .enumerate()
-        .filter(|(child, _)| {
-            let mut cursor = parents[*child];
-            while cursor != usize::MAX {
-                if cursor == index {
-                    return true;
+    let max_scroll = if widgets[index].kind == WidgetKind::ListView {
+        // A lista não tem filhos para medir: o conteúdo são as linhas dela.
+        let linhas = crate::app::linhas_da_lista(widgets[index], app).len() as f32;
+        let caixa = crate::scene::area_das_linhas(widgets[index], rects[index]);
+        (linhas * crate::app::LINHA_DA_LISTA - caixa.height).max(0.0)
+    } else {
+        let extent = widgets
+            .iter()
+            .enumerate()
+            .filter(|(child, _)| {
+                let mut cursor = parents[*child];
+                while cursor != usize::MAX {
+                    if cursor == index {
+                        return true;
+                    }
+                    cursor = parents[cursor];
                 }
-                cursor = parents[cursor];
-            }
-            false
-        })
-        .map(|(child, _)| rects[child].bottom())
-        .fold(rects[index].y, f32::max)
-        - rects[index].y;
-    let max_scroll = (extent - rects[index].height).max(0.0);
-    let current = inter
-        .scrolls
-        .iter()
-        .find(|(scroll_index, _)| *scroll_index == index)
-        .map_or(0.0, |(_, value)| *value);
+                false
+            })
+            .map(|(child, _)| rects[child].bottom())
+            .fold(rects[index].y, f32::max)
+            - rects[index].y;
+        (extent - rects[index].height).max(0.0)
+    };
+    let current = inter.rolagem(index);
     let updated = (current + delta).clamp(0.0, max_scroll);
     if (updated - current).abs() <= f32::EPSILON {
         return (false, fired);
     }
-    match inter
-        .scrolls
-        .iter_mut()
-        .find(|(scroll_index, _)| *scroll_index == index)
-    {
-        Some(entry) => entry.1 = updated,
-        None => inter.scrolls.push((index, updated)),
-    }
+    inter.andar(index, updated);
     fire(widgets[index], EVENT_ON_SCROLL, &mut fired, index);
     (true, fired)
 }
@@ -494,6 +537,15 @@ mod tests {
     use std::collections::HashMap;
 
     fn noop_handler(_app: &mut App) {}
+
+    fn tres_clientes() -> crate::data::Dataset {
+        use aether_core::{DataValue, FieldType};
+        crate::data::Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .linha(vec![DataValue::texto("Ana")])
+            .linha(vec![DataValue::texto("Bruno")])
+            .linha(vec![DataValue::texto("Caio")])
+    }
 
     #[test]
     fn hit_test_prefers_child_over_parent() {
@@ -717,12 +769,43 @@ mod tests {
             RectF::new(0.0, 0.0, 100.0, 400.0),
         ];
         let mut inter = Interaction::default();
-        assert!(wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 60.0).0);
+        let app = App::new(HashMap::new());
+        assert!(
+            wheel(
+                &mut inter,
+                &flat,
+                &rects,
+                &parents,
+                &app,
+                (50.0, 50.0),
+                60.0
+            )
+            .0
+        );
         assert_eq!(inter.scrolls, vec![(1, 60.0)]);
         // Clampa no fim do conteúdo: extent 400, altura 100 → máximo 300.
-        assert!(wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 500.0).0);
+        assert!(
+            wheel(
+                &mut inter,
+                &flat,
+                &rects,
+                &parents,
+                &app,
+                (50.0, 50.0),
+                500.0
+            )
+            .0
+        );
         assert_eq!(inter.scrolls, vec![(1, 300.0)]);
-        let fora = wheel(&mut inter, &flat, &rects, &parents, (150.0, 50.0), 10.0);
+        let fora = wheel(
+            &mut inter,
+            &flat,
+            &rects,
+            &parents,
+            &app,
+            (150.0, 50.0),
+            10.0,
+        );
         assert!(!fora.0);
         assert!(fora.1.is_empty());
         let scrolled = crate::layout::apply_scroll(&rects, &parents, &inter.scrolls);
@@ -753,11 +836,20 @@ mod tests {
             RectF::new(0.0, 0.0, 100.0, 400.0),
         ];
         let mut inter = Interaction::default();
+        let app = App::new(HashMap::new());
         let solto = scroll_tree(false);
         let mut flat = Vec::new();
         crate::layout::flatten(&solto, &mut flat);
         let parents = crate::layout::parents_of(&solto);
-        let (moved, fired) = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0);
+        let (moved, fired) = wheel(
+            &mut inter,
+            &flat,
+            &rects,
+            &parents,
+            &app,
+            (50.0, 50.0),
+            40.0,
+        );
         assert!(moved);
         assert!(fired.is_empty());
 
@@ -766,7 +858,16 @@ mod tests {
         crate::layout::flatten(&vinculado, &mut flat);
         let parents = crate::layout::parents_of(&vinculado);
         let mut inter = Interaction::default();
-        let fired = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0).1;
+        let fired = wheel(
+            &mut inter,
+            &flat,
+            &rects,
+            &parents,
+            &app,
+            (50.0, 50.0),
+            40.0,
+        )
+        .1;
         assert_eq!(
             fired,
             vec![Fired {
@@ -776,13 +877,29 @@ mod tests {
         );
         // Até o fim do conteúdo (extent 400, altura 100 → máximo 300) ainda dispara.
         assert!(
-            wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 260.0)
-                .1
-                .len()
+            wheel(
+                &mut inter,
+                &flat,
+                &rects,
+                &parents,
+                &app,
+                (50.0, 50.0),
+                260.0
+            )
+            .1
+            .len()
                 == 1
         );
         // Passou do fim: não desloca, então nada dispara.
-        let parado = wheel(&mut inter, &flat, &rects, &parents, (50.0, 50.0), 40.0);
+        let parado = wheel(
+            &mut inter,
+            &flat,
+            &rects,
+            &parents,
+            &app,
+            (50.0, 50.0),
+            40.0,
+        );
         assert!(!parado.0);
         assert!(parado.1.is_empty());
     }
@@ -808,7 +925,18 @@ mod tests {
         ];
         let mut app = App::new(HashMap::new());
         let mut inter = Interaction::default();
-        assert!(wheel(&mut inter, &flat, &raw, &parents, (110.0, 45.0), 120.0).0);
+        assert!(
+            wheel(
+                &mut inter,
+                &flat,
+                &raw,
+                &parents,
+                &app,
+                (110.0, 45.0),
+                120.0
+            )
+            .0
+        );
         let scrolled = crate::layout::apply_scroll(&raw, &parents, &inter.scrolls);
         // Botão sobe para y=62..90 e fica clicável dentro da janela de 90px.
         assert_eq!(scrolled[2], RectF::new(10.0, 62.0, 180.0, 28.0));
@@ -823,6 +951,121 @@ mod tests {
         );
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].event, EVENT_ON_CLICK);
+    }
+
+    /// Clique na linha de uma lista ligada: move o cursor da fonte — o efeito DBGrid —
+    /// e dispara `onChange` só quando o registro mudou.
+    #[test]
+    fn clique_na_linha_move_o_cursor_da_fonte() {
+        let caixa = RectF::new(0.0, 0.0, 200.0, 90.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 200.0, 90.0)
+            .on_change(noop_handler)
+            .bind("pedido", "cliente");
+        let widgets = [&lista];
+        let rects = vec![caixa];
+        let parents = vec![usize::MAX];
+        let dentro = crate::scene::area_das_linhas(&lista, caixa);
+        let linha = |n: f32| dentro.y + (n + 0.5) * crate::app::LINHA_DA_LISTA;
+
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), tres_clientes());
+        let mut inter = Interaction::default();
+        let ponto = (10.0, linha(2.0));
+        pointer_down(&mut inter, &widgets, &rects, &mut app, ponto);
+        let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, ponto);
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 2);
+        assert_eq!(
+            fired,
+            vec![Fired {
+                widget: 0,
+                event: EVENT_ON_CHANGE
+            }]
+        );
+
+        pointer_down(&mut inter, &widgets, &rects, &mut app, ponto);
+        let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, ponto);
+        assert!(
+            fired.is_empty(),
+            "clicar o registro atual não repete a ação"
+        );
+
+        let vazio = (10.0, linha(3.0));
+        pointer_down(&mut inter, &widgets, &rects, &mut app, vazio);
+        let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, vazio);
+        assert!(
+            fired.is_empty(),
+            "depois da última linha não há o que escolher"
+        );
+        assert_eq!(app.fonte("pedido").unwrap().cursor(), 2);
+    }
+
+    /// A roda do mouse rola as linhas dentro da caixa, para no fim do conteúdo e a
+    /// escolha acompanha a rolagem.
+    #[test]
+    fn roda_do_mouse_rola_as_linhas_da_lista() {
+        let caixa = RectF::new(0.0, 0.0, 200.0, 90.0);
+        let nomes: Vec<String> = (0..12).map(|i| format!("linha {i}")).collect();
+        let itens: Vec<&str> = nomes.iter().map(String::as_str).collect();
+        let lista = Widget::list_view("Cor")
+            .rect(0.0, 0.0, 200.0, 90.0)
+            .on_change(noop_handler)
+            .items(&itens);
+        let widgets = [&lista];
+        let rects = vec![caixa];
+        let parents = vec![usize::MAX];
+        let app = App::new(HashMap::new());
+        let mut inter = Interaction::default();
+        assert!(
+            wheel(
+                &mut inter,
+                &widgets,
+                &rects,
+                &parents,
+                &app,
+                (10.0, 40.0),
+                40.0
+            )
+            .0
+        );
+        assert_eq!(inter.scrolls, vec![(0, 40.0)]);
+        // 12 linhas de 22px numa caixa de 90px: o fim da rolagem é 174.
+        assert!(
+            wheel(
+                &mut inter,
+                &widgets,
+                &rects,
+                &parents,
+                &app,
+                (10.0, 40.0),
+                500.0
+            )
+            .0
+        );
+        assert_eq!(inter.scrolls, vec![(0, 174.0)]);
+        assert!(
+            !wheel(
+                &mut inter,
+                &widgets,
+                &rects,
+                &parents,
+                &app,
+                (10.0, 40.0),
+                30.0
+            )
+            .0,
+            "passou do fim: nada se move"
+        );
+
+        // Depois de rolar, o clique pega a linha que está na tela.
+        let dentro = crate::scene::area_das_linhas(&lista, caixa);
+        let ponto = (10.0, dentro.y + crate::app::LINHA_DA_LISTA * 0.5);
+        let mut app = App::new(HashMap::new());
+        crate::app::seed_state(&lista, &mut app.state);
+        pointer_down(&mut inter, &widgets, &rects, &mut app, ponto);
+        let fired = pointer_up(&mut inter, &widgets, &rects, &parents, &mut app, ponto);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(app.selected("Cor"), Some(8));
     }
 
     #[test]

@@ -44,6 +44,16 @@ impl RectF {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
+
+    /// Parte comum de dois retângulos, ou `None` quando não se encostam. É como o
+    /// recorte de uma caixa dentro de outra: o filho nunca mostra além do pai.
+    pub fn intersection(&self, outro: &RectF) -> Option<RectF> {
+        let x = self.x.max(outro.x);
+        let y = self.y.max(outro.y);
+        let right = self.right().min(outro.right());
+        let bottom = self.bottom().min(outro.bottom());
+        (x < right && y < bottom).then_some(RectF::new(x, y, right - x, bottom - y))
+    }
 }
 
 impl From<aether_core::BoxF> for RectF {

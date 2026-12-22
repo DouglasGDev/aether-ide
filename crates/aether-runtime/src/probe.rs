@@ -290,6 +290,10 @@ impl Probe {
 
     pub fn pressionar(&mut self, widget: &str) -> &mut Self {
         let ponto = self.ponto(widget);
+        self.pressionar_em(ponto)
+    }
+
+    fn pressionar_em(&mut self, ponto: (f32, f32)) -> &mut Self {
         let flat = achatados(&self.root);
         let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
         let fired = interact::pointer_down(&mut self.inter, &flat, &rects, &mut self.app, ponto);
@@ -319,6 +323,38 @@ impl Probe {
         self.soltar(widget)
     }
 
+    /// As linhas que uma lista mostra na tela, na ordem de pintura — é o que prova que
+    /// o `ListView` está lendo a coluna da fonte, não os itens do desenho.
+    pub fn linhas(&self, widget: &str) -> Vec<String> {
+        self.cena()
+            .texts
+            .iter()
+            .filter(|spec| dono_do_texto(spec) == widget)
+            .map(|spec| spec.text.clone())
+            .collect()
+    }
+
+    /// O ponto da linha `n` de uma lista: altura fixa, a mesma conta da pintura.
+    fn ponto_da_linha(&self, widget: &str, linha: usize) -> Option<(f32, f32)> {
+        let flat = achatados(&self.root);
+        let index = flat.iter().position(|w| w.name == widget)?;
+        let caixa = self.retangulo(widget)?;
+        let dentro = crate::scene::area_das_linhas(flat[index], caixa);
+        Some((
+            dentro.x + 4.0,
+            dentro.y + (linha as f32 + 0.5) * crate::app::LINHA_DA_LISTA,
+        ))
+    }
+
+    /// Clique numa linha da lista, que é como se escolhe um registro no DBGrid.
+    pub fn clicar_linha(&mut self, widget: &str, linha: usize) -> &mut Self {
+        let Some(ponto) = self.ponto_da_linha(widget, linha) else {
+            return self;
+        };
+        self.pressionar_em(ponto);
+        self.soltar_em(ponto)
+    }
+
     /// Aperta e solta em outro ponto, como o arrasto do slider ou a seleção de texto.
     pub fn arrastar_ate(&mut self, widget: &str, ate: (f32, f32)) -> &mut Self {
         self.pressionar(widget);
@@ -335,7 +371,15 @@ impl Probe {
         let flat = achatados(&self.root);
         let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
         let pais = parents_of(&self.root);
-        let (_, fired) = interact::wheel(&mut self.inter, &flat, &rects, &pais, ponto, delta);
+        let (_, fired) = interact::wheel(
+            &mut self.inter,
+            &flat,
+            &rects,
+            &pais,
+            &self.app,
+            ponto,
+            delta,
+        );
         self.despachar(fired);
         self
     }
@@ -833,5 +877,56 @@ mod tests {
             !mesmo_rgb(fora_de_foco, amostra),
             "\"Dois\" sem foco não pode herdar a cor de foco: {fora_de_foco:?}"
         );
+    }
+
+    /// A tela do DBGrid: a lista ligada à coluna e um campo da mesma fonte.
+    fn tela_lista() -> (Widget, StyleContext) {
+        let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
+        root.children.push(
+            Widget::list_view("Clientes")
+                .rect(24.0, 40.0, 312.0, 44.0)
+                .bind("pedido", "cliente")
+                .on_change(|app| app.message("escolhi")),
+        );
+        root.children.push(
+            Widget::text("Cliente")
+                .rect(24.0, 130.0, 312.0, 24.0)
+                .bind("pedido", "cliente"),
+        );
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    fn sonda_lista() -> Probe {
+        Probe::projeto("Lista", &[("Lista", tela_lista)], vec![("pedido", fonte())])
+    }
+
+    #[test]
+    fn a_lista_da_sonda_le_a_fonte_e_o_clique_troca_o_registro() {
+        let mut probe = sonda_lista();
+        assert_eq!(probe.linhas("Clientes"), ["Ana", "Bruno"]);
+        assert_eq!(pintado(&probe, "Cliente").as_deref(), Some("Ana"));
+
+        probe.clicar_linha("Clientes", 1);
+        assert_eq!(probe.registro("pedido"), Some((2, 3)));
+        assert_eq!(
+            pintado(&probe, "Cliente").as_deref(),
+            Some("Bruno"),
+            "escolher a linha troca o registro da tela inteira"
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
+    #[test]
+    fn a_roda_na_tela_sobe_as_linhas_da_lista() {
+        let mut probe = sonda_lista();
+        probe.rodar("Clientes", 22.0);
+        assert_eq!(
+            probe.linhas("Clientes"),
+            ["Bruno", "Carla"],
+            "a lista rola por dentro da caixa"
+        );
+        // Rolada, a primeira linha da tela é a segunda da fonte.
+        probe.clicar_linha("Clientes", 0);
+        assert_eq!(probe.registro("pedido"), Some((2, 3)));
     }
 }

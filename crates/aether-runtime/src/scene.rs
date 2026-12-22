@@ -148,6 +148,13 @@ fn circle(rect: RectF, style: &ResolvedStyle, fill: [f32; 4]) -> Quad {
     }
 }
 
+/// Área onde as linhas de um ListView entram, medida pelo estilo do componente. É a
+/// mesma conta que a pintura faz, para a roda do mouse rolar exatamente até o fim.
+pub fn area_das_linhas(widget: &Widget, rect: RectF) -> RectF {
+    let style = widget.style_for(!widget.props.enabled, false, false, false);
+    content(rect, &style.padding)
+}
+
 /// Área de conteúdo: o retângulo menos o padding do estilo.
 fn content(rect: RectF, padding: &Edges) -> RectF {
     RectF::new(
@@ -436,38 +443,49 @@ fn build_scene(
         }
         WidgetKind::ListView => {
             scene.quads.push(frame(rect, style));
-            let rows = widget.props.items.len();
-            if rows > 0 {
-                let row_height = rect.height / rows as f32;
-                let selected = state.map_or(0, |s| s.selected);
-                let inner = content(rect, pad);
-                for (row, item) in widget.props.items.iter().enumerate() {
-                    let row_rect = RectF::new(
-                        inner.x,
-                        rect.y + pad.top + row as f32 * row_height,
-                        inner.width,
-                        row_height,
-                    );
-                    if row == selected {
-                        scene.quads.push(quad(row_rect, faint(accent, TINT)));
-                    }
-                    scene.texts.push(text_of(
-                        widget,
-                        &format!("row{row}"),
-                        RectF::new(
-                            row_rect.x + 4.0,
-                            row_rect.y,
-                            (row_rect.width - 8.0).max(1.0),
-                            row_rect.height,
-                        ),
-                        item.clone(),
-                        style,
-                        foreground,
-                        false,
-                        false,
-                        None,
-                    ));
+            let inner = content(rect, pad);
+            // Ligado a uma fonte, o ListView mostra a coluna inteira e marca o cursor
+            // do registro: a lista e os campos da tela acompanham um ao outro sem
+            // ninguém sincronizar. Sem fonte aberta, são os itens do desenho.
+            let ligada = crate::app::ligacao_da_lista(widget, app);
+            let linhas: Vec<String> = match &ligada {
+                Some((dataset, campo)) => dataset.textos(campo),
+                None => widget.props.items.clone(),
+            };
+            let marcada = match &ligada {
+                Some((dataset, _)) => dataset.cursor(),
+                None => state.map_or(0, |s| s.selected),
+            };
+            let fundo = (linhas.len() as f32 * crate::app::LINHA_DA_LISTA - inner.height).max(0.0);
+            let rolagem = inter.rolagem(index).min(fundo);
+            for (linha, item) in linhas.iter().enumerate() {
+                let y = inner.y + linha as f32 * crate::app::LINHA_DA_LISTA - rolagem;
+                if y >= inner.bottom() {
+                    break;
                 }
+                if y + crate::app::LINHA_DA_LISTA <= inner.y {
+                    continue;
+                }
+                let row_rect = RectF::new(inner.x, y, inner.width, crate::app::LINHA_DA_LISTA);
+                if linha == marcada {
+                    scene.quads.push(quad(row_rect, faint(accent, TINT)));
+                }
+                scene.texts.push(text_of(
+                    widget,
+                    &format!("row{linha}"),
+                    RectF::new(
+                        row_rect.x + 4.0,
+                        row_rect.y,
+                        (row_rect.width - 8.0).max(1.0),
+                        row_rect.height,
+                    ),
+                    item.clone(),
+                    style,
+                    foreground,
+                    false,
+                    false,
+                    None,
+                ));
             }
         }
         WidgetKind::ProgressBar => {
@@ -554,8 +572,17 @@ fn walk(
     clip: Option<RectF>,
 ) -> usize {
     build_scene(scene, widget, index, rects[index], app, inter);
-    scene.quad_clips.resize(scene.quads.len(), clip);
-    scene.text_clips.resize(scene.texts.len(), clip);
+    // O ListView rola por dentro da caixa, então a própria caixa corta as linhas.
+    let recorte = if widget.kind == WidgetKind::ListView {
+        Some(match clip {
+            Some(antes) => antes.intersection(&rects[index]).unwrap_or(rects[index]),
+            None => rects[index],
+        })
+    } else {
+        clip
+    };
+    scene.quad_clips.resize(scene.quads.len(), recorte);
+    scene.text_clips.resize(scene.texts.len(), recorte);
     let mut cursor = index + 1;
     for child in &widget.children {
         let child_clip = if widget.kind == WidgetKind::ScrollView {
@@ -671,6 +698,91 @@ mod tests {
         assert_eq!(scene.texts.len(), 1);
         assert_eq!(scene.texts[0].text, "digite");
         assert!(scene.texts[0].color[3] < 1.0);
+    }
+
+    fn clientes() -> crate::data::Dataset {
+        use aether_core::{DataValue, FieldType};
+        crate::data::Dataset::novo("cliente")
+            .coluna("nome", FieldType::Texto)
+            .linha(vec![DataValue::texto("Ana")])
+            .linha(vec![DataValue::texto("Bruno")])
+            .linha(vec![DataValue::texto("Caio")])
+    }
+
+    /// Uma lista ligada pinta a coluna inteira da fonte e marca o registro atual —
+    /// o efeito DBGrid, sem ninguém sincronizar estado.
+    #[test]
+    fn a_lista_ligada_pinta_a_coluna_e_marca_o_cursor() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 90.0);
+        let lista = Widget::list_view("Clientes")
+            .rect(0.0, 0.0, 160.0, 90.0)
+            .bind("cliente", "nome");
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes());
+        app.fonte_mut("cliente").unwrap().ir_para(1);
+        let mut scene = Scene::default();
+        build_scene(&mut scene, &lista, 0, caixa, &app, &Interaction::default());
+        let linhas: Vec<&str> = scene.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(linhas, ["Ana", "Bruno", "Caio"]);
+        let dentro = area_das_linhas(&lista, caixa);
+        // quads: moldura da caixa + faixa do registro marcado.
+        assert_eq!(scene.quads.len(), 2);
+        assert_eq!(scene.quads[1].rect.y, dentro.y + crate::app::LINHA_DA_LISTA);
+    }
+
+    /// Sem fonte aberta, a lista é a dos itens do desenho e a faixa segue o `selected`.
+    #[test]
+    fn a_lista_solta_usa_os_itens_do_desenho() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 90.0);
+        let lista = Widget::list_view("Cor")
+            .rect(0.0, 0.0, 160.0, 90.0)
+            .items(&["vermelho", "azul"]);
+        let mut app = App::new(std::collections::HashMap::new());
+        crate::app::seed_state(&lista, &mut app.state);
+        app.set_selected("Cor", 1);
+        let mut scene = Scene::default();
+        build_scene(&mut scene, &lista, 0, caixa, &app, &Interaction::default());
+        let linhas: Vec<&str> = scene.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(linhas, ["vermelho", "azul"]);
+        assert_eq!(
+            scene.quads[1].rect.y,
+            area_das_linhas(&lista, caixa).y + crate::app::LINHA_DA_LISTA
+        );
+    }
+
+    /// A linha que sai pela caixa não é desenhada: a lista rola por dentro dela.
+    #[test]
+    fn rolar_a_lista_empurra_as_linhas_e_corta_fora_da_caixa() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 90.0);
+        let nomes: Vec<String> = (0..12).map(|i| format!("linha {i}")).collect();
+        let itens: Vec<&str> = nomes.iter().map(String::as_str).collect();
+        let lista = Widget::list_view("Cor")
+            .rect(0.0, 0.0, 160.0, 90.0)
+            .items(&itens);
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 400.0)
+            .children(vec![lista]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let app = App::new(std::collections::HashMap::new());
+        let mut inter = Interaction::default();
+        inter.scrolls.push((1, 44.0));
+        let scene = build(
+            &root,
+            &flat,
+            &[RectF::new(0.0, 0.0, 400.0, 400.0), caixa],
+            &app,
+            &inter,
+        );
+        assert_eq!(
+            scene.texts[0].text, "linha 2",
+            "duas linhas de 22px subiram do topo"
+        );
+        assert_eq!(scene.texts[0].rect.y, area_das_linhas(flat[1], caixa).y);
+        assert!(
+            scene.text_clips.iter().all(|c| *c == Some(caixa)),
+            "nenhuma linha pinta fora da caixa"
+        );
     }
 
     #[test]

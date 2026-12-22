@@ -337,6 +337,22 @@ impl Dataset {
     pub fn colunas(&self) -> Vec<String> {
         self.campos.iter().map(|(n, _)| n.clone()).collect()
     }
+
+    /// O texto de uma coluna inteira, registro por registro — é a lista que um
+    /// `ListView` ligado mostra. Coluna que não existe devolve lista vazia.
+    pub fn textos(&self, campo: &str) -> Vec<String> {
+        let Some(posicao) = self.campos.iter().position(|(n, _)| n == campo) else {
+            return Vec::new();
+        };
+        self.linhas
+            .iter()
+            .map(|l| {
+                l.get(posicao)
+                    .map(DataValue::texto_exibicao)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
