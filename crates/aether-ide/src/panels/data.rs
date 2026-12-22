@@ -67,6 +67,9 @@ impl AetherIde {
             return;
         };
         self.project.sources = undo.sources;
+        // Desfazer devolve as linhas de antes, e o retrato volta junto: sem isto a
+        // recarga automática leria o próprio desfazer como «edição do autor» e se calaria.
+        self.semear_estampas();
         for (screen, id, antes) in undo.binds {
             let raiz = if screen == self.screen_active {
                 Some(&mut self.doc.root)
@@ -173,6 +176,17 @@ impl AetherIde {
         if let Some(fonte) = self.project.fonte_mut(de) {
             fonte.nome = para.clone();
         }
+        // O retrato e a idade são do que a fonte já viveu, não do nome: renomear não
+        // apaga o que se sabe sobre ela — nem a recarga que já se calou.
+        if let Some(estampa) = self.fonte_estampa.remove(de) {
+            self.fonte_estampa.insert(para.clone(), estampa);
+        }
+        if let Some(lida) = self.fonte_lida_em.remove(de) {
+            self.fonte_lida_em.insert(para.clone(), lida);
+        }
+        if self.fonte_recusada.remove(de) {
+            self.fonte_recusada.insert(para.clone());
+        }
         let tocados = self.religar(&Religar::Fonte {
             de: de.to_string(),
             para: para.clone(),
@@ -185,6 +199,9 @@ impl AetherIde {
     pub(crate) fn excluir_fonte(&mut self, nome: &str) {
         self.touch_fontes();
         self.project.sources.retain(|fonte| fonte.nome != nome);
+        self.fonte_estampa.remove(nome);
+        self.fonte_lida_em.remove(nome);
+        self.fonte_recusada.remove(nome);
         let tocados = self.religar(&Religar::SoltarFonte {
             de: nome.to_string(),
         });
@@ -214,12 +231,17 @@ impl AetherIde {
         fonte.origem = Some(format!("csv:{}", caminho.trim()));
         let (colunas, linhas) = (fonte.campos.len(), fonte.linhas.len());
         let origem = fonte.origem.clone().unwrap_or_default();
+        let estampa = estampa_da_fonte(&fonte);
         self.touch_fontes();
         if let Some(alvo) = self.project.fonte_mut(nome) {
             alvo.campos = fonte.campos;
             alvo.linhas = fonte.linhas;
             alvo.origem = fonte.origem;
         }
+        // Importar é gesto deliberado do autor: o retrato passa a ser o CSV que ele
+        // trouxe, e a recarga automática volta a ter com o que comparar.
+        self.fonte_estampa.insert(nome.to_string(), estampa);
+        self.fonte_recusada.remove(nome);
         // O campo de origem é o retrato da fonte: se ele ficou com o texto antigo,
         // "ligar" em seguida gravaria o conector que o CSV já tinha trocado.
         if self.data_origem_de == nome {
@@ -290,9 +312,23 @@ impl AetherIde {
             .then(|| format!("{arquivo} não está no disco"))
     }
 
-    /// Abre o conector agora: esquema e linhas da origem entram no desenho, com
-    /// desfazer. Se a origem não abre, nada é apagado e o erro aparece por extenso.
+    /// O botão do autor: a leitura sai da thread da janela e as linhas entram no
+    /// desenho quando chegam. É o mesmo caminho da recarga do prazo, com `auto` falso
+    /// para que o gesto entre no desfazer e marque o projeto como não salvo.
     pub(crate) fn buscar_linhas(&mut self, nome: &str) {
+        self.disparar_busca(nome, false);
+    }
+
+    /// Abre o conector numa thread. Uma busca por vez: fila só serviria para engolir o
+    /// que o autor já substituiu, e o prazo recarrega sozinho no tique seguinte.
+    ///
+    /// `auto` é o prazo vencendo. Essa recarga não é gesto do autor, então não entra no
+    /// desfazer nem marca o projeto como não salvo — o manifesto é a reserva que o app
+    /// gerado abre, e salvar é decisão de quem escreve.
+    pub(crate) fn disparar_busca(&mut self, nome: &str, auto: bool) {
+        if self.fonte_em_voo.is_some() {
+            return;
+        }
         let Some(origem) = self
             .project
             .fonte(nome)
@@ -302,32 +338,209 @@ impl AetherIde {
             return;
         };
         let base = self.project_folder();
-        match aether_data::fonte(nome, &origem, &base) {
-            Ok(dados) => {
-                let (colunas, linhas) = (dados.campos.len(), dados.linhas.len());
-                if self.project.fonte(nome).is_none() {
-                    self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
-                    return;
-                }
-                self.touch_fontes();
-                let alvo = self
-                    .project
-                    .fonte_mut(nome)
-                    .expect("a fonte foi conferida acima");
-                alvo.campos = dados.campos;
-                alvo.linhas = dados.linhas;
-                self.data_feed = Some((
-                    true,
-                    format!("{colunas} colunas · {linhas} linhas de {origem}"),
-                ));
-                self.message = format!(
-                    "{nome}: {colunas} colunas e {linhas} linhas do conector · Ctrl+S salva"
-                );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (em_arquivo, origem_em_arquivo) = (nome.to_string(), origem.clone());
+        std::thread::spawn(move || {
+            let resultado = aether_data::fonte(&em_arquivo, &origem_em_arquivo, &base);
+            // Se o painel fechou a janela, o receptor morreu: o retorno não tem para onde
+            // ir e `let _` é o silêncio certo, não um erro a reportar.
+            let _ = tx.send(RetornoBusca {
+                nome: em_arquivo,
+                origem: origem_em_arquivo,
+                auto,
+                resultado,
+            });
+        });
+        self.fonte_em_voo = Some((nome.to_string(), origem));
+        self.fonte_rx = Some(rx);
+        self.fonte_lida_em
+            .insert(nome.to_string(), std::time::Instant::now());
+        self.data_refresh = 0;
+        if auto {
+            self.message = format!("{nome}: recarregando do conector…");
+        } else {
+            // O gesto do autor é imediato no painel; o desfazer só nasce se a leitura
+            // entregar algo — busca que não abre não deixa nada para desfazer.
+            self.data_feed = Some((true, "lendo a origem…".into()));
+        }
+    }
+
+    /// Colhe o que a thread devolveu. Chamado no topo de `update`, ao lado de
+    /// `poll_run`: o IDE não tem outro trabalho adiado por quadro.
+    pub(crate) fn poll_fontes(&mut self) {
+        let Some(rx) = self.fonte_rx.take() else {
+            return;
+        };
+        let mut retornos = Vec::new();
+        while let Ok(retorno) = rx.try_recv() {
+            retornos.push(retorno);
+        }
+        if retornos.is_empty() {
+            // A thread ainda trabalha: o canal fica até o retorno chegar.
+            self.fonte_rx = Some(rx);
+            return;
+        }
+        for retorno in retornos {
+            self.aplicar_busca(retorno);
+        }
+    }
+
+    /// Deposita o que a busca devolveu na fonte, se ela ainda é a mesma fonte.
+    fn aplicar_busca(&mut self, retorno: RetornoBusca) {
+        let RetornoBusca {
+            nome,
+            origem,
+            auto,
+            resultado,
+        } = retorno;
+        self.fonte_em_voo = None;
+        let dados = match resultado {
+            Ok(dados) => dados,
+            Err(erro) => {
+                // Nenhum dado é apagado — o desenho fica como estava. A tentativa entra no
+                // relógio para o prazo voltar a vencer só depois do prazo inteiro: uma
+                // origem fora do ar não pode virar leitura a cada 250 ms.
+                self.fonte_lida_em
+                    .insert(nome.clone(), std::time::Instant::now());
+                self.data_feed = Some((false, erro.clone()));
+                self.message =
+                    format!("{nome}: a origem não abriu — {erro}. O desenho ficou como estava");
+                return;
             }
-            Err(error) => {
-                self.data_feed = Some((false, error));
-                self.message = format!("{nome}: a origem não abriu — o desenho ficou como estava");
-            }
+        };
+        // A fonte pode ter sido renomeada, apagada ou religada enquanto a rede trabalhava.
+        let Some(fonte) = self.project.fonte(&nome) else {
+            self.fonte_estampa.remove(&nome);
+            self.fonte_lida_em.remove(&nome);
+            self.fonte_recusada.remove(&nome);
+            return;
+        };
+        if fonte.origem.as_deref() != Some(origem.as_str()) {
+            return;
+        }
+        let estampa = estampa_da_fonte(&dados);
+        // Recarga automática não passa por cima do que o autor escreveu na grade: a
+        // estampa é a prova de que as linhas ainda são as que o conector entregou.
+        if auto
+            && self
+                .fonte_estampa
+                .get(&nome)
+                .is_some_and(|anterior| anterior != &estampa)
+        {
+            self.fonte_recusada.insert(nome.clone());
+            self.message = format!(
+                "{nome}: o conector mudou, mas sua grade tem edições — o aperto no botão é que passa por cima"
+            );
+            return;
+        }
+        let (colunas, linhas) = (dados.campos.len(), dados.linhas.len());
+        // Uma linha em edição numa fonte que encolheu aponta para o vazio.
+        if self
+            .data_edit
+            .as_ref()
+            .is_some_and(|(em_edicao, indice)| em_edicao == &nome && *indice >= linhas)
+        {
+            self.data_edit = None;
+            self.data_edit_row.clear();
+        }
+        // O gesto do autor entra no desfazer e marca o projeto como não salvo. A
+        // recarga automática não: ela não é gesto, e o desfazer de um nível só seria
+        // evitado pela própria recarga.
+        if !auto {
+            self.touch_fontes();
+        }
+        let alvo = self
+            .project
+            .fonte_mut(&nome)
+            .expect("a fonte foi conferida acima");
+        alvo.campos = dados.campos;
+        alvo.linhas = dados.linhas;
+        self.fonte_estampa.insert(nome.clone(), estampa);
+        self.fonte_lida_em
+            .insert(nome.clone(), std::time::Instant::now());
+        // O aperto no botão é o autor dizendo «passa por cima»: o silêncio da recarga
+        // automática acaba aqui.
+        self.fonte_recusada.remove(&nome);
+        self.data_refresh = 0;
+        if auto {
+            self.message =
+                format!("{nome}: recarregado · {colunas} colunas e {linhas} linhas do conector");
+        } else {
+            self.data_feed = Some((
+                true,
+                format!("{colunas} colunas · {linhas} linhas de {origem}"),
+            ));
+            self.message =
+                format!("{nome}: {colunas} colunas e {linhas} linhas do conector · Ctrl+S salva");
+        }
+    }
+
+    /// Recarrega a fonte na frente do painel quando o prazo venceu. Só ela: recarregar o
+    /// projeto inteiro a cada tique seria ler o disco sem ninguém pedindo.
+    pub(crate) fn regar_vencidas(&mut self) {
+        if !self.auto_busca || !self.data_window {
+            return;
+        }
+        let Some(nome) = self.data_selected.clone() else {
+            return;
+        };
+        if self.fonte_recusada.contains(&nome) {
+            // A recarga se calou nesta fonte: só o aperto no botão a religa.
+            return;
+        }
+        let Some(prazo) = self.project.fonte(&nome).and_then(DataSource::prazo) else {
+            return;
+        };
+        let venceu = self
+            .fonte_lida_em
+            .get(&nome)
+            .is_none_or(|lida| lida.elapsed().as_secs() >= u64::from(prazo));
+        if venceu {
+            self.disparar_busca(&nome, true);
+        }
+    }
+
+    /// Quanto tempo a janela parada pode dormir sem mentir. O teto de 1 s é o piso da
+    /// honestidade da idade pintada; o piso de 250 ms é o teto da CPU.
+    pub(crate) fn proxima_recarga(&self) -> Option<std::time::Duration> {
+        if self.fonte_em_voo.is_some() {
+            // A thread não acorda a janela: um tique curto até o retorno chegar.
+            return Some(std::time::Duration::from_millis(250));
+        }
+        if !self.data_window || !self.auto_busca {
+            return None;
+        }
+        let nome = self.data_selected.as_deref()?;
+        if self.fonte_recusada.contains(nome) {
+            return None;
+        }
+        let fonte = self.project.fonte(nome)?;
+        if !fonte.viva() {
+            return None;
+        }
+        let prazo = u64::from(fonte.prazo()?);
+        let idade = self.fonte_lida_em.get(nome)?.elapsed().as_secs();
+        let faltam = prazo.saturating_sub(idade);
+        Some(std::time::Duration::from_millis(if faltam == 0 {
+            250
+        } else {
+            (faltam * 1_000).clamp(250, 1_000)
+        }))
+    }
+
+    /// Ao trocar de projeto o que estava em voo é de outro projeto: descarta, apaga as
+    /// idades e semeia a estampa das linhas do manifesto. A estampa é o retrato de
+    /// partida — sem ela a recarga automática não tem como saber se a grade ainda é a do
+    /// conector ou se o autor escreveu nela.
+    pub(crate) fn semear_estampas(&mut self) {
+        self.fonte_em_voo = None;
+        self.fonte_rx = None;
+        self.fonte_lida_em.clear();
+        self.fonte_estampa.clear();
+        self.fonte_recusada.clear();
+        for fonte in &self.project.sources {
+            self.fonte_estampa
+                .insert(fonte.nome.clone(), estampa_da_fonte(fonte));
         }
     }
 
@@ -1058,6 +1271,14 @@ impl AetherIde {
             });
         self.data_window = aberto;
     }
+}
+
+/// O retrato das linhas e do esquema de uma fonte, serializado com o mesmo `ron` do
+/// manifesto. É a prova de que a grade ainda é a do conector: se o autor editou uma
+/// célula ou o esquema mudou, o texto muda e a recarga automática se recusa.
+fn estampa_da_fonte(fonte: &DataSource) -> String {
+    ron::ser::to_string(&(fonte.campos.as_slice(), fonte.linhas.as_slice()))
+        .unwrap_or_else(|_| String::from("sem estampa"))
 }
 
 /// O campo que abre sob demanda entra com o cursor dentro e o Enter confirma — mas só

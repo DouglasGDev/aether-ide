@@ -153,6 +153,16 @@ struct FonteResumo {
     linhas: usize,
 }
 
+/// O que a thread de recarga devolve: a fonte lida, de qual origem, se foi o prazo
+/// que disparou e o resultado. `nome` e `origem` viajam com o retorno porque a fonte
+/// pode ter sido renomeada, apagada ou religada enquanto a rede trabalhava.
+struct RetornoBusca {
+    nome: String,
+    origem: String,
+    auto: bool,
+    resultado: Result<DataSource, String>,
+}
+
 /// O que fazer com as ligações quando o painel Dados mexe no esquema.
 #[derive(Clone, Debug)]
 enum Religar {
@@ -262,6 +272,23 @@ struct AetherIde {
     data_refresh: u64,
     /// O painel mexeu nas fontes: o inspetor ainda tem a lista velha.
     fontes_dirty: bool,
+    /// A leitura de conector que está no ar, como `(fonte, origem)`. `None` é painel
+    /// ocioso — uma busca por vez, sem fila: o prazo dispara de novo no tique seguinte.
+    fonte_em_voo: Option<(String, String)>,
+    /// O que a thread de recarga devolveu. A janela nunca espera a rede: `try_recv`
+    /// por quadro, no mesmo lugar de `poll_run`.
+    fonte_rx: Option<std::sync::mpsc::Receiver<RetornoBusca>>,
+    /// Esquema e linhas como o conector devolveu. Enquanto o projeto tiver exatamente
+    /// isto, a recarga automática pode passar por cima; se o autor mexeu, ela se cala.
+    fonte_estampa: HashMap<String, String>,
+    /// Quando cada fonte foi lida, para a idade que o painel mostra. A idade é medida
+    /// em `Instant`, nunca em `quadro`: o contador só anda quando há repaint.
+    fonte_lida_em: HashMap<String, std::time::Instant>,
+    /// Fontes cuja recarga automática se calou: a grade tem edições do autor e só o
+    /// aperto no botão as passa por cima. Sem isto o prazo venceria a cada tique.
+    fonte_recusada: HashSet<String>,
+    /// Recarregar sozinho quando o prazo vence. Opcional do painel, não da barra.
+    auto_busca: bool,
     jamais_salvo: bool,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
@@ -345,6 +372,12 @@ impl Default for AetherIde {
             data_snapshot: Vec::new(),
             data_refresh: 0,
             fontes_dirty: false,
+            fonte_em_voo: None,
+            fonte_rx: None,
+            fonte_estampa: HashMap::new(),
+            fonte_lida_em: HashMap::new(),
+            fonte_recusada: HashSet::new(),
+            auto_busca: true,
             jamais_salvo: true,
             file_dialog: None,
             confirm_new: false,
@@ -929,6 +962,7 @@ impl AetherIde {
             file,
         }];
         self.project = project;
+        self.semear_estampas();
         self.project_path = String::new();
         self.screen_active = nome;
         self.stored.clear();
@@ -969,6 +1003,7 @@ impl AetherIde {
         };
         let inicial = project.start.clone();
         self.project = project;
+        self.semear_estampas();
         self.fontes_dirty = true;
         self.data_selected = None;
         self.data_undo = None;
@@ -1912,6 +1947,8 @@ impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quadro += 1;
         self.poll_run();
+        self.poll_fontes();
+        self.regar_vencidas();
         let text_editing = ctx.wants_keyboard_input();
         let panel_frame = egui::Frame::new()
             .fill(SURFACE)
@@ -1948,6 +1985,10 @@ impl eframe::App for AetherIde {
             .is_some_and(|gesto| self.quadro > gesto.quadro);
         if ocioso {
             self.flush_style_gesture();
+        }
+        // A fonte viva acorda a janela: sem isso o egui dorme e o prazo não vence.
+        if let Some(atras) = self.proxima_recarga() {
+            ctx.request_repaint_after(atras);
         }
     }
 }
@@ -3366,6 +3407,19 @@ mod tests {
         }
     }
 
+    /// Espera a thread de recarga entregar. O teste não depende de relógio: colhe o que
+    /// já chegou e dorme só enquanto a busca está no ar, com teto de tentativas.
+    fn aguardar_busca(app: &mut AetherIde) {
+        for tentativa in 0..400 {
+            app.poll_fontes();
+            if app.fonte_em_voo.is_none() && app.fonte_rx.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5 * tentativa.min(4)));
+        }
+        panic!("a busca do conector não voltou");
+    }
+
     #[test]
     fn o_painel_liga_o_conector_e_busca_as_linhas_do_arquivo() {
         let dir = std::env::temp_dir().join(format!("aether-ide-conn-{}", std::process::id()));
@@ -3395,6 +3449,7 @@ mod tests {
         );
         assert!(app.data_feed.as_ref().unwrap().0);
         app.buscar_linhas("clientes");
+        aguardar_busca(&mut app);
         let fonte = app.project.fonte("clientes").unwrap();
         assert_eq!(
             fonte
@@ -3471,6 +3526,7 @@ mod tests {
         fonte.push_bruto(&["7"]);
         let mut app = painel_com_fonte(&dir.display().to_string(), fonte);
         app.buscar_linhas("clientes");
+        aguardar_busca(&mut app);
         let (ok, texto) = app.data_feed.clone().unwrap();
         assert!(!ok, "{texto}");
         assert!(texto.contains("não encontrei"), "{texto}");
@@ -3482,6 +3538,98 @@ mod tests {
         assert_eq!(fonte.linhas.len(), 1, "busca malsucedida não apaga nada");
         assert_eq!(fonte.campos.len(), 1);
         assert!(app.data_undo.is_none(), "não houve toque nas fontes");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn buscar_linhas_nao_le_no_quadro_do_aperto() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("clientes.csv"), "id\n1\n2\n3\n").unwrap();
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:clientes.csv");
+        fonte.push_bruto(&["7"]);
+        let mut app = painel_com_fonte(&dir.display().to_string(), fonte);
+        app.data_selected = Some("clientes".into());
+        app.buscar_linhas("clientes");
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().linhas.len(),
+            1,
+            "no mesmo quadro as linhas velhas continuam velhas"
+        );
+        assert!(
+            app.fonte_em_voo.is_some(),
+            "a leitura saiu da thread da janela: o aperto não espera a rede"
+        );
+        aguardar_busca(&mut app);
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().linhas.len(),
+            3,
+            "quando a thread entrega, as linhas novas entram"
+        );
+        assert!(app.fonte_em_voo.is_none(), "a busca acabou");
+        assert!(app.fontes_dirty, "o gesto do autor suja o projeto");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn poll_fontes_aplica_as_linhas_da_fonte_certa() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-poll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("um.csv"), "id\n1\n").unwrap();
+        std::fs::write(dir.join("dois.csv"), "id\n1\n2\n3\n").unwrap();
+        let mut um = DataSource::new("um")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:um.csv");
+        um.push_bruto(&["9"]);
+        let mut dois = DataSource::new("dois")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:dois.csv");
+        dois.push_bruto(&["8"]);
+        let mut app = painel_com_fonte(&dir.display().to_string(), um);
+        app.project.sources.push(dois);
+        // A busca é da segunda fonte da lista: aplicar por índice amassaria a primeira.
+        app.buscar_linhas("dois");
+        aguardar_busca(&mut app);
+        assert_eq!(
+            app.project.fonte("um").unwrap().linhas.len(),
+            1,
+            "a fonte que ninguém busca fica como estava"
+        );
+        assert_eq!(
+            app.project.fonte("dois").unwrap().linhas.len(),
+            3,
+            "o retorno vai pela fonte do próprio retorno"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn renomear_fonte_descarta_a_busca_no_ar() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("clientes.csv"), "id\n1\n2\n").unwrap();
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:clientes.csv");
+        fonte.push_bruto(&["7"]);
+        let mut app = painel_com_fonte(&dir.display().to_string(), fonte);
+        app.buscar_linhas("clientes");
+        app.renomear_fonte("clientes", "cliente");
+        aguardar_busca(&mut app);
+        assert_eq!(
+            app.project.fonte("cliente").unwrap().linhas.len(),
+            1,
+            "a busca que voltou depois do renomear não entra numa fonte que não é mais a dela"
+        );
+        assert!(
+            app.fonte_em_voo.is_none(),
+            "a busca foi colhida e descartada"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3506,6 +3654,7 @@ mod tests {
             "nota de exibição continua sendo guarda sem reclamação"
         );
         app.buscar_linhas("clientes");
+        aguardar_busca(&mut app);
         assert!(
             app.data_feed
                 .clone()
