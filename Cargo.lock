@@ -150,6 +150,7 @@ dependencies = [
  "aether-core",
  "aether-designer",
  "aether-inspector",
+ "aether-runtime",
  "aether-widgets",
  "eframe",
  "egui",

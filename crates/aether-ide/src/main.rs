@@ -154,6 +154,9 @@ struct FonteResumo {
 /// Registros à vista no painel: a grade não pinta mil linhas por quadro.
 const GRADE_LIMITE: usize = 40;
 
+/// A cor de quem avisa sem impedir — o `DARK_RED` é para o que bloqueia.
+const AMBER: egui::Color32 = egui::Color32::from_rgb(176, 122, 16);
+
 /// O que fazer com as ligações quando o painel Dados mexe no esquema.
 #[derive(Clone, Debug)]
 enum Religar {
@@ -229,6 +232,10 @@ struct AetherIde {
     nav_refresh: u64,
     /// Janela "Fontes de dados": o painel do projeto para esquema e linhas.
     data_window: bool,
+    /// Janela "Validação do app": o relatório da última vez que o app foi rodado pela sonda.
+    validar_window: bool,
+    /// O último relatório — ações inventariadas e achados, com a gravidade de cada um.
+    relatorio: aether_core::auditoria::Relatorio,
     data_selected: Option<String>,
     data_new: String,
     data_rename: String,
@@ -307,6 +314,8 @@ impl Default for AetherIde {
             nav_snapshot: Vec::new(),
             nav_refresh: 0,
             data_window: false,
+            validar_window: false,
+            relatorio: Default::default(),
             data_selected: None,
             data_new: String::new(),
             data_rename: String::new(),
@@ -1376,6 +1385,27 @@ impl AetherIde {
         out
     }
 
+    /// Roda o app desenhado sem abrir janela nem gerar código: a sonda clica cada ação
+    /// declarada e confere se ela foi para a tela prometida, mexeu o registro prometido
+    /// e deixou a letra legível nos estados do mouse. É o `aether-valida` dentro do IDE.
+    fn validar_app(&mut self) {
+        self.flush_inspector();
+        self.flush_style_gesture();
+        let docs = self.project_docs();
+        let rel = aether_runtime::validar::conferir(&self.project, &docs);
+        self.message = match (rel.bloqueios().len(), rel.avisos().len()) {
+            (0, 0) => format!(
+                "Validação: {} ações conferidas, nada a apontar.",
+                rel.acoes.len()
+            ),
+            (b, 0) => format!("Validação: {b} bloqueio(s) para consertar antes de gerar."),
+            (0, a) => format!("Validação: {a} aviso(s), nada bloqueia."),
+            (b, a) => format!("Validação: {b} bloqueio(s) e {a} aviso(s)."),
+        };
+        self.relatorio = rel;
+        self.validar_window = true;
+    }
+
     /// Abre o `handlers.rs` do app quando o projeto é multi-tela, o do documento
     /// quando é uma tela só.
     fn project_handlers_source(&self) -> String {
@@ -2040,6 +2070,171 @@ impl AetherIde {
                 });
             });
         self.nav_window = aberto;
+    }
+
+    /// Traz a seleção para o componente desenhado com este nome — é onde o achado mora.
+    /// `true` quando havia algo a selecionar.
+    fn select_by_name(&mut self, nome: &str) -> bool {
+        fn achar(node: &ComponentNode, nome: &str) -> Option<ComponentId> {
+            if node.name.as_deref() == Some(nome) {
+                return Some(node.id);
+            }
+            node.children.iter().find_map(|filho| achar(filho, nome))
+        }
+        let Some(id) = achar(&self.doc.root, nome) else {
+            return false;
+        };
+        self.selection.select(id);
+        true
+    }
+
+    /// A janela do relatório: o inventário das ações e o que a sonda apontou ao clicar
+    /// cada uma, com o atalho que leva o cursor ao componente do problema.
+    fn show_validar_window(&mut self, ctx: &egui::Context) {
+        if !self.validar_window {
+            return;
+        }
+        let rel = self.relatorio.clone();
+        let nome_projeto = self.project.name.clone();
+        let bloqueios = rel.bloqueios();
+        let avisos = rel.avisos();
+        let mut aberto = true;
+        egui::Window::new(format!("Validação do app — {nome_projeto}"))
+            .id(egui::Id::new("validar_window"))
+            .default_size([700.0, 480.0])
+            .open(&mut aberto)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} ações conferidas · {} bloqueiam · {} avisam",
+                        rel.acoes.len(),
+                        bloqueios.len(),
+                        avisos.len()
+                    ))
+                    .size(12.0)
+                    .color(if bloqueios.is_empty() {
+                        MUTED
+                    } else {
+                        egui::Color32::DARK_RED
+                    })
+                    .strong(),
+                );
+                ui.label(
+                    RichText::new(
+                        "A sonda clicou cada ação do desenho sem abrir janela: conferiu a tela \
+                         que abriu, o registro que mexeu e a letra nos estados do mouse.",
+                    )
+                    .size(10.5)
+                    .color(MUTED),
+                );
+                if rel.esta_limpo() {
+                    ui.label(
+                        RichText::new("Nada a apontar: as ações levam aonde o desenho manda.")
+                            .size(11.5)
+                            .color(ACCENT),
+                    );
+                }
+                for (titulo, lista, cor, marca) in [
+                    (
+                        "Para consertar antes de gerar",
+                        &bloqueios,
+                        egui::Color32::DARK_RED,
+                        "✕",
+                    ),
+                    ("Avisos", &avisos, AMBER, "⚠"),
+                ] {
+                    if lista.is_empty() {
+                        continue;
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(titulo).size(12.0).color(cor).strong());
+                    for achado in lista.iter().copied() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(marca).size(12.0).color(cor));
+                            let origem = if achado.componente.is_empty() {
+                                achado.tela.as_str()
+                            } else {
+                                &achado.componente
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} · {}",
+                                    achado.tela, origem, achado.codigo
+                                ))
+                                .size(11.5)
+                                .color(TEXT)
+                                .strong(),
+                            );
+                            if ui
+                                .button("ir")
+                                .on_hover_text("Mostra o componente na tela.")
+                                .clicked()
+                            {
+                                if achado.tela != self.screen_active {
+                                    self.switch_screen(&achado.tela);
+                                }
+                                self.select_by_name(origem);
+                            }
+                        });
+                        ui.label(RichText::new(&achado.descricao).size(11.0).color(MUTED));
+                        ui.add_space(3.0);
+                    }
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new("O que cada ação faz")
+                        .size(12.0)
+                        .color(TEXT)
+                        .strong(),
+                );
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        if rel.acoes.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "nenhuma ação declarada — os botões ainda não fazem nada",
+                                )
+                                .size(11.0)
+                                .color(MUTED),
+                            );
+                        }
+                        for acao in &rel.acoes {
+                            ui.label(
+                                RichText::new(acao.linha())
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(TEXT),
+                            );
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Revalidar")
+                        .on_hover_text("Roda a sonda de novo com o desenho atual.")
+                        .clicked()
+                    {
+                        self.validar_app();
+                    }
+                    if ui
+                        .button("Gerar o app     Ctrl+G")
+                        .on_hover_text("Escreve o app inteiro: um módulo por tela.")
+                        .clicked()
+                    {
+                        self.generate_project();
+                    }
+                    if ui
+                        .button("Rodar     F5")
+                        .on_hover_text("Abre o app com todas as telas no runtime nativo.")
+                        .clicked()
+                    {
+                        self.run_project();
+                    }
+                });
+            });
+        self.validar_window = aberto;
     }
 
     /// O painel Dados do projeto: as fontes que as telas ligam, o esquema, as linhas
@@ -3793,6 +3988,24 @@ impl eframe::App for AetherIde {
                                 self.nav_refresh = 0;
                                 ui.close_menu();
                             }
+                            if ui
+                                .button(format!(
+                                    "Validação do app{}…",
+                                    if self.relatorio.achados.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", self.relatorio.achados.len())
+                                    }
+                                ))
+                                .on_hover_text(
+                                    "Roda o desenho na sonda e mostra o que cada ação faz \
+                                     — o mesmo texto que o rodar.bat validar cobra (F6).",
+                                )
+                                .clicked()
+                            {
+                                self.validar_app();
+                                ui.close_menu();
+                            }
                             ui.separator();
                             if ui
                                 .button("Salvar tudo     Ctrl+S")
@@ -3896,6 +4109,17 @@ impl eframe::App for AetherIde {
                             ui.separator();
                             if ui.button("Gerar projeto  Ctrl+G").clicked() {
                                 self.generate_project();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button("Validar o app   F6")
+                                .on_hover_text(
+                                    "Roda o desenho na sonda: clica cada ação e confere a tela, \
+                                     o registro da fonte e a letra — sem abrir janela.",
+                                )
+                                .clicked()
+                            {
+                                self.validar_app();
                                 ui.close_menu();
                             }
                             ui.label(
@@ -4317,6 +4541,9 @@ impl eframe::App for AetherIde {
             if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
                 self.toggle_code();
             }
+            if ctx.input(|i| i.key_pressed(egui::Key::F6)) {
+                self.validar_app();
+            }
             let f5 = ctx.input(|i| i.key_pressed(egui::Key::F5).then_some(i.modifiers.ctrl));
             if let Some(ctrl) = f5 {
                 if ctrl {
@@ -4337,6 +4564,7 @@ impl eframe::App for AetherIde {
         self.show_styles_window(ctx);
         self.show_nav_window(ctx);
         self.show_data_window(ctx);
+        self.show_validar_window(ctx);
         if self.code_window {
             let mut open = true;
             egui::Window::new(format!("Código — {}", self.doc.name))
@@ -4673,23 +4901,37 @@ fn parse_cli() -> Cli {
 /// `aether-ide [arquivo.aether]` abre a janela com o documento;
 /// `aether-ide --gerar arquivo.aether` só regera o projeto Rust ao lado do arquivo
 /// e sai — é como `rodar.bat` atualiza o app de exemplo sem depender de clique.
+/// `aether-ide --validar arquivo.aetherproj` roda a sonda e imprime o relatório, saindo
+/// com código diferente de zero quando algo bloqueia: a mesma porta do `aether-valida`.
 fn cli_action(args: &[String]) -> Cli {
     let mut generate = false;
+    let mut validate = false;
     let mut file: Option<String> = None;
     for arg in args {
         if arg == "--gerar" {
             generate = true;
+        } else if arg == "--validar" {
+            validate = true;
         } else if file.is_none() {
             file = Some(arg.clone());
         }
     }
     let Some(path) = file else {
-        if generate {
-            eprintln!("Uso: aether-ide [--gerar] <arquivo.aether>");
+        if generate || validate {
+            eprintln!("Uso: aether-ide [--gerar|--validar] <arquivo.aether|arquivo.aetherproj>");
             return Cli::Exit(2);
         }
         return Cli::Window(None);
     };
+    if validate {
+        return if aether_runtime::validar::conferir_todos(std::slice::from_ref(&path)) {
+            eprintln!("a validação encontrou bloqueios em {path}.");
+            Cli::Exit(1)
+        } else {
+            println!("validação ok: as ações levam aonde o desenho manda.");
+            Cli::Exit(0)
+        };
+    }
     if !generate {
         return Cli::Window(Some(path));
     }
@@ -5555,6 +5797,117 @@ mod tests {
         assert!(modulos.contains("pub mod cadastro;"));
         let tela = std::fs::read_to_string(app.join("src/screens/tela_principal.rs")).unwrap();
         assert!(tela.contains("app.push(\"Cadastro\");"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// O botão do IDE não lê arquivo: valida o que está na frente e no bolso, inclusive
+    /// o que ainda não foi salvo.
+    #[test]
+    fn validar_app_no_ide_roda_as_telas_abertas() {
+        let (project, docs) = two_screen_project();
+        let mut stored = HashMap::new();
+        for (nome, doc) in &docs[1..] {
+            stored.insert(nome.clone(), bolso(doc.clone(), String::new()));
+        }
+        let mut app = AetherIde {
+            project,
+            screen_active: docs[0].0.clone(),
+            doc: docs[0].1.clone(),
+            stored,
+            ..Default::default()
+        };
+        app.validar_app();
+        assert!(app.validar_window, "a janela do relatório abre junto");
+        assert_eq!(
+            app.relatorio.acoes.len(),
+            2,
+            "as duas ações do projeto entram: {}",
+            app.relatorio.texto()
+        );
+        assert!(
+            app.relatorio.esta_limpo(),
+            "nada a apontar: {}",
+            app.relatorio.texto()
+        );
+        assert!(app.message.starts_with("Validação:"), "{}", app.message);
+    }
+
+    /// A tela guardada no bolso do IDE, como quando se troca de aba sem salvar.
+    fn bolso(doc: DesignDocument, caminho: String) -> ScreenState {
+        ScreenState {
+            doc,
+            saved: String::new(),
+            history: CommandHistory::new(),
+            file_path: caminho,
+            handlers: None,
+            handlers_dirty: false,
+        }
+    }
+
+    /// Uma tela fora do desenho é o que a sonda pega e a leitura estática deixa passar.
+    #[test]
+    fn validar_app_no_ide_aponta_a_acao_morta() {
+        let (project, docs) = two_screen_project();
+        let mut primeira = docs[0].1.clone();
+        primeira.root.children.retain(|no| {
+            !no.events.iter().any(|evento| {
+                evento
+                    .nav
+                    .as_ref()
+                    .is_some_and(|nav| nav.screen == "Cadastro")
+            })
+        });
+        let mut stored = HashMap::new();
+        stored.insert(
+            "Cadastro".to_string(),
+            bolso(docs[1].1.clone(), String::new()),
+        );
+        let mut app = AetherIde {
+            project,
+            screen_active: "TelaPrincipal".into(),
+            doc: primeira,
+            stored,
+            ..Default::default()
+        };
+        app.validar_app();
+        assert!(
+            app.relatorio
+                .achados
+                .iter()
+                .any(|a| a.codigo == "tela-inalcancavel"),
+            "a tela que ninguém abre é apontada: {}",
+            app.relatorio.texto()
+        );
+    }
+
+    #[test]
+    fn cli_valida_o_manifesto_sem_janela() {
+        let (project, docs) = two_screen_project();
+        let dir = std::env::temp_dir().join(format!("aether-ide-validacli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("loja.aetherproj"), project.to_ron().unwrap()).unwrap();
+        for (nome, doc) in &docs {
+            std::fs::write(
+                dir.join(project.file_of(nome).unwrap()),
+                doc.to_ron().unwrap(),
+            )
+            .unwrap();
+        }
+        let manifesto = dir.join("loja.aetherproj").display().to_string();
+        assert!(
+            matches!(
+                cli_action(&["--validar".into(), manifesto.clone()]),
+                Cli::Exit(0)
+            ),
+            "o projeto certo passa sem abrir janela"
+        );
+        std::fs::remove_file(dir.join(project.file_of("Cadastro").unwrap())).unwrap();
+        assert!(
+            matches!(cli_action(&["--validar".into(), manifesto]), Cli::Exit(1)),
+            "a tela que não abre bloqueia o processo"
+        );
+        assert!(matches!(cli_action(&["--validar".into()]), Cli::Exit(2)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
