@@ -676,8 +676,91 @@ e o segredo tem três portas de saída vigiadas (análise, gravação, auditoria
 paginação: uma API que nunca devolve vazio — por isso o teto de páginas existe e é testado, junto com o caso
 da página repetida.
 
-**Fica para a Fase 24:** TTL e recarregar sozinho, `ComboBox` lendo a fonte, escrita de volta no conector,
-lista virtualizada para dezenas de milhares de linhas e a validação na janela nativa.
+**Fica para a Fase 26:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada para
+dezenas de milhares de linhas e a validação na janela nativa. O `ComboBox` lendo a fonte saiu na Fase 25.
+
+---
+
+### Fase 24 — A interface que para de repetir informação
+
+O pedido do autor: "tá muito poluído, separa bonitinho em componentes, acha uma padronização". A resposta não
+foi gosto, foi regra: **uma peça diz cada coisa, e a explicação só aparece quando pedem.** Ela mora em
+[`docs/design-system.md`](design-system.md), com a tabela do que não se desenha mais.
+
+1. **`crates/aether-widgets/src/panel.rs`** é o vocabulário: `panel_header`, `chip`, `info`, `section`,
+   `group`, `card`, `row`, `key_value`, `empty_state`, `tool_group`, `footer`, `plural`, `compacta` e os quatro
+   `Tone`. Peça nova nasce ali, com teste de madeira junto — as medidas que a convenção promete são
+   afirmadas em `egui::Context` headless (selo de 14 px, seção de uma linha, campo que não estoura a linha,
+   pílula legível sobre o próprio fundo a 4,5:1), não em captura de tela.
+2. **`crates/aether-ide/src/panels/`** é uma superfície por arquivo (chrome, code, data, dialogs, navigation,
+   screens, structure, styles, theme, validation), cada um um `impl AetherIde` que só cuida da própria janela.
+   O `update()` do `main.rs` virou tabela do que desenhar, em ordem: menu → barra → estado → colunas →
+   prancheta → janelas. `main.rs` caiu de 4.642 para 3.599 linhas.
+3. **O que saiu da tela:** títulos inventados, contagem em texto corrido, legenda permanente embaixo de
+   controle, separador fingindo grupo, `ui.horizontal` com dois `label` de formulário, frase de "nada aqui"
+   embaixo do conteúdo, comando da barra repetido no rodapé, altura fixa de painel e cor escrita na hora. A
+   paleta ficou duplicada uma vez (`ui::section` era meia cópia de `panel::section`) e foi apagada.
+4. **Inspetor e paleta** passaram a falar o vocabulário: o `ObjectInspector` trocou os `label` fortes por
+   `section`/`row`/`key_value`/`chip`, e a paleta do designer agrupa por família, recolhe por busca e explica
+   no selo em vez de explicar no rodapé.
+
+**Entregável:** o autor acha o controle num relance e lê a explicação depois que pedir. Suites verdes:
+core 133, data 20, codegen 25, IDE 54, runtime 78, designer 9, inspector 4, widgets 6.
+
+**Nível de risco:** Baixo — refatoração de desenho sem mudança de comportamento, medida pelos 338 testes que
+já existiam e pelos quatro gates.
+
+---
+
+### Fase 25 — O `ComboBox` lendo a fonte (o `DBLookupComboBox` do Delphi)
+
+A caixa de pesquisa do Delphi não guarda a lista dela: ela mostra a coluna de uma fonte e o valor escolhido é
+o registro marcado. Era o item adiado da Fase 23, e é o que faltava para o `examples/loja` ter duas fontes
+vivas na mesma tela.
+
+1. **`aceita_ligacao` abriu o `ComboBox`** (`aether-core/src/data.rs`). O comentário da função agora diz o que
+   vale para os dois: em lista e caixa, o campo não é uma célula — é a coluna inteira, e a linha marcada é o
+   cursor da fonte. O inspetor mostrou a seção **DADOS** na caixa sem mais nada, porque ele só pergunta a essa
+   função. O auditoria acompanhou: `ligacao-no-componente-errado` deixou de chamar a caixa de muda
+   (`ligacao_na_caixa_de_pesquisa_nao_bloqueia`).
+2. **Os dois resolvedores viraram um só par** (`aether-runtime/src/app.rs`): `linhas_da_lista` →
+   `opcoes_da_caixa` e `escolher_linha` → `escolher_opcao`. Linha ligada = `dataset.textos(&campo)`; linha
+   solta = os `items` escritos no desenho. Escolher move o cursor e devolve se o registro mudou — o que segura
+   o `onChange` repetido em clique no mesmo registro.
+3. **A escolha é o cursor, em qualquer caminho.** `Ligacao` ganhou `cursor`, e `aplicar_ligacoes` trata
+   `ComboBox | ListView`: quando o cursor anda por um botão `>>`, por outro componente ou por um handler, a
+   caixa passa a mostrar o registro novo sem ninguém sincronizar. `state.selected` deixou de ser fonte de
+   verdade para componente ligado.
+4. **A suspensa lê o que a fonte tem** (`interact.rs`, `scene.rs`): o retângulo do popup, as linhas pintadas e
+   a legenda da caixa fechada saem de `opcoes_da_caixa`, não de `widget.props.items`. O clique na linha da
+   suspensa segue o mesmo caminho do clique na grade — `escolher_opcao` + `onChange` só quando o registro
+   trocou — e o índice fora da lista não estoura mais (`opcoes` vazia não faz `len() - 1`).
+5. **Prancheta:** `aplicar_previa_lista` virou `aplicar_previa_caixa` e vale para os dois tipos, então a caixa
+   já nasce mostrando `Acme / Beta / Gama` em vez de um retângulo vazio. Item escrito à mão continua intocado.
+6. **Código gerado:** nenhuma linha nova — `write_widget` já emitia `.bind(fonte, campo)` para quem tem
+   ligação, e `combo_box` já existia no mapa de tipos. O teste do codegen agora exige `.bind("pedido",
+   "cliente")` **duas vezes** na tela gerada, uma por componente ligado.
+7. **A sonda e a validação:** `probe.escolher_caixa("Fornecedor", 2)` faz o gesto inteiro (abrir, clicar a
+   linha) e `probe.agir` ensinou a validação a bater numa caixa como o autor bate — **um clique só abre a
+   suspensa**, e foi exatamente isso que `acao-nao-rodou` apontou no exemplo antes do conserto. O `--validar`
+   do `loja.aetherproj` sai limpo com a ação da caixa no inventário.
+8. **O exemplo:** a tela `Pedido` ganhou `Fornecedor` (ComboBox ligado a `fornecedores.nome`), o rótulo
+   `Prazo:` e `Prazo` (Text ligado a `fornecedores.prazo`). Escolher o fornecedor move o cursor da fonte
+   vinda do SQLite e o prazo troca na mesma tela, enquanto os botões `<<`/`>>` seguem mexendo o cursor de
+   `pedido` — duas fontes vivas, nenhum handler de sincronização. O teste do exemplo passou de quatro para
+   seis ligações.
+
+**Entregável:** a caixa de seleção do app é a coluna da fonte, e escolher nela é escolher registro — o efeito
+`DBLookupComboBox` que a Fase 23 já tinha para a grade. Suites verdes: core 134, data 20, codegen 25,
+IDE 56, runtime 81, designer 10, inspector 4, widgets 6.
+
+**Nível de risco:** Baixo-Médio. O mecanismo já estava provado na lista; o novo é o caminho da suspensa e o
+`aplicar_ligacoes` escrevendo seleção. O risco vivo é a divergência entre `state.selected` e o cursor quando a
+fonte fecha no meio do uso — por isso a caixa desenhe e escolha pelo mesmo resolvedor, e o recuo sem fonte
+aberta continua sendo os `items` do desenho.
+
+**Fica para a Fase 26:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada, caixa com
+busca digitada (filtro da coluna) e a validação na janela nativa.
 
 ---
 
