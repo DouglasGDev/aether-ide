@@ -594,6 +594,18 @@ fn property_text<'a>(node: &'a ComponentNode, key: &str) -> &'a str {
     }
 }
 
+/// A legenda do jeito que o codegen e o runtime a leem: `text` abre e `label` cobre.
+/// Ler uma chave só deixa componente mudo na prancheta enquanto o app gerado mostra o
+/// texto — foi o `label` do CheckBox do `examples/tela_demo.aether`.
+fn legenda(node: &ComponentNode) -> String {
+    let label = property_text(node, "label");
+    if label.is_empty() {
+        property_text(node, "text").to_string()
+    } else {
+        label.to_string()
+    }
+}
+
 fn property_number(node: &ComponentNode, key: &str, default: f32) -> f32 {
     match node.properties.get(key) {
         Some(PropertyValue::Number(value)) => *value as f32,
@@ -752,7 +764,7 @@ fn draw_widget(
                 &painter,
                 content.left_center(),
                 egui::Align2::LEFT_CENTER,
-                property_text(node, "text"),
+                &legenda(node),
             );
         }
         ComponentType::Button => {
@@ -761,12 +773,12 @@ fn draw_widget(
                 &painter,
                 content.center(),
                 egui::Align2::CENTER_CENTER,
-                property_text(node, "label"),
+                &legenda(node),
             );
         }
         ComponentType::TextInput => {
             look.paint(&painter);
-            let text = property_text(node, "text");
+            let text = legenda(node);
             if text.is_empty() {
                 look.text_with(
                     &painter,
@@ -780,7 +792,7 @@ fn draw_widget(
                     &painter,
                     content.left_center(),
                     egui::Align2::LEFT_CENTER,
-                    text,
+                    &text,
                 );
             }
         }
@@ -810,7 +822,7 @@ fn draw_widget(
                     rect.center().y,
                 ),
                 egui::Align2::LEFT_CENTER,
-                property_text(node, "text"),
+                &legenda(node),
             );
         }
         ComponentType::ComboBox => {
@@ -839,7 +851,7 @@ fn draw_widget(
         ComponentType::Memo => {
             look.paint(&painter);
             let galley = painter.layout(
-                property_text(node, "text").to_string(),
+                legenda(node),
                 look.font.clone(),
                 look.ink,
                 content.width().max(0.0),
@@ -1177,5 +1189,102 @@ mod tests {
         );
         doc.root.children[0].visible = false;
         assert_eq!(placed(&doc).len(), 1);
+    }
+
+    /// O que foi pintado como letra, num stringão só para procurar frase.
+    fn letra_pintada(forma: &egui::Shape, fora: &mut String) {
+        match forma {
+            egui::Shape::Text(t) => {
+                fora.push_str(t.galley.text());
+                fora.push('\n');
+            }
+            egui::Shape::Vec(lista) => {
+                for s in lista {
+                    letra_pintada(s, fora);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    struct Previa<'a> {
+        node: &'a ComponentNode,
+    }
+
+    impl egui::Widget for Previa<'_> {
+        fn ui(self, ui: &mut Ui) -> egui::Response {
+            let (caixa, resposta) = ui.allocate_exact_size(Vec2::new(200.0, 28.0), Sense::hover());
+            draw_widget(
+                ui.painter(),
+                self.node,
+                caixa,
+                1.0,
+                &ResolvedStyle::default(),
+            );
+            resposta
+        }
+    }
+
+    #[test]
+    fn a_prancheta_pinta_a_legenda_de_qualquer_das_duas_chaves() {
+        // O codegen e o runtime leem `text` e `label` (label vence); a prévia lia uma
+        // chave por tipo, então o CheckBox de `label` do exemplo saía mudo na prancheta
+        // enquanto o app gerado mostrava a frase.
+        let caixa = ComponentNode::new(ComponentType::CheckBox)
+            .with_name("Aceito")
+            .with_property("label", PropertyValue::String("Aceito os termos".into()));
+        let botao = ComponentNode::new(ComponentType::Button)
+            .with_name("Entrar")
+            .with_property("text", PropertyValue::String("Entrar já".into()));
+        let radio = ComponentNode::new(ComponentType::RadioButton)
+            .with_name("Pagamento")
+            .with_property("text", PropertyValue::String("Cartão".into()))
+            .with_property("label", PropertyValue::String("Pix".into()));
+        let rotulo = ComponentNode::new(ComponentType::Text)
+            .with_name("Titulo")
+            .with_property("label", PropertyValue::String("Bem-vindo".into()));
+        let campo = ComponentNode::new(ComponentType::TextInput)
+            .with_name("Nome")
+            .with_property("label", PropertyValue::String("Maria".into()))
+            .with_property("placeholder", PropertyValue::String("digite".into()));
+        let ctx = egui::Context::default();
+        let mut pintado = String::new();
+        for _ in 0..3 {
+            // O primeiro quadro de um Context novo não pinta letra nenhuma: as fontes
+            // ainda não estão montadas.
+            let saida = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::Area::new(egui::Id::new("previa_legenda")).show(ctx, |ui| {
+                    ui.add(Previa { node: &caixa });
+                    ui.add(Previa { node: &botao });
+                    ui.add(Previa { node: &radio });
+                    ui.add(Previa { node: &rotulo });
+                    ui.add(Previa { node: &campo });
+                });
+            });
+            pintado.clear();
+            for forma in &saida.shapes {
+                letra_pintada(&forma.shape, &mut pintado);
+            }
+        }
+        assert!(
+            pintado.contains("Aceito os termos"),
+            "a prancheta não pintou o `label` do CheckBox: {pintado:?}"
+        );
+        assert!(
+            pintado.contains("Entrar já"),
+            "a prancheta não pintou o `text` do Button: {pintado:?}"
+        );
+        assert!(
+            pintado.contains("Pix") && !pintado.contains("Cartão"),
+            "`label` não cobriu o `text` na prévia, ao contrário do app: {pintado:?}"
+        );
+        assert!(
+            pintado.contains("Bem-vindo"),
+            "a prancheta não pintou o `label` do Texto: {pintado:?}"
+        );
+        assert!(
+            pintado.contains("Maria") && !pintado.contains("digite"),
+            "o campo tinha `label` e a prévia mostrou o placeholder no lugar: {pintado:?}"
+        );
     }
 }
