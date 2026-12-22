@@ -92,6 +92,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Fontes de dados estilo `TDataSource` (esquema + registros no manifesto, CSV entra e sai, painel **Fontes de dados**, ligação componente↔campo, cursor no botão) | ✅ |
 | Validação do app desenhado: a sonda clica cada ação e confere tela, registro da fonte e letra nos estados do mouse — `F6` no IDE, `--validar` na linha de comando e porteira do `rodar.bat test` | ✅ |
 | Conectores externos (SQLite, REST) alimentando a mesma fonte — `csv:` · `sqlite:arquivo.db#tabela` · `https://api/x#data.itens`, com `%VAR%` do ambiente e recuo para as linhas do manifesto | ✅ |
+| REST autenticado e paginado — `{Authorization: Bearer %TOKEN%; Accept: application/json}` no fim da origem e `?page=*P*` (ou `*N*`) andando sozinho; o token fica no ambiente, nunca no `.aetherproj` nem no código gerado | ✅ |
+| `ListView` do app lendo a fonte: uma linha por registro, a linha marcada é o cursor, clicar troca o registro de toda a tela e a roda rola dentro da caixa | ✅ |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.

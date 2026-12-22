@@ -617,6 +617,68 @@ procurou, e o exemplo publicado é aberto de verdade no portão em vez de só ge
 string), paginação, recarregar sozinho com TTL, e o `ListView`/`ComboBox` mostrando a linha do conector
 em vez das do manifesto.
 
+### Fase 23 — REST autenticado, páginas e o `ListView` lendo a fonte
+
+**Objetivo:** na Fase 22 o REST buscava uma URL pública e a lista do app mostrava as linhas salvas no
+projeto. Token na query string não é autenticação e coluna de fonte não é lista de desenho: a Fase 23
+fecha os dois buracos — o cabeçalho sai do ambiente e nunca entra no arquivo, a origem anda sozinha até a
+API dizer chegado, e o `ListView` ligado passa a ser o registro da fonte, clicável como um DBGrid.
+
+1. **Cabeçalho na origem:** `Conector::Http` ganhou `cabecalhos: Vec<Cabecalho>` e a origem aceita um bloco
+   final — `https://api/x?page=*P*{Authorization: Bearer %TOKEN%; Accept: application/json}` — lido por
+   `separa_cabecalhes` depois do `#caminho`, com teto de `LIMITE_CABECALHOS = 16`. O parser não pode
+   confundir chave de variável com chave de bloco, então `sem_variaveis()` mascara cada `${…}` pelo próprio
+   comprimento: a indexação sobrevive, o conteúdo não. Origem terminando em `${TOKEN}` voltou a ser nota
+   legítima em vez de "AETHER_TESTE_TOKEN não é um cabeçalho".
+2. **O que um valor de cabeçalho não pode ter:** CR/LF (injeta cabeçalho novo na requisição), `;` (fecha o
+   bloco no meio) e `{}` que não sejam `${}`. Na URL, chave sem par de variável é erro de sintaxe — o bloco
+   tem um lugar só, no fim.
+3. **Marcadores de página:** `*P*` é o número da página, desde 1; `*N*` é o deslocamento, somando as linhas
+   já vindas. Os dois moram na URL **ou** dentro do valor de um cabeçalho (API que pagina por header existe),
+   são mutuamente exclusivos e aparecem uma vez só — conferidos por `confere_marcas`. `*` solto continua
+   legal no cabeçalho, porque `Accept: */*` é o jeito normal de aceitar JSON hoje em dia.
+4. **O segredo não toca o disco:** `analisar`, `escrever`, o `.aetherproj` e o código gerado guardam o
+   marcador. A expansão `%VAR%`/`${VAR}` acontece em `Conector::expandido()`, na hora de abrir,
+   e o valor expandido é revalidado — `@` na URL e quebra de linha no cabeçalho continuam barrados mesmo
+   vindos do ambiente. O teste do IDE grava a origem autenticada e exige que nem o `dados.origem` nem o
+   âmbar do painel contenham o token, só o `%TOKEN%`.
+5. **Variável ausente deixou de ser bloqueio:** `auditar_projeto` emite `conector-sem-variavel` como Aviso,
+   porque a fonte com o marcador torto é erro de desenho e a variável do dia de execução não é — o app abre
+   com as linhas do projeto e `pode_gerar()` continua verdadeiro.
+6. **`crates/aether-data`:** `http()` monta o `Agent` com os cabeçalhos e anda as páginas, com tetos de
+   `LIMITE_PAGINAS = 50` (mais os 5.000 linhas e 8 MiB de sempre); `pagina()` manda cada cabeçalho com
+   `Request::set`; a coluna que só aparece na página dois entra na união; a página que devolve o mesmo
+   conteúdo de antes encerra a busca em vez de virar laço infinito; e a primeira página vazia responde com o
+   texto que diz o que conferir (`item`, `caminho`, `filtro`), não com uma lista muda.
+7. **`ListView` lendo a fonte:** `aceita_ligacao` abriu o `ListView` — ali o campo não é uma célula, é a
+   coluna inteira. `app.rs` ganhou `LINHA_DA_LISTA = 22.0` (a mesma altura do preview do IDE),
+   `ligacao_da_lista`, `linhas_da_lista` e `escolher_linha`; a pintura em `scene.rs` desenha um registro por
+   linha, marca `dataset.cursor()` em vez de um índice paralelo e corta as linhas pela caixa —
+   `RectF::intersection` (novo em `layout.rs`) e `area_das_linhas`, a mesma conta que a roda usa, então não
+   existe buraco entre rolar até o fim e pintar além dele. O clique na linha move o cursor da fonte e dispara
+   `onChange` **só quando o registro mudou**; a roda anda dentro da caixa até `linhas*22 − altura`. Sem fonte
+   aberta, a lista é a dos `items` escritos no desenho — o recuo de sempre.
+8. **Prancheta com linha de verdade:** quando o autor liga um `ListView` a uma coluna e ainda não escreveu
+   itens, o inspetor põe no documento até `LINHAS_DA_PRANCHETA = 40` linhas da fonte. Item escrito à mão não
+   é apagado. É preview: o app continua lendo a fonte inteira ao abrir.
+9. **Sonda e exemplo:** `probe.linhas("Pedidos")` devolve o que foi para a cena e
+   `probe.clicar_linha("Pedidos", 1)` faz o clique da linha, com a rolagem no caminho. `examples/loja`
+   ganhou o `Pedidos` ligado a `pedido.cliente` com um handler escrito à mão — `2 de 3 · Bruno` na barra da
+   tela — e o teste do exemplo passou de três para quatro ligações, que é o jeito do repositório avisar que o
+   exemplo publicado mudou.
+
+**Entregável:** o conector REST entra em API privada sem escrever senha em arquivo e sem copiar página na
+mão, e a lista do app é a fonte — clicar a linha troca o registro de toda a tela. Suites verdes:
+core 133, data 20, codegen 25, IDE 54, runtime 78, designer 9, inspector 4, widgets 6.
+
+**Nível de risco:** Médio. A sintaxe é nova, mas o parser é puro e testado, o cabeçalho só existe em `Http`,
+e o segredo tem três portas de saída vigiadas (análise, gravação, auditoria). O risco vivo é o de sempre em
+paginação: uma API que nunca devolve vazio — por isso o teto de páginas existe e é testado, junto com o caso
+da página repetida.
+
+**Fica para a Fase 24:** TTL e recarregar sozinho, `ComboBox` lendo a fonte, escrita de volta no conector,
+lista virtualizada para dezenas de milhares de linhas e a validação na janela nativa.
+
 ---
 
 ## 6. Matriz de Risco e Realismo
