@@ -159,6 +159,7 @@ version = "0.1.0"
 dependencies = [
  "aether-codegen",
  "aether-core",
+ "aether-data",
  "aether-designer",
  "aether-inspector",
  "aether-runtime",

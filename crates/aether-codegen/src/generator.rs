@@ -28,7 +28,7 @@ pub fn generate(
     let files = vec![
         GeneratedFile {
             path: "Cargo.toml".into(),
-            content: cargo_toml(config),
+            content: cargo_toml(config, false),
         },
         GeneratedFile {
             path: "src/main.rs".into(),
@@ -576,11 +576,25 @@ fn rust_string(raw: &str) -> String {
     out
 }
 
-fn cargo_toml(config: &CodegenConfig) -> String {
+fn cargo_toml(config: &CodegenConfig, com_conector: bool) -> String {
+    let dados = if com_conector {
+        format!(
+            "aether-data = {{ path = \"{}\" }}\n",
+            caminho_do_dados(config)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
+}
+
+/// O crate de dados mora ao lado do runtime: reaproveitar o caminho dispensa mais
+/// um campo no config e continua certo quando o workspace muda de pasta.
+fn caminho_do_dados(config: &CodegenConfig) -> String {
+    config.runtime_path.replace("aether-runtime", "aether-data")
 }
 
 fn main_rs(title: &str) -> String {
@@ -783,12 +797,12 @@ pub fn generate_project(
     if !project.sources.is_empty() {
         files.push(GeneratedFile {
             path: "src/data.rs".into(),
-            content: data_rs(&project.sources),
+            content: data_rs(&project.sources)?,
         });
     }
     files.push(GeneratedFile {
         path: "Cargo.toml".into(),
-        content: cargo_toml(config),
+        content: cargo_toml(config, tem_conector(&project.sources)?),
     });
     files.push(GeneratedFile {
         path: "src/handlers.rs".into(),
@@ -828,52 +842,124 @@ fn main_rs_project(
     )
 }
 
+/// O conector declarado pela fonte, com o erro já em português da geração.
+/// Origem inválida interrompe: gerar um app que ignora o conector do autor seria
+/// pior que recusar com o mesmo texto que o relatório F6 mostra.
+fn conector_de(fonte: &aether_core::DataSource) -> Result<Option<aether_core::Conector>, String> {
+    fonte
+        .conector()
+        .map_err(|e| format!("o conector da fonte \"{}\": {e}", fonte.nome))
+}
+
+/// A linha `aether-data` só entra no Cargo.toml quando há conector — projeto sem
+/// origem externa não deve compilar SQLite nem abrir HTTPS.
+fn tem_conector(sources: &[aether_core::DataSource]) -> Result<bool, String> {
+    for fonte in sources {
+        if conector_de(fonte)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// O `src/data.rs` do app: as fontes do manifesto abertas como `Dataset`.
-fn data_rs(sources: &[aether_core::DataSource]) -> String {
-    use aether_core::DataValue as V;
+fn data_rs(sources: &[aether_core::DataSource]) -> Result<String, String> {
+    let planos: Vec<Option<aether_core::Conector>> =
+        sources.iter().map(conector_de).collect::<Result<_, _>>()?;
+    let vivo = planos.iter().any(|p| p.is_some());
     let mut out = String::new();
     out.push_str("// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n");
-    out.push_str("// Os dados vivem no manifesto: quem edita as linhas é o painel Dados do IDE.\n");
+    out.push_str(if vivo {
+        "// Os dados vivem no manifesto e no conector: ao abrir, o app busca a origem\n// externa e cai nas linhas gravadas quando ela não está.\n"
+    } else {
+        "// Os dados vivem no manifesto: quem edita as linhas é o painel Dados do IDE.\n"
+    });
     out.push_str("#![allow(dead_code)]\n\n");
-    out.push_str("use aether_runtime::prelude::*;\n\n");
+    out.push_str("use aether_runtime::prelude::*;\n");
+    if vivo {
+        out.push_str(
+            r#"
+/// Fonte com conector externo: busca as linhas de verdade e, se a origem não
+/// abre — notebook offline, servidor fora do ar, arquivo movido — fica com as
+/// linhas que o manifesto guardou. O app abre sempre.
+fn aberta(origem: &str, reserva: Dataset) -> Dataset {
+    match aether_data::fonte(reserva.nome(), origem, &aether_data::base_do_app()) {
+        Ok(dados) => Dataset::desde(&dados),
+        Err(erro) => {
+            eprintln!(
+                "conector {}: {erro} — usando as linhas do manifesto",
+                reserva.nome()
+            );
+            reserva
+        }
+    }
+}
+"#,
+        );
+    }
+    out.push('\n');
     out.push_str(
         "/// As fontes do projeto, por nome — é assim que a tela ligada acha o registro.\n",
     );
     out.push_str("pub fn fontes() -> Vec<(&'static str, Dataset)> {\n    vec![\n");
-    for fonte in sources {
+    for (fonte, plano) in sources.iter().zip(planos) {
         out.push_str(&format!(
-            "        (\n            {},\n            Dataset::novo({})\n",
-            rust_string(&fonte.nome),
+            "        (\n            {},\n",
             rust_string(&fonte.nome)
         ));
-        for campo in &fonte.campos {
-            out.push_str(&format!(
-                "                .coluna({}, FieldType::{:?})\n",
-                rust_string(&campo.nome),
-                campo.tipo
-            ));
+        match plano {
+            Some(plano) => {
+                let origem = plano.escrever();
+                out.push_str(&format!(
+                    "            aberta(\n                {},\n",
+                    rust_string(&origem)
+                ));
+                out.push_str(&dataset_expr(fonte, 16));
+                out.push_str(",\n            ),\n        ),\n");
+            }
+            None => {
+                out.push_str(&dataset_expr(fonte, 12));
+                out.push_str("\n        ),\n");
+            }
         }
-        for linha in &fonte.linhas {
-            let valores: Vec<String> = linha
-                .iter()
-                .map(|valor| match valor {
-                    V::Texto(t) => format!("DataValue::texto({})", rust_string(t)),
-                    V::Inteiro(i) => format!("DataValue::Inteiro({i})"),
-                    V::Decimal(d) => format!("DataValue::decimal({d:?})"),
-                    V::Data(t) => format!("DataValue::data({})", rust_string(t)),
-                    V::Logico(b) => format!("DataValue::logico({b})"),
-                    V::Vazio => "DataValue::Vazio".to_string(),
-                })
-                .collect();
-            out.push_str(&format!(
-                "                .linha(vec![{}])\n",
-                valores.join(", ")
-            ));
-        }
-        out.push_str("        ),\n");
     }
     out.push_str("    ]\n}\n");
-    out
+    Ok(out)
+}
+
+/// A expressão `Dataset::novo(..).coluna(..).linha(..)` recuada para caber no
+/// `vec![..]` gerado — ou dentro da chamada `aberta(..)`, quatro espaços além.
+fn dataset_expr(fonte: &aether_core::DataSource, recuo: usize) -> String {
+    use aether_core::DataValue as V;
+    let pulo = " ".repeat(recuo);
+    let mut saida = format!("{pulo}Dataset::novo({})", rust_string(&fonte.nome));
+    for campo in &fonte.campos {
+        saida.push_str(&format!(
+            "\n{}    .coluna({}, FieldType::{:?})",
+            pulo,
+            rust_string(&campo.nome),
+            campo.tipo
+        ));
+    }
+    for linha in &fonte.linhas {
+        let valores: Vec<String> = linha
+            .iter()
+            .map(|valor| match valor {
+                V::Texto(t) => format!("DataValue::texto({})", rust_string(t)),
+                V::Inteiro(i) => format!("DataValue::Inteiro({i})"),
+                V::Decimal(d) => format!("DataValue::decimal({d:?})"),
+                V::Data(t) => format!("DataValue::data({})", rust_string(t)),
+                V::Logico(b) => format!("DataValue::logico({b})"),
+                V::Vazio => "DataValue::Vazio".to_string(),
+            })
+            .collect();
+        saida.push_str(&format!(
+            "\n{}    .linha(vec![{}])",
+            pulo,
+            valores.join(", ")
+        ));
+    }
+    saida
 }
 
 fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
@@ -1148,6 +1234,204 @@ mod tests {
             content(&files, "src/screens/tela_principal.rs")
                 .contains(".bind(\"pedido\", \"cliente\")")
         );
+    }
+
+    /// A fonte com conector busca no arquivo ao abrir o app e guarda o manifesto
+    /// como reserva — é o que o `aether-data` acrescenta ao gerado.
+    #[test]
+    fn o_conector_gera_busca_na_abertura_e_a_dependencia() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("sqlite:loja.db#clientes"),
+        );
+        let tela = DesignDocument::new("TelaPrincipal");
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &tela)],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-ide/crates/aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        let data = content(&files, "src/data.rs");
+        assert!(
+            data.contains("fn aberta(origem: &str, reserva: Dataset) -> Dataset"),
+            "{data}"
+        );
+        assert!(
+            data.contains(
+                "aether_data::fonte(reserva.nome(), origem, &aether_data::base_do_app())"
+            ),
+            "{data}"
+        );
+        assert!(data.contains("\"sqlite:loja.db#clientes\""), "{data}");
+        assert!(
+            data.contains("usando as linhas do manifesto"),
+            "a reserva do manifesto não pode sumir: {data}"
+        );
+        assert!(
+            data.contains("use aether_runtime::prelude::*;"),
+            "Dataset vem do runtime: {data}"
+        );
+        let cargo = content(&files, "Cargo.toml");
+        assert!(
+            cargo.contains("aether-data = { path = \"../aether-ide/crates/aether-data\" }"),
+            "{cargo}"
+        );
+        assert!(
+            cargo.contains("aether-runtime = { path = \"../aether-ide/crates/aether-runtime\" }"),
+            "{cargo}"
+        );
+    }
+
+    /// O recuo gerado tem que ser código válido: o snapshot abaixo é o que o
+    /// `rustfmt` aceitaria, não só um `contains` solto.
+    #[test]
+    fn a_busca_sai_recuada_como_rust_valido() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("csv:dados/clientes.csv"),
+        );
+        let mut fonte_com_linha = DataSource::new("reserva")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:dados/reserva.csv");
+        fonte_com_linha.push_bruto(&["3"]);
+        project.sources.push(fonte_com_linha);
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        // Snapshot do arquivo inteiro: o recuo errado é Rust inválido, e um
+        // `contains` solto não pega isso.
+        assert_eq!(
+            content(&files, "src/data.rs"),
+            r#"// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.
+// Os dados vivem no manifesto e no conector: ao abrir, o app busca a origem
+// externa e cai nas linhas gravadas quando ela não está.
+#![allow(dead_code)]
+
+use aether_runtime::prelude::*;
+
+/// Fonte com conector externo: busca as linhas de verdade e, se a origem não
+/// abre — notebook offline, servidor fora do ar, arquivo movido — fica com as
+/// linhas que o manifesto guardou. O app abre sempre.
+fn aberta(origem: &str, reserva: Dataset) -> Dataset {
+    match aether_data::fonte(reserva.nome(), origem, &aether_data::base_do_app()) {
+        Ok(dados) => Dataset::desde(&dados),
+        Err(erro) => {
+            eprintln!(
+                "conector {}: {erro} — usando as linhas do manifesto",
+                reserva.nome()
+            );
+            reserva
+        }
+    }
+}
+
+/// As fontes do projeto, por nome — é assim que a tela ligada acha o registro.
+pub fn fontes() -> Vec<(&'static str, Dataset)> {
+    vec![
+        (
+            "clientes",
+            aberta(
+                "csv:dados/clientes.csv",
+                Dataset::novo("clientes")
+                    .coluna("id", FieldType::Inteiro),
+            ),
+        ),
+        (
+            "reserva",
+            aberta(
+                "csv:dados/reserva.csv",
+                Dataset::novo("reserva")
+                    .coluna("id", FieldType::Inteiro)
+                    .linha(vec![DataValue::Inteiro(3)]),
+            ),
+        ),
+    ]
+}
+"#
+        );
+    }
+
+    /// Origem que não é conector é nota de exibição: o app continua só com o
+    /// manifesto e não ganha dependência de SQLite nem de HTTPS.
+    #[test]
+    fn a_nota_de_exibicao_nao_pede_aether_data() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("planilha do chefe"),
+        );
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        let data = content(&files, "src/data.rs");
+        assert!(!data.contains("aberta("), "{data}");
+        assert!(!data.contains("aether_data"), "{data}");
+        assert!(
+            !content(&files, "Cargo.toml").contains("aether-data"),
+            "sem conector, sem dependência"
+        );
+        // O caminho pelado que a Fase 21 gravava é conector, e sai canonizado.
+        project.sources[0].origem = Some("dados/clientes.csv".into());
+        let files = generate_project(
+            &project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            content(&files, "src/data.rs").contains("\"csv:dados/clientes.csv\""),
+            "a origem pelada vira csv: no gerado"
+        );
+    }
+
+    /// Conector que escreve no banco alheio não gera app: a mensagem é a mesma que
+    /// o relatório F6 dá.
+    #[test]
+    fn o_conector_que_escreve_recusa_a_geracao() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        project.sources.push(
+            DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("sqlite:loja.db#DELETE FROM clientes"),
+        );
+        let erro = generate_project(
+            &project,
+            &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+            &CodegenConfig {
+                project_name: "loja_app".into(),
+                runtime_path: "../aether-runtime".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(erro.contains("clientes"), "{erro}");
+        assert!(erro.contains("não é leitura"), "{erro}");
     }
 
     /// Sem fonte declarada o app sai byte a byte como antes da Fase 20.

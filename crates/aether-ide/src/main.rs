@@ -239,6 +239,12 @@ struct AetherIde {
     data_selected: Option<String>,
     data_new: String,
     data_rename: String,
+    /// O texto do campo de origem, com a fonte a que ele pertence — trocar de fonte
+    /// sem trocar o buffer escreveria conector na fonte errada.
+    data_origem: String,
+    data_origem_de: String,
+    /// Último resultado de ligar/buscar: (deu certo, o que dizer ao autor).
+    data_feed: Option<(bool, String)>,
     data_csv: String,
     data_col_nome: String,
     data_col_tipo: FieldType,
@@ -319,6 +325,9 @@ impl Default for AetherIde {
             data_selected: None,
             data_new: String::new(),
             data_rename: String::new(),
+            data_origem: String::new(),
+            data_origem_de: String::new(),
+            data_feed: None,
             data_csv: String::new(),
             data_col_nome: String::new(),
             data_col_tipo: FieldType::Texto,
@@ -1206,7 +1215,7 @@ impl AetherIde {
             }
         };
         fonte.nome = nome.to_string();
-        fonte.origem = Some(caminho.to_string());
+        fonte.origem = Some(format!("csv:{}", caminho.trim()));
         let (colunas, linhas) = (fonte.campos.len(), fonte.linhas.len());
         self.touch_fontes();
         if let Some(alvo) = self.project.fonte_mut(nome) {
@@ -1216,6 +1225,93 @@ impl AetherIde {
         }
         self.message =
             format!("{nome}: {colunas} colunas e {linhas} linhas importadas · salve com Ctrl+S");
+    }
+
+    /// Grava a origem como conector na fonte. A validação é a do core — o mesmo
+    /// texto que o relatório F6 dá — e no manifesto entra a forma canônica.
+    fn ligar_conector(&mut self, nome: &str, origem: &str) {
+        let texto = origem.trim().to_string();
+        let plano = match aether_core::Conector::analisar(&texto) {
+            Ok(plano) => plano,
+            Err(error) => {
+                self.data_feed = Some((false, error.to_string()));
+                return;
+            }
+        };
+        if self.project.fonte(nome).is_none() {
+            self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+            return;
+        }
+        let (gravar, aviso) = match &plano {
+            Some(plano) => (
+                plano.escrever(),
+                format!(
+                    "conector {} ligado em {nome} — \"buscar linhas\" traz o esquema e as linhas",
+                    plano.rotulo()
+                ),
+            ),
+            None if texto.is_empty() => (
+                String::new(),
+                "origem limpa: a fonte volta a viver só no manifesto".to_string(),
+            ),
+            None => (
+                texto.clone(),
+                format!("\"{texto}\" não é um conector — fica como nota de exibição"),
+            ),
+        };
+        self.touch_fontes();
+        let alvo = self
+            .project
+            .fonte_mut(nome)
+            .expect("a fonte foi conferida acima");
+        alvo.origem = if gravar.is_empty() {
+            None
+        } else {
+            Some(gravar.clone())
+        };
+        self.data_origem = gravar;
+        self.data_feed = Some((true, aviso));
+    }
+
+    /// Abre o conector agora: esquema e linhas da origem entram no desenho, com
+    /// desfazer. Se a origem não abre, nada é apagado e o erro aparece por extenso.
+    fn buscar_linhas(&mut self, nome: &str) {
+        let Some(origem) = self
+            .project
+            .fonte(nome)
+            .and_then(|fonte| fonte.origem.clone())
+        else {
+            self.data_feed = Some((false, "escreva a origem antes de buscar".into()));
+            return;
+        };
+        let base = self.project_folder();
+        match aether_data::fonte(nome, &origem, &base) {
+            Ok(dados) => {
+                let (colunas, linhas) = (dados.campos.len(), dados.linhas.len());
+                if self.project.fonte(nome).is_none() {
+                    self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+                    return;
+                }
+                self.touch_fontes();
+                let alvo = self
+                    .project
+                    .fonte_mut(nome)
+                    .expect("a fonte foi conferida acima");
+                alvo.campos = dados.campos;
+                alvo.linhas = dados.linhas;
+                self.data_feed = Some((
+                    true,
+                    format!("{colunas} colunas · {linhas} linhas de {origem}"),
+                ));
+                self.message = format!(
+                    "{nome}: {colunas} colunas e {linhas} linhas do conector · Ctrl+S salva"
+                );
+            }
+            Err(error) => {
+                self.data_feed = Some((false, error));
+                self.message = format!("{nome}: a origem não abriu — o desenho ficou como estava");
+            }
+        }
     }
 
     fn exportar_csv(&mut self, nome: &str, caminho: &str) {
@@ -2258,6 +2354,17 @@ impl AetherIde {
             .clone()
             .filter(|nome| nomes.contains(nome))
             .or_else(|| nomes.first().cloned());
+        // O campo de origem pertence à fonte escolhida: sem trocar o buffer junto,
+        // ligar um conector escreveria na fonte anterior.
+        if self.data_origem_de != selecionada.as_deref().unwrap_or_default() {
+            self.data_origem_de = selecionada.clone().unwrap_or_default();
+            self.data_origem = selecionada
+                .as_ref()
+                .and_then(|nome| self.project.fonte(nome))
+                .and_then(|fonte| fonte.origem.clone())
+                .unwrap_or_default();
+            self.data_feed = None;
+        }
         let resumo = selecionada
             .as_ref()
             .and_then(|nome| self.project.fonte(nome))
@@ -2440,9 +2547,64 @@ impl AetherIde {
                                 self.excluir_fonte(&nome_sel);
                             }
                         });
-                        if !resumo.origem.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(
+                                "CONECTOR EXTERNO — csv:dados.csv · sqlite:loja.db#pedidos · https://api/x#data.itens",
+                            )
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.data_origem)
+                                    .desired_width(320.0)
+                                    .hint_text("sqlite:loja.db#clientes"),
+                            );
+                            if ui
+                                .small_button("ligar")
+                                .on_hover_text(
+                                    "Confere a origem e grava na fonte. %VAR% do ambiente                                      é expandido na hora de abrir, então o token fica fora do projeto.",
+                                )
+                                .clicked()
+                            {
+                                let origem = self.data_origem.clone();
+                                self.ligar_conector(&nome_sel, &origem);
+                            }
+                            let vivo = aether_core::Conector::analisar(&self.data_origem)
+                                .ok()
+                                .flatten()
+                                .is_some();
+                            ui.add_enabled_ui(vivo, |ui| {
+                                if ui
+                                    .small_button("buscar linhas")
+                                    .on_hover_text(
+                                        "Abre a origem agora e troca o esquema e as linhas do                                          desenho. O que estava lá volta no desfazer.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.buscar_linhas(&nome_sel);
+                                }
+                            });
+                        });
+                        if let Some((ok, texto)) = self.data_feed.clone() {
                             ui.label(
-                                RichText::new(format!("origem: {}", resumo.origem))
+                                RichText::new(texto)
+                                    .size(11.0)
+                                    .color(if ok {
+                                        ACCENT
+                                    } else {
+                                        egui::Color32::DARK_RED
+                                    }),
+                            );
+                        } else if !resumo.origem.is_empty() {
+                            let nota = aether_core::Conector::analisar(&resumo.origem)
+                                .ok()
+                                .flatten()
+                                .map(|plano| plano.rotulo().to_string())
+                                .unwrap_or_else(|| "nota".to_string());
+                            ui.label(
+                                RichText::new(format!("origem ligada: {nota} · {}", resumo.origem))
                                     .size(10.5)
                                     .color(MUTED),
                             );
@@ -6249,5 +6411,131 @@ mod tests {
             app.doc.root.children[0].data_bind, None,
             "fonte excluída não deixa ligação órfã"
         );
+    }
+
+    fn painel_com_fonte(dir: &str, fonte: DataSource) -> AetherIde {
+        AetherIde {
+            project_path: format!("{dir}/loja.aetherproj"),
+            screen_active: "TelaPrincipal".into(),
+            doc: DesignDocument::new("TelaPrincipal"),
+            project: AppProject {
+                name: "loja".into(),
+                sources: vec![fonte],
+                ..AppProject::new("loja")
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn o_painel_liga_o_conector_e_busca_as_linhas_do_arquivo() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-conn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("clientes.csv"),
+            "id,nome
+1,douglas
+2,ana
+",
+        )
+        .unwrap();
+        let mut app = painel_com_fonte(
+            &dir.display().to_string(),
+            DataSource::new("clientes").with_field("id", FieldType::Inteiro),
+        );
+        app.ligar_conector("clientes", "  csv:clientes.csv  ");
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().origem.as_deref(),
+            Some("csv:clientes.csv"),
+            "o manifesto guarda a forma canônica"
+        );
+        assert_eq!(
+            app.data_origem, "csv:clientes.csv",
+            "o campo mostra a canônica"
+        );
+        assert!(app.data_feed.as_ref().unwrap().0);
+        app.buscar_linhas("clientes");
+        let fonte = app.project.fonte("clientes").unwrap();
+        assert_eq!(
+            fonte
+                .campos
+                .iter()
+                .map(|c| c.nome.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "nome"]
+        );
+        assert_eq!(fonte.linhas.len(), 2);
+        assert_eq!(fonte.origem.as_deref(), Some("csv:clientes.csv"));
+        assert!(app.fontes_dirty, "conector ligado suja o projeto");
+        assert!(app.message.contains("do conector"), "{}", app.message);
+        app.desfazer_fontes();
+        let volta = app.project.fonte("clientes").unwrap();
+        assert_eq!(
+            volta.campos.len(),
+            1,
+            "um nível de desfazer volta o esquema"
+        );
+        assert!(volta.linhas.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_busca_que_nao_abre_deixa_o_desenho_do_mesmo_tamanho() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-frio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_origem("csv:clientes.csv");
+        fonte.push_bruto(&["7"]);
+        let mut app = painel_com_fonte(&dir.display().to_string(), fonte);
+        app.buscar_linhas("clientes");
+        let (ok, texto) = app.data_feed.clone().unwrap();
+        assert!(!ok, "{texto}");
+        assert!(texto.contains("não encontrei"), "{texto}");
+        assert!(
+            texto.contains(&dir.display().to_string()),
+            "diz onde procurou: {texto}"
+        );
+        let fonte = app.project.fonte("clientes").unwrap();
+        assert_eq!(fonte.linhas.len(), 1, "busca malsucedida não apaga nada");
+        assert_eq!(fonte.campos.len(), 1);
+        assert!(app.data_undo.is_none(), "não houve toque nas fontes");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn o_conector_que_escreve_nao_e_ligado_e_a_nota_continua_livre() {
+        let mut app = painel_com_fonte(
+            "C:/tmp",
+            DataSource::new("clientes").with_field("id", FieldType::Inteiro),
+        );
+        app.ligar_conector("clientes", "sqlite:loja.db#DROP TABLE clientes");
+        assert!(
+            app.project.fonte("clientes").unwrap().origem.is_none(),
+            "origem recusada não entra no projeto"
+        );
+        let (ok, texto) = app.data_feed.clone().unwrap();
+        assert!(!ok, "{texto}");
+        assert!(texto.contains("não é leitura"), "{texto}");
+        app.ligar_conector("clientes", "planilha do chefe");
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().origem.as_deref(),
+            Some("planilha do chefe"),
+            "nota de exibição continua sendo guarda sem reclamação"
+        );
+        app.buscar_linhas("clientes");
+        assert!(
+            app.data_feed
+                .clone()
+                .unwrap()
+                .1
+                .contains("não é um conector"),
+            "{:?}",
+            app.data_feed
+        );
+        app.ligar_conector("clientes", "");
+        assert!(app.project.fonte("clientes").unwrap().origem.is_none());
     }
 }
