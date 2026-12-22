@@ -854,7 +854,7 @@ fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource])
         return false;
     }
     draft.data_bind = desejado;
-    aplicar_previa_lista(draft, fontes);
+    aplicar_previa_caixa(draft, fontes);
     true
 }
 
@@ -862,7 +862,7 @@ fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource])
 /// o app lê a fonte inteira quando abre.
 const LINHAS_DA_PRANCHETA: usize = 40;
 
-/// A coluna inteira de uma fonte, um texto por registro — o que o `ListView` mostra.
+/// A coluna inteira de uma fonte, um texto por registro — o que a lista ou a caixa mostra.
 fn coluna_da_fonte(fontes: &[DataSource], fonte: &str, campo: &str) -> Vec<String> {
     let Some(fonte) = fontes.iter().find(|f| f.nome == fonte) else {
         return Vec::new();
@@ -891,10 +891,15 @@ fn itens_estao_vazios(draft: &ComponentNode) -> bool {
     }
 }
 
-/// Liga o `ListView` e traz a coluna para a prancheta: o retângulo mostra as linhas
-/// reais da fonte em vez de ficar vazio. Itens escritos à mão não são apagados.
-fn aplicar_previa_lista(draft: &mut ComponentNode, fontes: &[DataSource]) {
-    if draft.component_type != ComponentType::ListView || !itens_estao_vazios(draft) {
+/// Liga o `ListView` ou o `ComboBox` e traz a coluna para a prancheta: o retângulo
+/// mostra as linhas reais da fonte em vez de ficar vazio. Itens escritos à mão não
+/// são apagados.
+fn aplicar_previa_caixa(draft: &mut ComponentNode, fontes: &[DataSource]) {
+    if !matches!(
+        draft.component_type,
+        ComponentType::ListView | ComponentType::ComboBox
+    ) || !itens_estao_vazios(draft)
+    {
         return;
     }
     let Some(DataBind { fonte, campo }) = draft.data_bind.as_ref() else {
@@ -1183,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lista_ligada_recebe_as_linhas_da_fonte_na_prancheta() {
+    fn a_lista_e_a_caixa_ligadas_recebem_as_linhas_da_fonte_na_prancheta() {
         let fontes = fornecedores();
         let bind = DataBind {
             fonte: "fornecedor".into(),
@@ -1192,18 +1197,28 @@ mod tests {
 
         let mut lista = ComponentNode::new(ComponentType::ListView);
         lista.data_bind = Some(bind.clone());
-        aplicar_previa_lista(&mut lista, &fontes);
+        aplicar_previa_caixa(&mut lista, &fontes);
         assert_eq!(
             lista.properties.get("items"),
             Some(&PropertyValue::String("Delta\nEcho".into())),
             "a prancheta mostra as linhas reais, não um retângulo vazio"
         );
 
+        // A caixa ligada recebe a mesma coluna: o preview do ComboBox lê `items`.
+        let mut caixa = ComponentNode::new(ComponentType::ComboBox);
+        caixa.data_bind = Some(bind.clone());
+        aplicar_previa_caixa(&mut caixa, &fontes);
+        assert_eq!(
+            caixa.properties.get("items"),
+            Some(&PropertyValue::String("Delta\nEcho".into())),
+            "a suspensa mostra as opções reais da fonte"
+        );
+
         // Item escrito à mão manda: ligar a fonte não apaga o desenho do autor.
         let mut autoral = ComponentNode::new(ComponentType::ListView)
             .with_property("items", PropertyValue::String("um\ndois".into()));
         autoral.data_bind = Some(bind.clone());
-        aplicar_previa_lista(&mut autoral, &fontes);
+        aplicar_previa_caixa(&mut autoral, &fontes);
         assert_eq!(
             autoral.properties.get("items"),
             Some(&PropertyValue::String("um\ndois".into()))
@@ -1215,7 +1230,7 @@ mod tests {
             fonte: "fornecedor".into(),
             campo: "sumida".into(),
         });
-        aplicar_previa_lista(&mut torto, &fontes);
+        aplicar_previa_caixa(&mut torto, &fontes);
         assert!(torto.properties.get("items").is_none());
     }
 }
