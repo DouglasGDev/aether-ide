@@ -261,9 +261,9 @@ impl CursorAction {
     }
 }
 
-/// Componentes que sabem mostrar ou editar o campo de uma fonte. No `ListView` o
-/// campo não é uma célula: é a coluna inteira, uma linha da lista por registro — e a
-/// linha marcada é o cursor da fonte, do jeito do DBGrid do Delphi.
+/// Componentes que sabem mostrar ou editar o campo de uma fonte. No `ListView` e no
+/// `ComboBox` o campo não é uma célula: é a coluna inteira, uma linha por registro — e
+/// a linha marcada é o cursor da fonte, do jeito do DBGrid e do DBLookupComboBox.
 pub fn aceita_ligacao(tipo: &ComponentType) -> bool {
     matches!(
         tipo,
@@ -274,6 +274,7 @@ pub fn aceita_ligacao(tipo: &ComponentType) -> bool {
             | ComponentType::Switch
             | ComponentType::Slider
             | ComponentType::ListView
+            | ComponentType::ComboBox
     )
 }
 

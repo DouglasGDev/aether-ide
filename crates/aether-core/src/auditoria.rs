@@ -922,6 +922,21 @@ mod tests {
         );
     }
 
+    /// A caixa que lê a fonte não é componente mudo: ligá-la é desenho legal.
+    #[test]
+    fn ligacao_na_caixa_de_pesquisa_nao_bloqueia() {
+        let mut docs = docs_inteiros();
+        let caixa =
+            componente(ComponentType::ComboBox, "Fornecedor").com_ligacao("pedido", "cliente");
+        docs[0].1.root.children.push(caixa);
+        let rel = auditar_projeto(&projeto(), &docs);
+        assert_eq!(
+            codigo(&rel, "ligacao-no-componente-errado").map(|a| a.componente.as_str()),
+            None,
+            "o ComboBox mostra a coluna inteira, como o DBLookupComboBox"
+        );
+    }
+
     #[test]
     fn evento_que_o_tipo_nao_conhece_bloqueia() {
         let mut docs = docs_inteiros();
