@@ -237,29 +237,39 @@ impl ObjectInspector {
                         changed = true;
                     }
                     commit |= response.lost_focus();
+                    let completa_id = ui.id().with("class-complete");
+                    // No quadro do aperto o egui já devolve o foco do campo, então a
+                    // lista precisa continuar de pé pela suspensa aberta: se depender
+                    // só do foco, ela fecha antes do escolha existir.
+                    let aberta = ui.memory(|m| m.is_popup_open(completa_id));
                     let partial = text.rsplit(' ').next().unwrap_or("").to_string();
-                    let options = if response.has_focus() {
+                    let options = if response.has_focus() || aberta {
                         hints.completions(&partial)
                     } else {
                         Vec::new()
                     };
-                    if !options.is_empty() {
+                    if (response.has_focus() || aberta) && !options.is_empty() {
+                        // A suspensa do egui só é desenhada quando alguém a abre; sem
+                        // isto o autocompletar ficava escrito no código mas nunca na tela.
+                        ui.memory_mut(|m| m.open_popup(completa_id));
                         let mut picked: Option<String> = None;
                         egui::containers::popup::popup_below_widget(
                             ui,
-                            ui.id().with("class-complete"),
+                            completa_id,
                             &response,
-                            egui::containers::popup::PopupCloseBehavior::CloseOnClick,
+                            egui::containers::popup::PopupCloseBehavior::IgnoreClicks,
                             |ui| {
                                 ui.set_min_width(response.rect.width().max(190.0));
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 for option in &options {
+                                    // O escolha pega no aperto, não na soltura: a
+                                    // suspensa não sobrevive ao quadro seguinte.
                                     if ui
                                         .selectable_label(
                                             false,
                                             RichText::new(option).monospace().size(12.0),
                                         )
-                                        .clicked()
+                                        .is_pointer_button_down_on()
                                     {
                                         picked = Some(option.clone());
                                     }
@@ -275,7 +285,10 @@ impl ObjectInspector {
                             changed = true;
                             commit = true;
                             response.request_focus();
+                            ui.memory_mut(|m| m.close_popup());
                         }
+                    } else if aberta {
+                        ui.memory_mut(|m| m.close_popup());
                     }
                     let resolution = hints.resolver.resolve_node(draft);
                     if !resolution.unknown.is_empty() {
@@ -815,32 +828,94 @@ fn draw_data_bind(ui: &mut Ui, draft: &mut ComponentNode, fontes: &[DataSource])
     if let Some((_, campos)) = linhas.iter().find(|(nome, _)| nome == &nome_fonte)
         && !nome_fonte.is_empty()
     {
-        let rotulo_campo = if nome_campo.is_empty() {
-            "escolher…".to_string()
-        } else {
-            nome_campo.clone()
-        };
         let tipo = campos
             .iter()
             .find(|(nome, _)| nome == &nome_campo)
             .map(|(_, tipo)| *tipo)
             .unwrap_or("");
-        let mut escolhido_campo = nome_campo.clone();
-        ui.horizontal(|ui| {
-            field_label(ui, "Campo");
-            egui::ComboBox::from_id_salt("data_campo")
-                .width(150.0)
-                .selected_text(RichText::new(rotulo_campo).monospace().size(11.5))
-                .show_ui(ui, |ui| {
-                    for (nome, _) in campos {
-                        ui.selectable_value(&mut escolhido_campo, nome.clone(), nome.as_str());
+        // A coluna se escolhe digitando, não rolando a lista inteira: o campo mostra a
+        // coluna ligada e vira busca enquanto tem o cursor. Numa tabela importada de 40
+        // colunas, achar `telefone` no suspenso era rolar até o fim.
+        let filtro_id = ui.id().with("campo_filtro");
+        let mut texto = ui
+            .data(|d| d.get_temp::<String>(filtro_id))
+            .unwrap_or_else(|| nome_campo.clone());
+        let resposta = ui
+            .horizontal(|ui| {
+                field_label(ui, "Campo");
+                let caixa = ui.add_sized(
+                    [150.0, 24.0],
+                    egui::TextEdit::singleline(&mut texto)
+                        .id_salt("data_campo")
+                        .hint_text("escolher…")
+                        .font(egui::FontId::monospace(11.5))
+                        .margin(egui::vec2(6.0, 3.0)),
+                );
+                if !tipo.is_empty() {
+                    ui.label(RichText::new(tipo).size(10.5).color(MUTED));
+                }
+                caixa
+            })
+            .inner;
+        // Igual ao valor não é busca: sem digitar nada a lista se mostra inteira.
+        let alvo = if texto == nome_campo {
+            String::new()
+        } else {
+            texto.trim().to_lowercase()
+        };
+        let opções: Vec<&str> = campos
+            .iter()
+            .filter(|(nome, _)| alvo.is_empty() || nome.to_lowercase().contains(&alvo))
+            .map(|(nome, _)| nome.as_str())
+            .collect();
+        let busca_id = ui.id().with("campo_busca");
+        // O egui só desenha a suspensa que alguém abriu: sem `open_popup` o
+        // `popup_below_widget` devolve `None` e a lista nunca aparece.
+        let aberta = ui.memory(|m| m.is_popup_open(busca_id));
+        if (resposta.has_focus() || aberta) && !opções.is_empty() {
+            ui.memory_mut(|m| m.open_popup(busca_id));
+            let mut marcio: Option<String> = None;
+            egui::containers::popup::popup_below_widget(
+                ui,
+                busca_id,
+                &resposta,
+                egui::containers::popup::PopupCloseBehavior::IgnoreClicks,
+                |ui| {
+                    ui.set_min_width(resposta.rect.width().max(150.0));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for nome in &opções {
+                        // Pega no aperto, não na soltura: no quadro do aperto o egui já
+                        // devolve o foco do campo, então na soltura a suspensa não estaria
+                        // desenhada e o escolha se perderia.
+                        if ui
+                            .selectable_label(
+                                *nome == nome_campo.as_str(),
+                                RichText::new(*nome).monospace().size(12.0),
+                            )
+                            .is_pointer_button_down_on()
+                        {
+                            marcio = Some((*nome).to_string());
+                        }
                     }
-                });
-            if !nome_campo.is_empty() {
-                ui.label(RichText::new(tipo).size(10.5).color(MUTED));
+                },
+            );
+            if let Some(nome) = marcio {
+                nome_campo = nome;
+                texto = nome_campo.clone();
+                ui.memory_mut(|m| m.close_popup());
             }
-        });
-        nome_campo = escolhido_campo;
+        } else if aberta {
+            ui.memory_mut(|m| m.close_popup());
+        }
+        // Enter fecha o gesto: um acerto escolhe; mais de um deixa o autor bater na lista.
+        let confirmou = resposta.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if confirmou && opções.len() == 1 {
+            nome_campo = opções[0].to_string();
+        }
+        if confirmou || resposta.lost_focus() || !resposta.has_focus() {
+            texto = nome_campo.clone();
+        }
+        ui.data_mut(|d| d.insert_temp(filtro_id, texto));
     }
     let desejado = if nome_fonte.is_empty() {
         None
@@ -1232,5 +1307,267 @@ mod tests {
         });
         aplicar_previa_caixa(&mut torto, &fontes);
         assert!(torto.properties.get("items").is_none());
+    }
+
+    /// A busca de coluna precisa de uma tabela larga para ter o que filtrar.
+    fn doze_colunas() -> Vec<DataSource> {
+        use aether_core::{DataField, FieldType};
+        let nomes = [
+            "id", "nome", "razao", "endereco", "telefone", "cidade", "ativo", "cep", "pais",
+            "moeda", "notas", "selo",
+        ];
+        vec![DataSource {
+            nome: "fornecedor".into(),
+            campos: nomes
+                .iter()
+                .map(|n| DataField {
+                    nome: (*n).to_string(),
+                    tipo: FieldType::Texto,
+                })
+                .collect(),
+            linhas: Vec::new(),
+            origem: None,
+        }]
+    }
+
+    /// O que o quadro pintou de texto, com a caixa de cada trecho.
+    fn textos_pintados(formas: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn desce(forma: &egui::Shape, fora: &mut Vec<(String, egui::Rect)>) {
+            match forma {
+                egui::Shape::Text(t) => fora.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                egui::Shape::Vec(lista) => {
+                    for s in lista {
+                        desce(s, fora);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut fora = Vec::new();
+        for forma in formas {
+            desce(&forma.shape, &mut fora);
+        }
+        fora
+    }
+
+    /// A coluna se escolhe digitando: com o cursor no campo, o que se digita filtra a
+    /// lista, um clique na linha que sobrou liga a coluna, e o texto torto que não virou
+    /// escolha não deixa rastro no desenho.
+    #[test]
+    fn a_busca_de_coluna_filtra_e_escolhe() {
+        let ctx = egui::Context::default();
+        let fontes = doze_colunas();
+        let mut draft = ComponentNode::new(ComponentType::ListView);
+        draft.data_bind = Some(DataBind {
+            fonte: "fornecedor".into(),
+            campo: String::new(),
+        });
+        let entrada_base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let desenhar = |app: &mut ComponentNode, entrada: egui::RawInput| {
+            let fontes = fontes.clone();
+            ctx.run(entrada, |ctx| {
+                egui::Area::new(egui::Id::new("ligacao"))
+                    .fixed_pos(egui::pos2(20.0, 20.0))
+                    .show(ctx, |ui| {
+                        ui.set_width(360.0);
+                        draw_data_bind(ui, app, &fontes);
+                    });
+            })
+        };
+        let mut entrada = entrada_base.clone();
+        // O primeiro quadro de um Context novo não pinta texto: aquece antes de medir.
+        desenhar(&mut draft, entrada.clone());
+        let saida = desenhar(&mut draft, entrada.clone());
+        let rótulos = textos_pintados(&saida.shapes);
+        let campo = rótulos
+            .iter()
+            .find(|(t, _)| t == "Campo")
+            .map(|(_, c)| *c)
+            .expect("o inspetor não pintou o rótulo Campo");
+        assert_eq!(
+            rótulos.iter().filter(|(t, _)| t == "telefone").count(),
+            0,
+            "a lista de colunas se mostra sem o autor pedir"
+        );
+
+        // Clique no campo: a caixa fica à direita do rótulo.
+        let ponto = egui::pos2(campo.max.x + 26.0, campo.center().y);
+        let mut caixa = None;
+        for quadro in 0..4 {
+            entrada.events = if quadro == 0 {
+                vec![egui::Event::PointerMoved(ponto)]
+            } else if quadro == 1 {
+                vec![botao(ponto, true)]
+            } else if quadro == 2 {
+                vec![botao(ponto, false)]
+            } else {
+                "tel"
+                    .chars()
+                    .map(|c| egui::Event::Text(c.to_string()))
+                    .collect()
+            };
+            let saida = desenhar(&mut draft, entrada.clone());
+            let pintados = textos_pintados(&saida.shapes);
+            caixa = pintados
+                .iter()
+                .find(|(t, _)| t == "telefone")
+                .map(|(_, c)| *c)
+                .or(caixa);
+            if quadro == 3 {
+                assert_eq!(
+                    pintados.iter().filter(|(t, _)| t == "telefone").count(),
+                    1,
+                    "a busca por `tel` não revelou a coluna"
+                );
+                for torto in ["endereco", "cidade", "moeda"] {
+                    assert!(
+                        !pintados.iter().any(|(t, _)| t == torto),
+                        "a busca por `tel` ainda pinta {torto}"
+                    );
+                }
+            }
+        }
+        let caixa = caixa.expect("a coluna filtrada não apareceu na lista");
+
+        // Clique na linha que sobrou: é a ligação que entra no desenho.
+        let alvo = caixa.center();
+        for quadro in 0..3 {
+            entrada.events = if quadro == 0 {
+                vec![egui::Event::PointerMoved(alvo)]
+            } else if quadro == 1 {
+                vec![botao(alvo, true)]
+            } else {
+                vec![botao(alvo, false)]
+            };
+            desenhar(&mut draft, entrada.clone());
+        }
+        assert_eq!(
+            draft.data_bind.as_ref().map(|b| b.campo.as_str()),
+            Some("telefone"),
+            "clicar a linha filtrada não ligou a coluna"
+        );
+
+        // A lista era a busca, não uma janela: escolhida a coluna e saído do campo,
+        // ela some e o rótulo volta a ser só o nome ligado.
+        let saida = desenhar(&mut draft, entrada.clone());
+        let pintados = textos_pintados(&saida.shapes);
+        for torto in ["endereco", "cidade", "moeda"] {
+            assert!(
+                !pintados.iter().any(|(t, _)| t == torto),
+                "a lista de colunas ficou aberta depois da escolha"
+            );
+        }
+        let no_campo = |c: egui::Rect| {
+            c.center().y > campo.center().y - 14.0
+                && c.center().y < campo.center().y + 14.0
+                && c.center().x > campo.max.x
+        };
+        assert!(
+            pintados
+                .iter()
+                .any(|(t, c)| t == "telefone" && no_campo(*c)),
+            "o campo não mostra a coluna escolhida"
+        );
+    }
+
+    /// O autocompletar de classes estava escrito no código mas nunca aparecia na tela:
+    /// a suspensa do egui só é desenhada para quem a abre. Bater no campo, digitar e
+    /// pegar a sugestão pelo aperto é o gesto do autor.
+    #[test]
+    fn o_autocompletar_de_classe_surge_na_tela_e_escolhe() {
+        let ctx = egui::Context::default();
+        let doc = DesignDocument::default();
+        let hints = StyleHints::new(&doc);
+        let node = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let mut inspetor = ObjectInspector {
+            tab: InspectorTab::Style,
+            ..Default::default()
+        };
+        let mut entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut gravados: Vec<ComponentNode> = Vec::new();
+        let mut pintar = |events: Vec<egui::Event>| {
+            entrada.events = events;
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                egui::Area::new(egui::Id::new("inspetor"))
+                    .fixed_pos(egui::pos2(20.0, 20.0))
+                    .show(ctx, |ui| {
+                        ui.set_width(340.0);
+                        gravados.extend(inspetor.draw(ui, Some(&node), false, &hints));
+                    });
+            });
+            textos_pintados(&saida.shapes)
+        };
+        let _ = pintar(Vec::new());
+        let títulos = pintar(Vec::new());
+        assert!(
+            !títulos.iter().any(|(t, _)| t == "bg-blue-600"),
+            "a sugestão aparece sem o autor pedir"
+        );
+        let titulo = títulos
+            .iter()
+            .find(|(t, _)| t == "CLASSES")
+            .map(|(_, c)| *c)
+            .expect("a aba Estilo não pintou o rótulo CLASSES");
+        // A caixa de classes é a linha inteira logo abaixo do rótulo da seção.
+        let ponto = egui::pos2(titulo.center().x, titulo.max.y + 16.0);
+        pintar(vec![egui::Event::PointerMoved(ponto)]);
+        pintar(vec![botao(ponto, true)]);
+        pintar(vec![botao(ponto, false)]);
+        let _ = pintar(
+            "bg-blue-6"
+                .chars()
+                .map(|c| egui::Event::Text(c.to_string()))
+                .collect(),
+        );
+        // Um `Area` novo gasta o primeiro quadro medindo a si mesmo: a lista aparece
+        // no quadro seguinte, igual ao que o autor vê na janela.
+        let pintados = pintar(Vec::new());
+        let sugestão = pintados
+            .iter()
+            .find(|(t, _)| t == "bg-blue-600")
+            .map(|(_, c)| *c)
+            .expect("o autocompletar não pintou a sugestão");
+        assert!(
+            sugestão.min.y >= ponto.y,
+            "a sugestão saiu da suspensa: {sugestão:?}"
+        );
+
+        let alvo = sugestão.center();
+        pintar(vec![egui::Event::PointerMoved(alvo)]);
+        pintar(vec![botao(alvo, true)]);
+        let token = gravados
+            .last()
+            .and_then(|g| g.classes.first())
+            .map(String::as_str);
+        assert_eq!(
+            token,
+            Some("bg-blue-600"),
+            "apertar a sugestão não escreveu o token no desenho"
+        );
+    }
+
+    /// Apertar ou soltar o botão esquerdo em `ponto`.
+    fn botao(ponto: egui::Pos2, pressionado: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: ponto,
+            button: egui::PointerButton::Primary,
+            pressed: pressionado,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 }
