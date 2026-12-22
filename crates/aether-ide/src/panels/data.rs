@@ -30,8 +30,36 @@ impl AetherIde {
         });
         self.fontes_dirty = true;
         self.data_refresh = 0;
+        self.fechar_edicoes_de_fonte();
+    }
+
+    /// Fecha o que o painel abre sob demanda: um gesto mudou o esquema, a linha ou a
+    /// fonte, e nenhum editor pode ficar apontando para o que não existe mais.
+    pub(crate) fn fechar_edicoes_de_fonte(&mut self) {
         self.data_edit = None;
         self.data_edit_row.clear();
+        self.data_col_sel = None;
+        self.data_adding_col = false;
+        self.data_renaming = false;
+        self.data_creating = false;
+    }
+
+    /// Bater numa fonte da lista troca o inspetor inteiro: o campo de origem, a coluna
+    /// marcada e o registro em edição são da fonte anterior e não podem acompanhar.
+    pub(crate) fn escolher_fonte(&mut self, nome: &str) {
+        if self.data_selected.as_deref() == Some(nome) {
+            return;
+        }
+        self.data_selected = Some(nome.to_string());
+        self.data_rename = nome.to_string();
+        self.data_origem = self
+            .project
+            .fonte(nome)
+            .and_then(|fonte| fonte.origem.clone())
+            .unwrap_or_default();
+        self.data_origem_de = nome.to_string();
+        self.data_feed = None;
+        self.fechar_edicoes_de_fonte();
     }
 
     pub(crate) fn desfazer_fontes(&mut self) {
@@ -53,8 +81,7 @@ impl AetherIde {
         }
         self.fontes_dirty = true;
         self.data_refresh = 0;
-        self.data_edit = None;
-        self.data_edit_row.clear();
+        self.fechar_edicoes_de_fonte();
         self.message = "Último gesto no painel Dados desfeito — salve com Ctrl+S.".into();
     }
 
@@ -186,11 +213,17 @@ impl AetherIde {
         fonte.nome = nome.to_string();
         fonte.origem = Some(format!("csv:{}", caminho.trim()));
         let (colunas, linhas) = (fonte.campos.len(), fonte.linhas.len());
+        let origem = fonte.origem.clone().unwrap_or_default();
         self.touch_fontes();
         if let Some(alvo) = self.project.fonte_mut(nome) {
             alvo.campos = fonte.campos;
             alvo.linhas = fonte.linhas;
             alvo.origem = fonte.origem;
+        }
+        // O campo de origem é o retrato da fonte: se ele ficou com o texto antigo,
+        // "ligar" em seguida gravaria o conector que o CSV já tinha trocado.
+        if self.data_origem_de == nome {
+            self.data_origem = origem;
         }
         self.message =
             format!("{nome}: {colunas} colunas e {linhas} linhas importadas · salve com Ctrl+S");
@@ -442,8 +475,9 @@ impl AetherIde {
         }
     }
 
-    /// O painel Dados do projeto: as fontes que as telas ligam, o esquema, as linhas
-    /// e o CSV que as alimenta — o `TClientDataSet` à vista, como no Delphi.
+    /// O painel Dados do projeto: a lista de fontes à esquerda e, à direita, o inspetor
+    /// da escolhida — colunas, origem e registros. O número se lê na linha e o campo
+    /// aparece quando o autor pede: o `TDataSource` à vista, como no Delphi.
     pub(crate) fn show_data_window(&mut self, ctx: &egui::Context) {
         if !self.data_window {
             return;
@@ -484,7 +518,6 @@ impl AetherIde {
                     .map(|c| (c.nome.clone(), c.tipo.rotulo().to_string()))
                     .collect(),
                 linhas: fonte.linhas.len(),
-                origem: fonte.origem.clone().unwrap_or_default(),
                 grade: fonte
                     .linhas
                     .iter()
@@ -511,9 +544,10 @@ impl AetherIde {
         let mut aberto = true;
         let cabeca = self.project.name.clone();
         let ligacoes = self.data_snapshot.len();
+        let alterado = self.fontes_dirty;
         egui::Window::new("Fontes de dados")
             .id(egui::Id::new("data_window"))
-            .default_size([880.0, 560.0])
+            .default_size([900.0, 560.0])
             .open(&mut aberto)
             .show(ctx, |ui| {
                 panel::panel_header(ui, &cabeca, |ui| {
@@ -530,114 +564,100 @@ impl AetherIde {
                     )
                     .on_hover_text("campos de componente apontando para uma fonte");
                     if !quebradas.is_empty() {
-                        panel::chip(ui, &quebradas.len().to_string(), Tone::Bad)
-                            .on_hover_text("ligações sem fonte ou coluna no projeto");
+                        panel::chip(
+                            ui,
+                            &panel::plural(quebradas.len(), "quebrada", "quebradas"),
+                            Tone::Bad,
+                        )
+                        .on_hover_text("ligações sem fonte ou coluna no projeto");
+                    }
+                    if alterado {
+                        panel::chip(ui, "não salvo", Tone::Warn)
+                            .on_hover_text("Ctrl+S grava as fontes no manifesto do projeto");
                     }
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                // A régua do vão se pinta depois: `ui.separator()` numa linha horizontal pede
+                // a altura disponível e a janela cresce um tique por quadro atrás dela.
+                let topo_da_linha = ui.cursor().min.y;
+                let mut vão = 0.0;
+                ui.horizontal_top(|ui| {
+                    // ---------------- a lista: uma linha por fonte ----------------
                     ui.vertical(|ui| {
-                        panel::group(ui, "Fontes do projeto", None, |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height(210.0)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for nome in &nomes {
-                                        let sel = selecionada.as_deref() == Some(nome.as_str());
-                                        let resumo = self.project.fonte(nome).map(|fonte| {
-                                            format!(
-                                                "{} colunas · {} registros · {} ligações",
-                                                fonte.campos.len(),
-                                                fonte.linhas.len(),
-                                                liga(nome, None)
-                                            )
+                        ui.set_width(216.0);
+                        panel::section(
+                            ui,
+                            "fontes do projeto",
+                            Some(
+                                "a fonte nasce com a coluna id; o resto vem do CSV ou do conector",
+                            ),
+                        );
+                        let escolha = selecionada.clone();
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, true])
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                if nomes.is_empty() {
+                                    panel::empty_state(ui, "Nenhuma fonte — crie a primeira.");
+                                }
+                                for nome in &nomes {
+                                    let detalhe =
+                                        self.project.fonte(nome).map_or(String::new(), |fonte| {
+                                            let quantas = liga(nome, None);
+                                            if fonte.campos.is_empty() {
+                                                "sem coluna".to_string()
+                                            } else if fonte.linhas.is_empty() {
+                                                "sem registro".to_string()
+                                            } else if quantas == 0 {
+                                                "sem ligação".to_string()
+                                            } else {
+                                                panel::plural(quantas, "ligação", "ligações")
+                                            }
                                         });
-                                        let resposta = match resumo {
-                                            Some(texto) => ui
-                                                .selectable_label(
-                                                    sel,
-                                                    RichText::new(nome).monospace(),
-                                                )
-                                                .on_hover_text(texto),
-                                            None => ui
-                                                .selectable_label(sel, RichText::new(nome).monospace()),
-                                        };
-                                        if resposta.clicked() {
-                                            self.data_selected = Some(nome.clone());
-                                            self.data_rename = nome.clone();
-                                            self.data_edit = None;
-                                            self.data_edit_row.clear();
-                                        }
+                                    let marcada = escolha.as_deref() == Some(nome.as_str());
+                                    if panel::item(ui, nome, &detalhe, marcada).clicked() {
+                                        let nome = nome.clone();
+                                        self.escolher_fonte(&nome);
                                     }
-                                });
-                            if nomes.is_empty() {
-                                panel::empty_state(
-                                    ui,
-                                    "Nenhuma fonte — crie uma e importe o CSV.",
-                                );
+                                }
+                            });
+                        ui.add_space(2.0);
+                        if self.data_creating {
+                            let (confirmou, escapou) = editor_de_nome(
+                                ui,
+                                egui::Id::new("fonte_nova"),
+                                &mut self.data_new,
+                                92.0,
+                                "pedido",
+                            );
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if confirmou || ui.small_button("criar").clicked() {
+                                let base = self.data_new.clone();
+                                self.nova_fonte(&base);
+                                self.data_new.clear();
                             }
-                        });
-                        panel::group(
-                            ui,
-                            "Nova fonte",
-                            Some("nasce com a coluna id; o resto vem do CSV"),
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.data_new)
-                                            .desired_width(120.0)
-                                            .hint_text("pedido"),
-                                    );
-                                    if ui.small_button("criar").clicked() {
-                                        let base = self.data_new.clone();
-                                        self.nova_fonte(&base);
-                                        self.data_new.clear();
-                                    }
-                                });
-                            },
-                        );
-                        panel::group(
-                            ui,
-                            "CSV",
-                            Some("o cabeçalho dá as colunas e os valores dão os tipos"),
-                            |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.data_csv)
-                                        .desired_width(220.0)
-                                        .hint_text("dados/pedidos.csv"),
-                                );
-                                let tem =
-                                    selecionada.is_some() && !self.data_csv.trim().is_empty();
-                                ui.add_enabled_ui(tem, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .small_button("importar")
-                                            .on_hover_text("Troca as colunas e os registros da fonte")
-                                            .clicked()
-                                        {
-                                            let nome = selecionada.clone().unwrap_or_default();
-                                            let caminho = self.data_csv.trim().to_string();
-                                            self.importar_csv(&nome, &caminho);
-                                        }
-                                        if ui
-                                            .small_button("exportar")
-                                            .on_hover_text("Escreve a fonte como CSV no caminho acima")
-                                            .clicked()
-                                        {
-                                            let nome = selecionada.clone().unwrap_or_default();
-                                            let caminho = self.data_csv.trim().to_string();
-                                            self.exportar_csv(&nome, &caminho);
-                                        }
-                                    });
-                                });
-                            },
-                        );
+                            if escapou || ui.small_button("cancelar").clicked() {
+                                self.data_creating = false;
+                                self.data_new.clear();
+                            }
+                        } else if ui
+                            .small_button("+ fonte")
+                            .on_hover_text("Fonte nova com a coluna id, pronta para ligar.")
+                            .clicked()
+                        {
+                            self.data_creating = true;
+                        }
                     });
-                    ui.separator();
+                    vão = panel::rail(ui);
+                    // ---------------- o inspetor da fonte escolhida ----------------
                     ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
                         let (Some(resumo), Some(nome_sel)) = (resumo.clone(), selecionada.clone())
                         else {
-                            panel::empty_state(ui, "Escolha ou crie uma fonte à esquerda.");
+                            panel::empty_state(
+                                ui,
+                                "Escolha uma fonte na lista ou crie a primeira.",
+                            );
                             return;
                         };
                         panel::panel_header(ui, &nome_sel, |ui| {
@@ -656,6 +676,18 @@ impl AetherIde {
                                 panel::chip(ui, "vazia", Tone::Bad)
                                     .on_hover_text("o app não compila com fonte sem coluna");
                             }
+                            let rotulo = if self.data_renaming {
+                                "esquecer"
+                            } else {
+                                "renomear"
+                            };
+                            if ui
+                                .small_button(rotulo)
+                                .on_hover_text("Troca o nome em tudo que aponta para a fonte.")
+                                .clicked()
+                            {
+                                self.data_renaming = !self.data_renaming;
+                            }
                             if ui
                                 .small_button("excluir")
                                 .on_hover_text("Desliga quem aponta para ela antes de apagar.")
@@ -664,114 +696,52 @@ impl AetherIde {
                                 self.excluir_fonte(&nome_sel);
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.data_rename)
-                                    .desired_width(110.0)
-                                    .hint_text("novo nome"),
+                        if self.data_renaming {
+                            let (confirmou, escapou) = editor_de_nome(
+                                ui,
+                                egui::Id::new("fonte_renomeie"),
+                                &mut self.data_rename,
+                                150.0,
+                                &nome_sel,
                             );
-                            if ui
-                                .small_button("renomear")
-                                .on_hover_text("Troca o nome em tudo que aponta para a fonte.")
-                                .clicked()
-                            {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if confirmou || ui.small_button("renomear").clicked() {
                                 let para = self.data_rename.clone();
                                 self.renomear_fonte(&nome_sel, &para);
                             }
-                        });
-                        panel::group(
-                            ui,
-                            "Conector externo",
-                            Some(
-                                "csv:dados.csv · sqlite:loja.db#pedidos · \
-                                 https://api/x#data.itens — no REST, ?page=*P* anda sozinho e \
-                                 {Authorization: Bearer %TOKEN%} autentica. O token fica escrito \
-                                 como %VAR%: o IDE expande na hora de abrir, nunca ao gravar.",
-                            ),
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.data_origem)
-                                            .desired_width(320.0)
-                                            .hint_text("sqlite:loja.db#clientes"),
-                                    );
-                                    if ui.small_button("ligar").clicked() {
-                                        let origem = self.data_origem.clone();
-                                        self.ligar_conector(&nome_sel, &origem);
-                                    }
-                                    let vivo = aether_core::Conector::analisar(&self.data_origem)
-                                        .ok()
-                                        .flatten()
-                                        .is_some();
-                                    ui.add_enabled_ui(vivo, |ui| {
-                                        if ui
-                                            .small_button("buscar linhas")
-                                            .on_hover_text(
-                                                "Abre a origem agora e troca o esquema e as linhas \
-                                                 do desenho. O que estava lá volta no desfazer.",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.buscar_linhas(&nome_sel);
-                                        }
-                                    });
-                                });
-                                if let Some((ok, texto)) = self.data_feed.clone() {
-                                    ui.label(
-                                        RichText::new(texto)
-                                            .size(11.0)
-                                            .color(if ok { ACCENT } else { egui::Color32::DARK_RED }),
-                                    );
-                                } else if !resumo.origem.is_empty() {
-                                    let nota = aether_core::Conector::analisar(&resumo.origem)
-                                        .ok()
-                                        .flatten()
-                                        .map(|plano| plano.rotulo().to_string())
-                                        .unwrap_or_else(|| "nota".to_string());
-                                    ui.horizontal(|ui| {
-                                        panel::chip(ui, &nota, Tone::Accent);
-                                        ui.label(
-                                            RichText::new(panel::compacta(&resumo.origem, 46))
-                                                .monospace()
-                                                .size(11.0)
-                                                .color(TEXT),
-                                        );
-                                        if let Some(motivo) = self.conector_aviso(&nome_sel) {
-                                            panel::chip(ui, "aviso", Tone::Warn)
-                                                .on_hover_text(motivo);
-                                        }
-                                    });
-                                }
-                            },
-                        );
-                        panel::group(ui, "Colunas", None, |ui| {
-                            for (coluna, tipo) in &resumo.colunas {
-                                let quantas = liga(&nome_sel, Some(coluna));
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(coluna)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(TEXT),
-                                    );
-                                    ui.label(RichText::new(tipo).size(10.5).color(MUTED));
-                                    if quantas > 0 {
-                                        panel::chip(
-                                            ui,
-                                            &panel::plural(quantas, "ligação", "ligações"),
-                                            Tone::Accent,
-                                        );
-                                    }
-                                    if ui.small_button("remover").clicked() {
-                                        self.drop_coluna(&nome_sel, coluna);
-                                    }
-                                });
+                            if escapou || ui.small_button("cancelar").clicked() {
+                                self.data_renaming = false;
                             }
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.data_col_nome)
-                                        .desired_width(90.0)
-                                        .hint_text("coluna"),
+                        }
+                        panel::section(ui, "colunas", None);
+                        let marcada = self.data_col_sel;
+                        for (i, (coluna, tipo)) in resumo.colunas.iter().enumerate() {
+                            let quantas = liga(&nome_sel, Some(coluna));
+                            let detalhe = if quantas == 0 {
+                                tipo.clone()
+                            } else {
+                                format!(
+                                    "{tipo} · {}",
+                                    panel::plural(quantas, "ligação", "ligações")
+                                )
+                            };
+                            if panel::item(ui, coluna, &detalhe, marcada == Some(i)).clicked() {
+                                self.data_col_sel = if marcada == Some(i) { None } else { Some(i) };
+                            }
+                        }
+                        if resumo.colunas.is_empty() {
+                            panel::empty_state(ui, "Sem coluna — importe um CSV ou acrescente.");
+                        }
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if self.data_adding_col {
+                                let (confirmou, escapou) = editor_de_nome(
+                                    ui,
+                                    egui::Id::new("coluna_nova"),
+                                    &mut self.data_col_nome,
+                                    110.0,
+                                    "total",
                                 );
                                 egui::ComboBox::from_id_salt("data_col_tipo")
                                     .selected_text(self.data_col_tipo.rotulo())
@@ -790,125 +760,255 @@ impl AetherIde {
                                             );
                                         }
                                     });
-                                if ui.small_button("adicionar").clicked() {
-                                    let nome = self.data_col_nome.clone();
+                                if confirmou || ui.small_button("adicionar").clicked() {
+                                    let campo = self.data_col_nome.clone();
                                     let tipo = self.data_col_tipo;
-                                    self.add_coluna(&nome_sel, &nome, tipo);
+                                    self.add_coluna(&nome_sel, &campo, tipo);
+                                }
+                                if escapou || ui.small_button("cancelar").clicked() {
+                                    self.data_adding_col = false;
+                                    self.data_col_nome.clear();
+                                }
+                            } else {
+                                if ui
+                                    .small_button("+ coluna")
+                                    .on_hover_text("Coluna do desenho, do lado do id.")
+                                    .clicked()
+                                {
+                                    self.data_adding_col = true;
+                                }
+                                let campo = marcada
+                                    .and_then(|i| resumo.colunas.get(i))
+                                    .map(|c| c.0.clone());
+                                ui.add_enabled_ui(campo.is_some(), |ui| {
+                                    if ui
+                                        .small_button("remover")
+                                        .on_hover_text(
+                                            "Desliga as telas que apontam para a coluna marcada.",
+                                        )
+                                        .clicked()
+                                        && let Some(campo) = campo
+                                    {
+                                        self.drop_coluna(&nome_sel, &campo);
+                                    }
+                                });
+                            }
+                        });
+                        panel::section(
+                            ui,
+                            "origem",
+                            Some(
+                                "csv:dados/pedidos.csv · sqlite:loja.db#pedidos · \
+                                 https://api/x#data.itens — no REST, ?page=*P* anda sozinho e \
+                                 {Authorization: Bearer %TOKEN%} autentica. O token fica escrito \
+                                 como %VAR%: o IDE expande na hora de abrir, nunca ao gravar.",
+                            ),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let campo = ui.add(
+                                egui::TextEdit::singleline(&mut self.data_origem)
+                                    .desired_width(340.0)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("sqlite:loja.db#clientes"),
+                            );
+                            let enter =
+                                campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if enter || ui.small_button("ligar").clicked() {
+                                let origem = self.data_origem.clone();
+                                self.ligar_conector(&nome_sel, &origem);
+                            }
+                            let vivo = aether_core::Conector::analisar(&self.data_origem)
+                                .ok()
+                                .flatten()
+                                .is_some();
+                            ui.add_enabled_ui(vivo, |ui| {
+                                if ui
+                                    .small_button("buscar linhas")
+                                    .on_hover_text(
+                                        "Abre a origem agora e troca o esquema e as linhas do \
+                                         desenho. O que estava lá volta no desfazer.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.buscar_linhas(&nome_sel);
                                 }
                             });
                         });
-                        panel::group(
-                            ui,
-                            "Registros",
-                            Some(&format!(
-                                "a grade mostra os primeiros {GRADE_LIMITE}; o resto fica no arquivo"
-                            )),
-                            |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.data_csv)
+                                    .desired_width(228.0)
+                                    .hint_text("dados/pedidos.csv"),
+                            );
+                            let tem_arquivo = !self.data_csv.trim().is_empty();
+                            ui.add_enabled_ui(tem_arquivo, |ui| {
                                 if ui
-                                    .small_button("acrescentar linha")
-                                    .on_hover_text("Registro em branco no fim, como o Append.")
+                                    .small_button("importar")
+                                    .on_hover_text(
+                                        "O cabeçalho dá as colunas e os valores dão os tipos; o \
+                                         caminho vira a origem da fonte.",
+                                    )
                                     .clicked()
                                 {
-                                    self.acrescentar_linha(&nome_sel);
+                                    let caminho = self.data_csv.trim().to_string();
+                                    self.importar_csv(&nome_sel, &caminho);
                                 }
-                            },
-                        );
+                                if ui
+                                    .small_button("exportar")
+                                    .on_hover_text("Escreve a fonte como CSV no caminho acima.")
+                                    .clicked()
+                                {
+                                    let caminho = self.data_csv.trim().to_string();
+                                    self.exportar_csv(&nome_sel, &caminho);
+                                }
+                            });
+                        });
+                        if let Some((ok, texto)) = self.data_feed.clone() {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                panel::chip(
+                                    ui,
+                                    if ok { "feito" } else { "erro" },
+                                    if ok { Tone::Accent } else { Tone::Bad },
+                                );
+                                ui.label(egui::RichText::new(texto).size(11.0).color(if ok {
+                                    ACCENT
+                                } else {
+                                    panel::BAD
+                                }));
+                            });
+                        }
+                        if let Some(motivo) = self.conector_aviso(&nome_sel) {
+                            panel::chip(ui, "origem não abre", Tone::Warn).on_hover_text(motivo);
+                        }
+                        let fora = resumo.linhas.saturating_sub(resumo.grade.len());
+                        let dica = if fora > 0 {
+                            format!(
+                                "a grade traz os primeiros {GRADE_LIMITE} de {}; clique a linha \
+                                 para digitar nela",
+                                resumo.linhas
+                            )
+                        } else {
+                            "clique a linha para digitar nela — gravar escreve no projeto"
+                                .to_string()
+                        };
+                        panel::section(ui, "registros", Some(&dica));
+                        let colunas = resumo.colunas.len().max(1) as f32;
+                        let sobra = (ui.available_width() - 34.0 - (colunas + 1.0) * 6.0).max(0.0);
+                        let largura = (sobra / colunas).clamp(56.0, 220.0);
+                        let edicao = self.data_edit.clone();
                         egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
+                            .auto_shrink([false, true])
+                            .max_height(220.0)
                             .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 0.0);
+                                    panel::cell(ui, "#", 34.0, true);
+                                    for (coluna, _) in &resumo.colunas {
+                                        panel::cell(ui, coluna, largura, true);
+                                    }
+                                });
+                                if resumo.grade.is_empty() {
+                                    panel::empty_state(
+                                        ui,
+                                        "Nenhum registro — + linha ou importar CSV.",
+                                    );
+                                }
                                 for (i, linha) in resumo.grade.iter().enumerate() {
-                                    let editando = self
-                                        .data_edit
+                                    let editando = edicao
                                         .as_ref()
                                         .is_some_and(|(f, idx)| *idx == i && f == &nome_sel);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("{:>3}", i + 1))
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(MUTED),
-                                        );
+                                    let resposta = panel::line_row(ui, editando, |ui| {
+                                        panel::cell(ui, &(i + 1).to_string(), 34.0, false);
                                         if editando {
                                             for celula in self.data_edit_row.iter_mut() {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(celula)
-                                                        .desired_width(90.0)
-                                                        .char_limit(120),
-                                                );
-                                            }
-                                            if ui.small_button("ok").clicked() {
-                                                self.aplicar_linha();
-                                            }
-                                            if ui.small_button("cancelar").clicked() {
-                                                self.data_edit = None;
-                                                self.data_edit_row.clear();
+                                                panel::cell_editor(ui, celula, largura);
                                             }
                                         } else {
                                             for celula in linha {
-                                                ui.label(
-                                                    RichText::new(if celula.is_empty() {
+                                                panel::cell(
+                                                    ui,
+                                                    if celula.is_empty() {
                                                         "—"
                                                     } else {
                                                         celula.as_str()
-                                                    })
-                                                    .monospace()
-                                                    .size(11.0)
-                                                    .color(TEXT),
+                                                    },
+                                                    largura,
+                                                    false,
                                                 );
-                                            }
-                                            if ui.small_button("editar").clicked() {
-                                                self.editar_linha(&nome_sel, i);
-                                            }
-                                            if ui.small_button("apagar").clicked() {
-                                                self.drop_linha(&nome_sel, i);
                                             }
                                         }
                                     });
+                                    if resposta.clicked() && !editando {
+                                        self.editar_linha(&nome_sel, i);
+                                    }
                                 }
                             });
-                        if resumo.linhas > resumo.grade.len() {
-                            panel::chip(
-                                ui,
-                                &format!("+{}", resumo.linhas - resumo.grade.len()),
-                                Tone::Neutral,
-                            )
-                            .on_hover_text(format!(
-                                "{} registros fora da grade de {} linhas",
-                                resumo.linhas - resumo.grade.len(),
-                                resumo.grade.len()
-                            ));
-                        }
-                    });
-                });
-                if !quebradas.is_empty() {
-                    panel::group(
-                        ui,
-                        "Ligações quebradas",
-                        Some("bater na linha seleciona o componente na tela"),
-                        |ui| {
-                            for linha in &quebradas {
-                                let alvo = linha.flow.component.clone();
-                                let texto = format!(
-                                    "{} → {}.{}",
-                                    if alvo.is_empty() {
-                                        "componente sem nome"
-                                    } else {
-                                        &alvo
-                                    },
-                                    linha.flow.bind.fonte,
-                                    linha.flow.bind.campo
-                                );
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .small_button("+ linha")
+                                .on_hover_text("Registro em branco no fim, como o Append.")
+                                .clicked()
+                            {
+                                self.acrescentar_linha(&nome_sel);
+                            }
+                            let editando = edicao
+                                .as_ref()
+                                .is_some_and(|(f, idx)| f == &nome_sel && *idx < resumo.linhas);
+                            let indice = edicao.filter(|(f, _)| f == &nome_sel).map(|(_, i)| i);
+                            ui.add_enabled_ui(editando, |ui| {
                                 if ui
-                                    .selectable_label(false, RichText::new(texto).size(11.0))
-                                    .on_hover_text(&linha.screen)
+                                    .small_button("gravar")
+                                    .on_hover_text(
+                                        "Aplica o texto digitado pelo tipo de cada coluna.",
+                                    )
                                     .clicked()
                                 {
+                                    self.aplicar_linha();
+                                }
+                                if ui.small_button("cancelar").clicked() {
+                                    self.data_edit = None;
+                                    self.data_edit_row.clear();
+                                }
+                                if ui
+                                    .small_button("apagar")
+                                    .on_hover_text("Tira o registro marcado do projeto.")
+                                    .clicked()
+                                    && let Some(i) = indice
+                                {
+                                    self.drop_linha(&nome_sel, i);
+                                }
+                            });
+                        });
+                        if !quebradas.is_empty() {
+                            panel::section(
+                                ui,
+                                "ligações quebradas",
+                                Some("clica na linha para selecionar o componente na tela"),
+                            );
+                            for linha in &quebradas {
+                                let alvo = linha.flow.component.clone();
+                                let detalhe = format!(
+                                    "{}.{} · tela {}",
+                                    linha.flow.bind.fonte, linha.flow.bind.campo, linha.screen
+                                );
+                                let nome = if alvo.is_empty() {
+                                    "componente sem nome"
+                                } else {
+                                    &alvo
+                                };
+                                if panel::item(ui, nome, &detalhe, false).clicked() {
                                     self.select_by_name(&alvo);
                                 }
                             }
-                        },
-                    );
-                }
+                        }
+                    });
+                });
+                panel::rail_line(ui, vão, topo_da_linha, ui.cursor().min.y);
                 panel::footer(ui, |ui| {
                     ui.add_enabled_ui(self.data_undo.is_some(), |ui| {
                         if ui
@@ -922,5 +1022,205 @@ impl AetherIde {
                 });
             });
         self.data_window = aberto;
+    }
+}
+
+/// O campo que abre sob demanda entra com o cursor dentro e o Enter confirma — mas só
+/// pede o foco quando ninguém tem: arrancar o foco do campo ao lado seria pior do que
+/// o clique a mais.
+fn editor_de_nome(
+    ui: &mut egui::Ui,
+    selo: egui::Id,
+    texto: &mut String,
+    largura: f32,
+    dica: &str,
+) -> (bool, bool) {
+    if ui.memory(|mem| mem.focused().is_none()) {
+        ui.memory_mut(|mem| mem.request_focus(selo));
+    }
+    let campo = ui.add(
+        egui::TextEdit::singleline(texto)
+            .id(selo)
+            .desired_width(largura)
+            .hint_text(dica),
+    );
+    let confirmou = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let escapou = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    (confirmou, escapou)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Duas fontes com esquema e registros, sem tocar em disco: o bastante para o
+    /// inspetor trocar de fonte, de coluna e de linha num quadro só.
+    fn painel_com_duas_fontes() -> AetherIde {
+        AetherIde {
+            project_path: "loja/loja.aetherproj".into(),
+            screen_active: "TelaPrincipal".into(),
+            doc: DesignDocument::new("TelaPrincipal"),
+            project: AppProject {
+                name: "loja".into(),
+                sources: vec![
+                    DataSource::new("clientes")
+                        .with_field("id", FieldType::Inteiro)
+                        .with_field("nome", FieldType::Texto)
+                        .with_origem("csv:clientes.csv"),
+                    DataSource::new("pedidos")
+                        .with_field("id", FieldType::Inteiro)
+                        .with_origem("csv:pedidos.csv"),
+                ],
+                ..AppProject::new("loja")
+            },
+            data_window: true,
+            data_selected: Some("clientes".into()),
+            data_rename: "clientes".into(),
+            data_origem: "csv:clientes.csv".into(),
+            data_origem_de: "clientes".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn trocar_de_fonte_leva_o_inspetor_junto() {
+        let mut app = painel_com_duas_fontes();
+        app.acrescentar_linha("clientes");
+        app.data_col_sel = Some(0);
+        app.data_adding_col = true;
+        app.data_renaming = true;
+        app.data_feed = Some((true, "12 linhas de clientes.csv".into()));
+
+        app.escolher_fonte("pedidos");
+
+        assert_eq!(app.data_selected.as_deref(), Some("pedidos"));
+        assert_eq!(
+            app.data_origem, "csv:pedidos.csv",
+            "o campo de origem passa a mostrar o da fonte escolhida"
+        );
+        assert_eq!(app.data_origem_de, "pedidos");
+        app.data_origem = "csv:novos.csv".into();
+        app.escolher_fonte("pedidos");
+        assert_eq!(
+            app.data_origem, "csv:novos.csv",
+            "bater de novo na mesma fonte não descarta o que o autor digitou"
+        );
+
+        app.acrescentar_linha("pedidos");
+        app.data_col_sel = Some(1);
+        app.data_adding_col = true;
+        app.data_renaming = true;
+        app.data_feed = Some((true, "12 linhas de pedidos.csv".into()));
+        app.escolher_fonte("clientes");
+        assert_eq!(
+            app.data_origem, "csv:clientes.csv",
+            "o campo de origem segue a fonte escolhida até o fim"
+        );
+        assert!(
+            app.data_feed.is_none(),
+            "a resposta da busca anterior continua pendurada na fonte nova"
+        );
+        assert!(
+            app.data_edit.is_none()
+                && app.data_col_sel.is_none()
+                && !app.data_adding_col
+                && !app.data_renaming,
+            "nenhum editor aberto na fonte anterior sobrevive à troca"
+        );
+    }
+
+    /// A régua do painel, medida no quadro e não no olho: a janela não cresce atrás do
+    /// conteúdo, nada pinta por fora dela e o conjunto cabe na caixa pedida. Foi assim que
+    /// se pegou o `ui.separator()` do vão — ele pedia a altura disponível e a janela
+    /// engordava trinta pixels por quadro até sair da tela.
+    #[test]
+    fn o_painel_nao_cresce_nem_vaza_da_janela() {
+        let ctx = egui::Context::default();
+        let mut app = painel_com_duas_fontes();
+        app.acrescentar_linha("clientes");
+        app.data_feed = Some((false, "csv não encontrado: clientes.csv".into()));
+        app.data_creating = true;
+        app.data_renaming = true;
+        app.data_adding_col = true;
+        app.data_col_sel = Some(1);
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut medidas = Vec::new();
+        for quadro in 0..6 {
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                app.quadro = quadro;
+                app.show_data_window(ctx);
+            });
+            let janela = moldura_da_janela(&saida.shapes).expect("o painel não pintou a janela");
+            let borda = saida.shapes.iter().fold(egui::Rect::NOTHING, |b, forma| {
+                b.union(caixa_do_painel(&forma.shape))
+            });
+            medidas.push((janela, borda));
+        }
+        let (janela, borda) = medidas[5];
+        assert!(borda.is_positive(), "o painel não pintou conteúdo");
+        for (quadro, (caixa, _)) in medidas.iter().enumerate().skip(2) {
+            assert_eq!(
+                *caixa, janela,
+                "a janela mudou de tamanho sozinha no quadro {quadro}: {caixa:?} contra {janela:?}"
+            );
+        }
+        assert!(
+            janela.width() <= 900.0 + 16.0 && janela.height() <= 560.0 + 16.0,
+            "o painel estourou a caixa que ele mesmo pede: {janela:?}"
+        );
+        assert!(
+            borda.min.x >= janela.min.x - 1.0 && borda.max.x <= janela.max.x + 1.0,
+            "o painel vazou pelas laterais: {borda:?} dentro de {janela:?}"
+        );
+        assert!(
+            borda.min.y >= janela.min.y - 1.0 && borda.max.y <= janela.max.y + 1.0,
+            "o painel vazou pela borda: {borda:?} dentro de {janela:?}"
+        );
+    }
+
+    /// A Window é a maior caixa sem sombra do quadro.
+    fn moldura_da_janela(formas: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+        let mut maior: Option<egui::Rect> = None;
+        for forma in formas {
+            caixas_pintadas(&forma.shape, &mut |caixa| {
+                let área = caixa.width() * caixa.height();
+                if maior.is_none_or(|m| área > m.width() * m.height()) {
+                    maior = Some(*caixa);
+                }
+            });
+        }
+        maior
+    }
+
+    /// Percorre as caixas pintadas de uma forma, deixando a sombra borrada de fora: ela é
+    /// desenhada fora da janela de propósito e não é conteúdo.
+    fn caixas_pintadas(forma: &egui::Shape, visita: &mut impl FnMut(&egui::Rect)) {
+        match forma {
+            egui::Shape::Rect(r) if r.blur_width == 0.0 => visita(&r.rect),
+            egui::Shape::Rect(_) => {}
+            egui::Shape::Vec(lista) => {
+                for s in lista {
+                    caixas_pintadas(s, visita);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A caixa do que o painel desenhou, de fora a fora, sem a sombra da janela.
+    fn caixa_do_painel(forma: &egui::Shape) -> egui::Rect {
+        match forma {
+            egui::Shape::Rect(r) if r.blur_width > 0.0 => egui::Rect::NOTHING,
+            egui::Shape::Vec(lista) => lista
+                .iter()
+                .fold(egui::Rect::NOTHING, |b, s| b.union(caixa_do_painel(s))),
+            other => other.visual_bounding_rect(),
+        }
     }
 }

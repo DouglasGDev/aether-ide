@@ -150,7 +150,6 @@ struct FontesUndo {
 struct FonteResumo {
     colunas: Vec<(String, String)>,
     linhas: usize,
-    origem: String,
     grade: Vec<Vec<String>>,
 }
 
@@ -239,7 +238,13 @@ struct AetherIde {
     relatorio: aether_core::auditoria::Relatorio,
     data_selected: Option<String>,
     data_new: String,
+    /// O editor de nome da fonte só aparece quando o autor pede: criar ou renomear.
+    data_creating: bool,
+    data_renaming: bool,
     data_rename: String,
+    /// Coluna escolhida na lista do inspetor de dados — é nela que "remover" age.
+    data_col_sel: Option<usize>,
+    data_adding_col: bool,
     /// O texto do campo de origem, com a fonte a que ele pertence — trocar de fonte
     /// sem trocar o buffer escreveria conector na fonte errada.
     data_origem: String,
@@ -326,7 +331,11 @@ impl Default for AetherIde {
             relatorio: Default::default(),
             data_selected: None,
             data_new: String::new(),
+            data_creating: false,
+            data_renaming: false,
             data_rename: String::new(),
+            data_col_sel: None,
+            data_adding_col: false,
             data_origem: String::new(),
             data_origem_de: String::new(),
             data_feed: None,
@@ -968,6 +977,12 @@ impl AetherIde {
         self.data_undo = None;
         self.data_edit = None;
         self.data_edit_row.clear();
+        self.fechar_edicoes_de_fonte();
+        // O campo de origem pertence a uma fonte do projeto aberto: guardado daqui,
+        // ele escreveria conector na fonte de um projeto que já era.
+        self.data_origem.clear();
+        self.data_origem_de.clear();
+        self.data_feed = None;
         self.data_snapshot = self.bind_rows();
         self.project_path = path.to_string();
         self.stored.clear();
