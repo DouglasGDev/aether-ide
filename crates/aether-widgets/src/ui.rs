@@ -72,6 +72,37 @@ pub enum Icon {
     Redo,
     Pointer,
     Code,
+    Play,
+    Stop,
+    Validate,
+    Data,
+    Route,
+    Theme,
+    Layers,
+    AlignLeft,
+    AlignRight,
+    AlignTop,
+    AlignBottom,
+    CenterH,
+    CenterV,
+    DistributeH,
+    DistributeV,
+}
+
+/// O glifo de cada operação de alinhamento: a barra de ferramentas não escreve
+/// a lista à mão, então nenhuma das duas casas pode esquecer de um caso.
+pub fn align_icon(op: &aether_core::AlignOp) -> Icon {
+    use aether_core::AlignOp;
+    match op {
+        AlignOp::Left => Icon::AlignLeft,
+        AlignOp::Right => Icon::AlignRight,
+        AlignOp::Top => Icon::AlignTop,
+        AlignOp::Bottom => Icon::AlignBottom,
+        AlignOp::CenterH => Icon::CenterH,
+        AlignOp::CenterV => Icon::CenterV,
+        AlignOp::DistributeH => Icon::DistributeH,
+        AlignOp::DistributeV => Icon::DistributeV,
+    }
 }
 
 pub fn component_icon(kind: &ComponentType) -> Icon {
@@ -201,6 +232,121 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(point(0.66, 0.2), point(0.9, 0.5));
             line(point(0.9, 0.5), point(0.66, 0.8));
         }
+        Icon::Play => {
+            painter.add(egui::Shape::closed_line(
+                vec![point(0.26, 0.14), point(0.86, 0.5), point(0.26, 0.86)],
+                Stroke::new(1.5, color),
+            ));
+        }
+        Icon::Stop => {
+            outline(point(0.22, 0.22), point(0.78, 0.78), 1.5);
+        }
+        Icon::Validate => {
+            line(point(0.16, 0.55), point(0.4, 0.8));
+            line(point(0.4, 0.8), point(0.86, 0.22));
+        }
+        Icon::Data => {
+            for y in [0.2, 0.5, 0.8] {
+                painter.add(egui::Shape::ellipse_stroke(
+                    point(0.5, y),
+                    Vec2::new(0.36, 0.1),
+                    Stroke::new(1.5, color),
+                ));
+            }
+        }
+        Icon::Route => {
+            for (x, y) in [(0.28, 0.24), (0.72, 0.76)] {
+                painter.add(egui::Shape::ellipse_stroke(
+                    point(x, y),
+                    Vec2::splat(0.13),
+                    Stroke::new(1.5, color),
+                ));
+            }
+            painter.add(egui::Shape::line(
+                vec![
+                    point(0.28, 0.36),
+                    point(0.28, 0.5),
+                    point(0.72, 0.5),
+                    point(0.72, 0.64),
+                ],
+                Stroke::new(1.5, color),
+            ));
+        }
+        Icon::Theme => {
+            painter.add(egui::Shape::ellipse_stroke(
+                point(0.5, 0.5),
+                Vec2::splat(0.4),
+                Stroke::new(1.5, color),
+            ));
+            for (x, y) in [(0.36, 0.36), (0.6, 0.3), (0.62, 0.58)] {
+                painter.circle_filled(point(x, y), 1.7, color);
+            }
+        }
+        Icon::Layers => {
+            for (topo, base) in [(0.14, 0.34), (0.38, 0.58), (0.62, 0.82)] {
+                outline(point(0.12, topo), point(0.88, base), 1.5);
+            }
+        }
+        Icon::AlignLeft | Icon::CenterH | Icon::AlignRight => {
+            let guia = match icon {
+                Icon::AlignLeft => 0.14,
+                Icon::CenterH => 0.5,
+                _ => 0.86,
+            };
+            line(point(guia, 0.12), point(guia, 0.88));
+            let barra = |esq: f32, dir: f32, topo: f32, base: f32| {
+                outline(point(esq, topo), point(dir, base), 1.0)
+            };
+            match icon {
+                Icon::AlignLeft => {
+                    barra(0.24, 0.84, 0.2, 0.42);
+                    barra(0.24, 0.68, 0.58, 0.8);
+                }
+                Icon::AlignRight => {
+                    barra(0.16, 0.76, 0.2, 0.42);
+                    barra(0.32, 0.76, 0.58, 0.8);
+                }
+                _ => {
+                    barra(0.24, 0.76, 0.2, 0.42);
+                    barra(0.34, 0.66, 0.58, 0.8);
+                }
+            }
+        }
+        Icon::AlignTop | Icon::CenterV | Icon::AlignBottom => {
+            let guia = match icon {
+                Icon::AlignTop => 0.14,
+                Icon::CenterV => 0.5,
+                _ => 0.86,
+            };
+            line(point(0.12, guia), point(0.88, guia));
+            let barra = |esq: f32, dir: f32, topo: f32, base: f32| {
+                outline(point(esq, topo), point(dir, base), 1.0)
+            };
+            match icon {
+                Icon::AlignTop => {
+                    barra(0.2, 0.42, 0.24, 0.84);
+                    barra(0.58, 0.74, 0.24, 0.68);
+                }
+                Icon::AlignBottom => {
+                    barra(0.2, 0.42, 0.16, 0.76);
+                    barra(0.58, 0.8, 0.32, 0.76);
+                }
+                _ => {
+                    barra(0.2, 0.42, 0.24, 0.76);
+                    barra(0.58, 0.74, 0.34, 0.66);
+                }
+            }
+        }
+        Icon::DistributeH => {
+            for x in [0.1, 0.42, 0.74] {
+                outline(point(x, 0.28), point(x + 0.16, 0.72), 1.0);
+            }
+        }
+        Icon::DistributeV => {
+            for y in [0.08, 0.42, 0.76] {
+                outline(point(0.28, y), point(0.72, y + 0.16), 1.0);
+            }
+        }
     }
 }
 
@@ -259,12 +405,6 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, primary: bool
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
-}
-
-pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(8.0);
-    ui.label(egui::RichText::new(title).size(11.0).strong().color(MUTED));
-    ui.add_space(2.0);
 }
 
 /// Cor do estilo com a opacidade do próprio estilo já aplicada.
@@ -351,6 +491,8 @@ pub fn draw_style_swatch(ui: &mut Ui, style: &ResolvedStyle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aether_core::AlignOp;
+    use std::collections::HashSet;
 
     #[test]
     fn amostra_aplica_a_opacidade_do_estilo() {
@@ -366,6 +508,93 @@ mod tests {
         assert_eq!(
             style_color(&Color::rgb(0.0, 0.0, 0.0), 1.0),
             Color32::from_rgb(0, 0, 0)
+        );
+    }
+
+    fn todos_os_icones() -> Vec<Icon> {
+        vec![
+            Icon::Container,
+            Icon::Text,
+            Icon::Button,
+            Icon::Input,
+            Icon::New,
+            Icon::Open,
+            Icon::Save,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::Pointer,
+            Icon::Code,
+            Icon::Play,
+            Icon::Stop,
+            Icon::Validate,
+            Icon::Data,
+            Icon::Route,
+            Icon::Theme,
+            Icon::Layers,
+            Icon::AlignLeft,
+            Icon::AlignRight,
+            Icon::AlignTop,
+            Icon::AlignBottom,
+            Icon::CenterH,
+            Icon::CenterV,
+            Icon::DistributeH,
+            Icon::DistributeV,
+        ]
+    }
+
+    fn posicao_do_glifo(icon: Icon) -> usize {
+        let alvo = std::mem::discriminant(&icon);
+        todos_os_icones()
+            .iter()
+            .position(|outro| std::mem::discriminant(outro) == alvo)
+            .expect("glifo fora da lista")
+    }
+
+    #[test]
+    fn todo_glifo_desenha_e_cada_alinhamento_tem_o_seu() {
+        let ctx = egui::Context::default();
+        let entrada = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0))),
+            ..Default::default()
+        };
+        let mut mudos: Vec<usize> = Vec::new();
+        let _ = ctx.run(entrada, |ctx| {
+            egui::Area::new(egui::Id::new("glifos"))
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    let painter = ui.painter();
+                    for (i, icon) in todos_os_icones().into_iter().enumerate() {
+                        let rect = Rect::from_min_max(
+                            Pos2::new(4.0 + i as f32 * 22.0, 4.0),
+                            Pos2::new(20.0 + i as f32 * 22.0, 20.0),
+                        );
+                        let antes = painter.add(egui::Shape::Noop).0;
+                        paint_icon(painter, rect, icon, TEXT);
+                        if painter.add(egui::Shape::Noop).0 - antes < 2 {
+                            mudos.push(i);
+                        }
+                    }
+                });
+        });
+        assert!(mudos.is_empty(), "glifos sem traço: {mudos:?}");
+        let glifos: Vec<usize> = [
+            AlignOp::Left,
+            AlignOp::Right,
+            AlignOp::Top,
+            AlignOp::Bottom,
+            AlignOp::CenterH,
+            AlignOp::CenterV,
+            AlignOp::DistributeH,
+            AlignOp::DistributeV,
+        ]
+        .iter()
+        .map(|op| posicao_do_glifo(align_icon(op)))
+        .collect();
+        let distintos: HashSet<usize> = glifos.iter().copied().collect();
+        assert_eq!(
+            distintos.len(),
+            glifos.len(),
+            "dois alinhamentos compartilham o mesmo glifo: {glifos:?}"
         );
     }
 
