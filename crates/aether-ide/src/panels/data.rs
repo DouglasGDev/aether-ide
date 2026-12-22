@@ -528,6 +528,83 @@ impl AetherIde {
         }))
     }
 
+    /// O prazo da recarga mora na fonte: zero desliga sem apagar o número do manifesto,
+    /// e o teto é o do `validate`. Mudar o prazo é gesto do autor, então entra no
+    /// desfazer e marca o projeto como não salvo.
+    pub(crate) fn mudar_ttl(&mut self, nome: &str, segundos: u32) {
+        let segundos = segundos.min(aether_core::TTL_MAXIMO);
+        if self
+            .project
+            .fonte(nome)
+            .and_then(|fonte| fonte.ttl)
+            .unwrap_or(0)
+            == segundos
+        {
+            return;
+        }
+        self.touch_fontes();
+        if let Some(alvo) = self.project.fonte_mut(nome) {
+            alvo.ttl = (segundos > 0).then_some(segundos);
+        }
+        self.message = if segundos == 0 {
+            format!("{nome}: parada — a recarga automática desligou sem apagar o manifesto")
+        } else {
+            format!("{nome}: recarrega a cada {segundos} s")
+        };
+    }
+
+    /// O que a fonte viva diz sobre si mesma: no ar, lida há quanto tempo, vencida,
+    /// parada, ou calada porque o autor escreveu na grade. `None` é fonte sem origem —
+    /// nota de exibição não se recarrega, e chip sem nada para dizer polui o painel.
+    pub(crate) fn estado_da_fonte(&self, nome: &str) -> Option<(String, Tone, String)> {
+        let fonte = self.project.fonte(nome)?;
+        fonte.origem.as_ref()?;
+        if self
+            .fonte_em_voo
+            .as_ref()
+            .is_some_and(|(em_busca, _)| em_busca == nome)
+        {
+            return Some((
+                "lendo…".to_string(),
+                Tone::Accent,
+                "a thread do conector está trabalhando; o desenho troca quando ela entregar"
+                    .to_string(),
+            ));
+        }
+        let Some(prazo) = fonte.prazo() else {
+            return Some((
+                "parada".to_string(),
+                Tone::Neutral,
+                "sem prazo: a fonte só recarrega no aperto em «buscar linhas»".to_string(),
+            ));
+        };
+        if self.fonte_recusada.contains(nome) {
+            return Some((
+                "recarga calada".to_string(),
+                Tone::Warn,
+                "sua grade tem edições: o aperto em «buscar linhas» é que passa por cima"
+                    .to_string(),
+            ));
+        }
+        let idade = self.fonte_lida_em.get(nome)?.elapsed().as_secs();
+        if idade >= u64::from(prazo) {
+            return Some((
+                "obsoleta".to_string(),
+                Tone::Warn,
+                format!(
+                    "o prazo de {prazo} s venceu há {} s — «automático» só recarrega com a grade \
+                     intacta",
+                    idade - u64::from(prazo)
+                ),
+            ));
+        }
+        Some((
+            format!("há {idade} s · vale {prazo} s"),
+            Tone::Neutral,
+            "recarrega sozinha quando o prazo vence, se «automático» estiver ligado".to_string(),
+        ))
+    }
+
     /// Ao trocar de projeto o que estava em voo é de outro projeto: descarta, apaga as
     /// idades e semeia a estampa das linhas do manifesto. A estampa é o retrato de
     /// partida — sem ela a recarga automática não tem como saber se a grade ainda é a do
@@ -1032,9 +1109,15 @@ impl AetherIde {
                                 .ok()
                                 .flatten()
                                 .is_some();
-                            ui.add_enabled_ui(vivo, |ui| {
+                            // Enquanto a thread trabalha, o botão é «lendo…»: um segundo
+                            // aperto não abre outra busca — é uma por vez, sem fila.
+                            let no_ar = self
+                                .fonte_em_voo
+                                .as_ref()
+                                .is_some_and(|(em_busca, _)| *em_busca == nome_sel);
+                            ui.add_enabled_ui(vivo && !no_ar, |ui| {
                                 if ui
-                                    .small_button("buscar linhas")
+                                    .small_button(if no_ar { "lendo…" } else { "buscar linhas" })
                                     .on_hover_text(
                                         "Abre a origem agora e troca o esquema e as linhas do \
                                          desenho. O que estava lá volta no desfazer.",
@@ -1045,6 +1128,43 @@ impl AetherIde {
                                 }
                             });
                         });
+                        // O prazo só tem o que recarregar com origem: fonte sem conector é
+                        // nota de exibição, e linha de controle que não faz nada polui.
+                        if self
+                            .project
+                            .fonte(&nome_sel)
+                            .is_some_and(|fonte| fonte.origem.is_some())
+                        {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(egui::RichText::new("prazo da recarga").size(11.0).weak());
+                                let antes = self
+                                    .project
+                                    .fonte(&nome_sel)
+                                    .and_then(|fonte| fonte.ttl)
+                                    .unwrap_or(0);
+                                let mut depois = antes;
+                                ui.add(
+                                    egui::DragValue::new(&mut depois)
+                                        .range(0.0..=aether_core::TTL_MAXIMO as f64)
+                                        .speed(1.0)
+                                        .fixed_decimals(0)
+                                        .suffix(" s"),
+                                )
+                                .on_hover_text(
+                                    "Quantos segundos uma leitura do conector vale. Zero desliga \
+                                     a recarga sem apagar o número do manifesto; o teto é \
+                                     86 400 s.",
+                                );
+                                if depois != antes {
+                                    self.mudar_ttl(&nome_sel, depois);
+                                }
+                                ui.checkbox(&mut self.auto_busca, "automático").on_hover_text(
+                                    "Recarrega a fonte na frente do painel quando o prazo vence. \
+                                     Desligado, o prazo só avisa que a fonte está velha.",
+                                );
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.add(
@@ -1075,19 +1195,27 @@ impl AetherIde {
                                 }
                             });
                         });
-                        if let Some((ok, texto)) = self.data_feed.clone() {
+                        // O estado da fonte viva e o último gesto do painel dividem a linha:
+                        // chip que não diz nada polui, e duas linhas para uma frase enfileira.
+                        let estado = self.estado_da_fonte(&nome_sel);
+                        if estado.is_some() || self.data_feed.is_some() {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                panel::chip(
-                                    ui,
-                                    if ok { "feito" } else { "erro" },
-                                    if ok { Tone::Accent } else { Tone::Bad },
-                                );
-                                ui.label(egui::RichText::new(texto).size(11.0).color(if ok {
-                                    ACCENT
-                                } else {
-                                    panel::BAD
-                                }));
+                                if let Some((rotulo, tom, dica)) = estado {
+                                    panel::chip(ui, &rotulo, tom).on_hover_text(dica);
+                                }
+                                if let Some((ok, texto)) = self.data_feed.clone() {
+                                    panel::chip(
+                                        ui,
+                                        if ok { "feito" } else { "erro" },
+                                        if ok { Tone::Accent } else { Tone::Bad },
+                                    );
+                                    ui.label(egui::RichText::new(texto).size(11.0).color(if ok {
+                                        ACCENT
+                                    } else {
+                                        panel::BAD
+                                    }));
+                                }
                             });
                         }
                         if let Some(motivo) = self.conector_aviso(&nome_sel) {
@@ -1659,5 +1787,145 @@ mod tests {
                 .fold(egui::Rect::NOTHING, |b, s| b.union(caixa_do_painel(s))),
             other => other.visual_bounding_rect(),
         }
+    }
+
+    /// Todo texto pintado no quadro, na ordem em que apareceu.
+    fn frases_pintadas(formas: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut frases = Vec::new();
+        for forma in formas {
+            textos_pintados(&forma.shape, &mut |texto, _| frases.push(texto.to_string()));
+        }
+        frases
+    }
+
+    /// Um quadro do painel já pintado: o primeiro quadro de um `Context` novo só reserva
+    /// as caixas, sem pintar texto nenhum, então o helper roda até haver o que ler.
+    fn pintar_um_quadro(app: &mut AetherIde, quadro: u64) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut saida = ctx.run(entrada.clone(), |ctx| {
+            app.quadro = quadro;
+            app.show_data_window(ctx);
+        });
+        for _ in 1..6 {
+            if !frases_pintadas(&saida.shapes).is_empty() {
+                break;
+            }
+            saida = ctx.run(entrada.clone(), |ctx| {
+                app.quadro = quadro;
+                app.show_data_window(ctx);
+            });
+        }
+        saida
+    }
+
+    /// O chip da idade se lê no painel: fonte viva diz há quanto tempo foi lida e por
+    /// quanto tempo vale; vencido o prazo, diz «obsoleta» em vez de manter a mentira.
+    #[test]
+    fn o_painel_mostra_a_idade_da_busca() {
+        let mut app = painel_com_duas_fontes();
+        app.data_refresh = u64::MAX;
+        app.project.fonte_mut("clientes").unwrap().ttl = Some(30);
+        app.fonte_lida_em
+            .insert("clientes".into(), std::time::Instant::now());
+        let frases = frases_pintadas(&pintar_um_quadro(&mut app, 0).shapes);
+        assert!(
+            frases.iter().any(|t| t.contains("há 0 s · vale 30 s")),
+            "o chip da idade não apareceu no painel: {frases:?}"
+        );
+        assert!(
+            !frases.iter().any(|t| t.contains("obsoleta")),
+            "fonte lida neste instante não é obsoleta: {frases:?}"
+        );
+        // Um segundo é prazo suficiente para vencer de verdade: o relógio é o mesmo que
+        // o painel lê, e o teste não precisa de um Instant no passado.
+        app.project.fonte_mut("clientes").unwrap().ttl = Some(1);
+        app.fonte_lida_em
+            .insert("clientes".into(), std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        let frases = frases_pintadas(&pintar_um_quadro(&mut app, 1).shapes);
+        assert!(
+            frases.iter().any(|t| t.contains("obsoleta")),
+            "prazo vencido tem de dizer «obsoleta»: {frases:?}"
+        );
+    }
+
+    /// A estampa é a prova de que a grade ainda é a do conector: com o autor escrevendo
+    /// nela, a recarga automática se cala; o aperto no botão é que passa por cima.
+    #[test]
+    fn auto_recarga_nao_amassa_edicao_do_autor() {
+        let mut app = painel_com_duas_fontes();
+        app.project.fonte_mut("clientes").unwrap().ttl = Some(30);
+        app.semear_estampas();
+        app.project
+            .fonte_mut("clientes")
+            .unwrap()
+            .push_bruto(&["1", "douglas"]);
+        let conector = || Ok(DataSource::new("clientes").with_field("id", FieldType::Inteiro));
+        app.aplicar_busca(RetornoBusca {
+            nome: "clientes".into(),
+            origem: "csv:clientes.csv".into(),
+            auto: true,
+            resultado: conector(),
+        });
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().linhas.len(),
+            1,
+            "a linha que o autor escreveu fica onde está"
+        );
+        assert!(
+            app.fonte_recusada.contains("clientes"),
+            "a recarga automática se cala nesta fonte"
+        );
+        app.aplicar_busca(RetornoBusca {
+            nome: "clientes".into(),
+            origem: "csv:clientes.csv".into(),
+            auto: false,
+            resultado: conector(),
+        });
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().linhas.len(),
+            0,
+            "o aperto no botão é que passa por cima"
+        );
+        assert!(
+            !app.fonte_recusada.contains("clientes"),
+            "o silêncio acaba quando o autor pede a recarga"
+        );
+    }
+
+    /// Recarga automática não é gesto do autor: o `Ctrl+Z` continua desfazendo a coluna
+    /// que ele acrescentou, e não a recarga que chegou sozinha.
+    #[test]
+    fn a_recarga_auto_preserva_o_ultimo_gesto() {
+        let mut app = painel_com_duas_fontes();
+        app.project.fonte_mut("clientes").unwrap().ttl = Some(30);
+        app.semear_estampas();
+        app.add_coluna("clientes", "total", FieldType::Inteiro);
+        assert!(app.data_undo.is_some(), "o gesto do autor tem desfazer");
+        // A recarga devolve exatamente o que o projeto já tem: nada mudou do lado do
+        // conector, e o que sobra para provar é o gesto que ficou no desfazer.
+        app.semear_estampas();
+        let igual = app.project.fonte("clientes").unwrap().clone();
+        app.aplicar_busca(RetornoBusca {
+            nome: "clientes".into(),
+            origem: "csv:clientes.csv".into(),
+            auto: true,
+            resultado: Ok(igual),
+        });
+        app.desfazer_fontes();
+        let campos = app.project.fonte("clientes").unwrap().campos.clone();
+        let nomes: Vec<&str> = campos.iter().map(|c| c.nome.as_str()).collect();
+        assert_eq!(
+            nomes,
+            vec!["id", "nome"],
+            "o Ctrl+Z desfaz a coluna que o autor acrescentou, não a recarga"
+        );
     }
 }
