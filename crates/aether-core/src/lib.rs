@@ -1,4 +1,5 @@
 pub mod align;
+pub mod auditoria;
 pub mod commands;
 pub mod data;
 pub mod error;
