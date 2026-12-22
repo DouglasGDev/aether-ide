@@ -676,8 +676,9 @@ e o segredo tem três portas de saída vigiadas (análise, gravação, auditoria
 paginação: uma API que nunca devolve vazio — por isso o teto de páginas existe e é testado, junto com o caso
 da página repetida.
 
-**Fica para a Fase 26:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada para
-dezenas de milhares de linhas e a validação na janela nativa. O `ComboBox` lendo a fonte saiu na Fase 25.
+**Fica para a Fase 27:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada para
+dezenas de milhares de linhas e a validação na janela nativa. O `ComboBox` lendo a fonte saiu na Fase 25 e o
+painel **Fontes de dados** foi redesenhado na Fase 26.
 
 ---
 
@@ -759,8 +760,71 @@ IDE 56, runtime 81, designer 10, inspector 4, widgets 6.
 fonte fecha no meio do uso — por isso a caixa desenhe e escolha pelo mesmo resolvedor, e o recuo sem fonte
 aberta continua sendo os `items` do desenho.
 
-**Fica para a Fase 26:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada, caixa com
-busca digitada (filtro da coluna) e a validação na janela nativa.
+### Fase 26 — Painel Fontes de dados: lista + inspetor que se lêem
+
+O pedido foi «fonte de dados tem que rever, tá estranho»: o painel era uma pilha de grupos onde tudo estava
+sempre aberto — o campo de nome da fonte nova, o de renomear, o de coluna nova, a origem solta e uma grade
+cujas colunas tinham a largura do próprio texto. Ao medir a janela no headless apareceram dois defeitos que o
+olho acusava como «estranho» sem nomear: a janela crescia sozinha a cada quadro e havia espaço reservado vazio.
+
+1. **A superfície virou master/detail** (`show_data_window`, `panels/data.rs`): 216 px de lista à esquerda, vão
+   com régua, e o inspetor da fonte escolhida ocupando o resto. Cada fonte se lê na própria linha
+   (`panel::item`): nome à esquerda e o estado real na ponta — `sem coluna`, `sem registro`, `sem ligação` ou
+   `3 ligações`. O cabeçalho leva as pílulas: *N fontes*, *N ligações*, *X quebradas* (`Tone::Bad`) e
+   *não salvo* (`Tone::Warn`). Nada de frase corrida contando o que a pílula conta.
+2. **Um gesto de escolha só** (`escolher_fonte`, `panels/data.rs:49`): bater na linha põe `data_selected` e leva
+   junto o buffer de renomear, o campo de origem (`data_origem` + `data_origem_de`), a resposta da busca
+   (`data_feed`) e fecha os editores abertos (`fechar_edicoes_de_fonte`). Antes cada campo vivia solto e a
+   troca deixava o editor da fonte anterior em cima da nova — ligar um conector escrevia na fonte errada.
+   Bater de novo na mesma fonte não descarta o que o autor está digitando.
+3. **Editor abre quando o autor pede**: `data_creating`, `data_renaming`, `data_adding_col`, `data_col_sel`.
+   **+ fonte** abre o campo de nome com Enter/Esc; o botão **renomear** do cabeçalho do inspetor faz o mesmo
+   para a fonte escolhida; **colunas** mostra `+ coluna` e um **remover** que só habilita com coluna marcada.
+   `open_project_file` chama `fechar_edicoes_de_fonte` e limpa origem e resposta — projeto novo não herda a
+   edição do projeto que já era.
+4. **A grade no prumo** (`panel::cell` / `panel::cell_editor`, `LINE_H = 22`): cabeçalho com o nome de cada
+   coluna, `#` na primeira célula, uma linha por registro na altura combinada e a largura dividida entre as
+   colunas em vez de pedida ao texto — antes uma coluna comprida empurrava as vizinhas para fora da janela.
+   Clicar a linha abre a linha digitável exatamente na coluna das outras; **gravar** aplica o texto pelo tipo
+   de cada campo (`aplicar_linha`), com o registro de volta no desfazer.
+5. **A gramática do conector não mora mais em legenda permanente**: a sintaxe
+   (`csv:… · sqlite:arquivo.db#tabela · https://api/x#data.itens`, `?page=*P*`, `{Authorization: Bearer %TOKEN%}`)
+   está no selo de hover da seção **origem**, e os invariantes da Fase 23 seguem — o token se escreve `%VAR%`
+   e o IDE expande só na hora de abrir. **ligar** / **buscar linhas** valem para a fonte escolhida; o chip
+   **origem não abre** explica o motivo no hover em vez de pintar a frase na janela.
+6. **Peças novas no vocabulário** (`aether-widgets/src/panel.rs`): `LINE_H`, `line_row`, `item` (com
+   `pinta_cortado`, o corte em `…` no que coube), `cell`, `cell_editor` e o par `rail` / `rail_line` — cada uma
+   com teste de madeira no próprio crate (15 testes).
+7. **O crescimento infinito da janela** tinha causa no egui: `widgets/separator.rs:96-111` aloca
+   `at_least(vec2(spacing, available_space.y))` para um separador vertical, então `ui.separator()` dentro de
+   `ui.horizontal_top` numa `Window` pede sempre um pouco mais que o quadro anterior — a prova medida são
+   **90 px por quadro** no painel com os editores abertos, até a janela sair da tela. `panel::rail` reserva o
+   vão com 1 px de altura e devolve o centro x; `panel::rail_line` pinta a régua depois que a linha horizontal
+   fechou, quando a altura dela é conhecida. O outro defeito era `ScrollArea::auto_shrink([false, false])`, que
+   reservava os 300/220 px mesmo com a lista no começo — `[false, true]` encolhe para o conteúdo e mantém o teto.
+8. **As porteiras novas:** `o_painel_nao_cresce_nem_vaza_da_janela` roda seis quadros do painel headless com os
+   editores abertos e uma resposta de erro no ar, mede as caixas pintadas em `FullOutput.shapes` (a sombra fica
+   fora da conta pelo `blur_width`) e exige que a moldura não mude entre os quadros, caiba no tamanho declarado
+   e que nada pinte fora dela. `trocar_de_fonte_leva_o_inspetor_junto` cobre o estado: a origem segue a fonte,
+   a resposta da busca anterior não fica pendurada na nova, nenhum editor sobrevive à troca. Os dois dentes foram
+   provados por mutação: trocar `panel::rail` de volta por `ui.separator()` faz o teste de geometria cair no
+   quadro 2 (`930×683.7` contra `930×773.7`), e comentar o `data_feed = None` de `escolher_fonte` faz o teste de
+   estado cair na frase que nomeia o defeito.
+9. **Documentado como proibição**: a tabela «Não se faz» de [`docs/design-system.md`](design-system.md) ganhou
+   o separador em linha horizontal, o `auto_shrink([false, false])`, a lista feita de `selectable_label` e a
+   célula de largura própria; a anatomia de painel lista + inspetor e as seis peças novas entraram nas tabelas,
+   com o parágrafo de como se mede geometria no que foi pintado.
+
+**Entregável:** o painel de fontes se lê em uma linha por fonte, o inspetor acompanha a escolha num gesto só, os
+editores só aparecem quando pedidos, e a janela para de crescer sozinha. Suites verdes: core 134, data 20,
+codegen 25, IDE 58, runtime 81, designer 10, inspector 4, widgets 15.
+
+**Nível de risco:** Baixo. Nenhum comportamento do documento, do codegen ou do runtime mudou — a fase é a
+superfície do IDE e o vocabulário do `panel.rs`. O risco vivo é a geometria estar provada em headless: a
+conferência na janela nativa com o projeto real aberto continua pendente de a tela estar livre.
+
+**Fica para a Fase 27:** TTL e recarregar sozinho, escrita de volta no conector, lista virtualizada na grade e
+no quadro de ligações, caixa com busca digitada (filtro da coluna), acessibilidade e empacotamento mobile.
 
 ---
 

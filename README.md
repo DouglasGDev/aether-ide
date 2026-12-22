@@ -96,6 +96,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | `ListView` do app lendo a fonte: uma linha por registro, a linha marcada é o cursor, clicar troca o registro de toda a tela e a roda rola dentro da caixa | ✅ |
 | Interface organizada num vocabulário de peças — uma superfície por arquivo, contagem em pílula, explicação só no hover ([`docs/design-system.md`](docs/design-system.md)) | ✅ |
 | `ComboBox` lendo a fonte (o `DBLookupComboBox` do Delphi): a suspensa é a coluna da fonte e escolher nela move o registro de toda a tela | ✅ |
+| Painel **Fontes de dados** em lista + inspetor: a fonte se lê na linha (colunas, registros, ligações), editor abre só quando o autor pede, a grade tem cabeçalho de coluna e linha digitável no prumo | ✅ |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.

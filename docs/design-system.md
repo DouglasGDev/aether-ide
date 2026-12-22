@@ -22,6 +22,10 @@ Daí as proibições, todas nascidas de tela poluída que já existiu:
 | Comando da barra de ferramentas repetido no rodapé da janela | duas âncoras para a mesma ação | rodapé só com o que é daquela janela |
 | Altura fixa de painel (`exact_height`) | corta conteúdo ou abre buraco | deixe a carcaça medir o conteúdo |
 | Tom inventado na hora (`Color32::from_rgb` local) | o mesmo aviso sai de cor diferente em cada painel | `Tone::{Neutral,Accent,Warn,Bad}::cor()` |
+| `ui.separator()` dentro de `ui.horizontal` | a régua pede a altura *disponível*: a janela cresce um tique por quadro até sair da tela | `rail` + `rail_line` |
+| `ScrollArea::vertical().auto_shrink([false, false])` | o espaço reservado vira buraco quando a lista está no começo | `auto_shrink([false, true])` + `max_height` |
+| Lista de painel feita de `selectable_label` com a contagem no hover | o dado só aparece se o autor desconfia dele | `line_row` / `item` |
+| Célula de grade com a largura do próprio texto | uma coluna comprida empurra as vizinhas para fora | `cell` / `cell_editor` na largura combinada |
 
 ## Anatomia de uma superfície
 
@@ -42,6 +46,29 @@ panel::footer(ui, |ui| {
 Ordem fixa: **cabeçalho → grupos → estado vazio → rodapé**. A ação principal do rodapé
 é a primeira declarada, porque o layout é `right_to_left`.
 
+Um painel de lista + inspetor (o jeito que o Fontes de dados ficou) faz assim:
+
+```rust
+let topo = ui.cursor().min.y;
+let mut vão = 0.0;
+ui.horizontal_top(|ui| {
+    ui.vertical(|ui| {
+        ui.set_width(216.0);
+        panel::section(ui, "fontes do projeto", Some("de onde vêm as colunas"));
+        panel::item(ui, nome, &detalhe, escolhida); // uma linha por fonte
+    });
+    vão = panel::rail(ui);
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        panel::panel_header(ui, nome, |ui| { /* chips + renomear + excluir */ });
+        panel::item(ui, coluna, tipo, marcada == Some(i));
+        panel::cell(ui, "id", largura, true); // grade no prumo
+        panel::cell_editor(ui, &mut texto, largura);
+    });
+});
+panel::rail_line(ui, vão, topo, ui.cursor().min.y);
+```
+
 ## Peças
 
 | Peça | Papel | Medida |
@@ -55,6 +82,12 @@ Ordem fixa: **cabeçalho → grupos → estado vazio → rodapé**. A ação pri
 | `row(ui, rótulo, largura, controle)` | linha editável, rótulo declara o campo | 26 px |
 | `key_value(ui, chave, valor)` | leitura rotulada, valor monoespaçado | 11,5 pt |
 | `empty_state(ui, frase)` | a única frase de "nada aqui" | 11,5 pt MUTED |
+| `LINE_H` | a altura de uma linha de lista ou de grade | 22 px |
+| `line_row(ui, escolhida, conteúdo)` | a linha clicável de uma lista, largura do painel | LINE_H + 2 |
+| `item(ui, nome, detalhe, escolhido)` | linha de identificador: nome à esquerda, o resto na ponta, cortado no que coube | LINE_H |
+| `cell(ui, texto, largura, cabeçalho)` | célula de grade que não empurra a coluna | LINE_H |
+| `cell_editor(ui, texto, largura)` | a mesma célula digitável, no prumo das outras | LINE_H |
+| `rail(ui)` → `rail_line(ui, x, de, até)` | o vão entre as metades de um painel e a régua dele | traço 1 px |
 | `tool_group(ui, conteúdo)` | caixa de comandos afins na barra de ferramentas | raio 7 |
 | `footer(ui, ações)` | barra de ações da janela | separador + direita→esquerda |
 | `plural(n, um, vários)` / `compacta(texto, n)` | português da contagem e corte com `…` | — |
@@ -87,7 +120,16 @@ Ordem fixa: **cabeçalho → grupos → estado vazio → rodapé**. A ação pri
 
 O vocabulário tem teste próprio em `panel.rs`: as medidas que a convenção promete
 (uma linha de seção, selo de 14 px, campo que não estoura a linha, contraste das
-pílulas). Interação se testa batendo no widget de verdade — ver os cliques reais em
+pílulas, a linha de lista quadrada e a grade no prumo). Interação se testa batendo no
+widget de verdade — ver os cliques reais em
 [`panels/structure.rs`](../crates/aether-ide/src/panels/structure.rs), que usam
 `Event::PointerMoved`/`PointerButton` num `egui::Context` headless. Não vale
 reimplementar o layout no teste para afirmar algo sobre ele.
+
+Geometria de janela se mede no que foi pintado: `FullOutput.shapes` traz as caixas, e
+`Shape::visual_bounding_rect()` dá o retângulo de cada uma. É assim que
+`o_painel_nao_cresce_nem_vaza_da_janela`
+([`panels/data.rs`](../crates/aether-ide/src/panels/data.rs)) roda seis quadros do
+painel headless e exige que a Window não mude de tamanho entre eles e que nada pinte
+por fora dela — a sombra da janela fica de fora da conta porque é desenhada fora de
+propósito.
