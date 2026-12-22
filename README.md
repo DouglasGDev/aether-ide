@@ -91,7 +91,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
 | Fontes de dados estilo `TDataSource` (esquema + registros no manifesto, CSV entra e sai, painel **Fontes de dados**, ligação componente↔campo, cursor no botão) | ✅ |
 | Validação do app desenhado: a sonda clica cada ação e confere tela, registro da fonte e letra nos estados do mouse — `F6` no IDE, `--validar` na linha de comando e porteira do `rodar.bat test` | ✅ |
-| Conectores externos (SQLite, REST) alimentando a mesma fonte | 🚧 fase 22 |
+| Conectores externos (SQLite, REST) alimentando a mesma fonte — `csv:` · `sqlite:arquivo.db#tabela` · `https://api/x#data.itens`, com `%VAR%` do ambiente e recuo para as linhas do manifesto | ✅ |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
@@ -100,12 +100,13 @@ O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px
 
 | Crate | Responsabilidade |
 |-------|------------------|
-| `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos, serialização e auditoria estática do desenho |
+| `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos, serialização, fontes de dados, gramática dos conectores e auditoria estática do desenho |
 | `aether-designer` | Canvas, palette, seleção e preview |
 | `aether-inspector` | Editores de propriedade, estilo (classes) e eventos |
 | `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
 | `aether-ide` | Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app |
-| `aether-codegen` | Geração de `ui.rs`, `main.rs`, `theme.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
+| `aether-data` | Abre os conectores declarados na fonte: CSV, SQLite somente leitura e REST/JSON virando a mesma `DataSource` do manifesto |
+| `aether-codegen` | Geração de `ui.rs`, `main.rs`, `theme.rs`, `data.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
 | `aether-runtime` | Execução desktop nativa das telas geradas (Taffy + wgpu + glyphon), a ponte desenho→runtime, a sonda sem janela e o validador de ações |
 
 ## Qualidade

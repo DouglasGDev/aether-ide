@@ -557,6 +557,68 @@ quando a regra é removida.
 
 ---
 
+### Fase 22 — Conectores externos: a origem vira código que roda
+
+**Objetivo:** `origem` era uma nota — escrever `dados/pedidos.csv` no manifesto não abria nada. Na Fase 22
+a mesma string é um plano de leitura que o IDE executa em "buscar linhas" e o app gerado executa ao abrir,
+com o SQLite e o REST do author de RPA móvel funcionando no desktop sem uma linha de Rust escrita.
+
+1. **`aether-core/connector.rs` (560 linhas):** `Conector::{Csv, Sqlite, Http}` e a gramática de três
+   fontes — `csv:<caminho>`, `sqlite:<arquivo>#<tabela|SELECT>`, `http(s)://…[#caminho.pontado]`.
+   `Conector::analisar` devolve `Ok(None)` para nota de exibição (o texto que projetos antigos gravaram
+   continua inofensivo) e **erro** para prefixo de conector torto — silêncio aqui faria o autor jurar que
+   o conector está ligado. `escrever()` é a forma canônica que o campo mostra, `arquivo()` alimenta o
+   aviso de arquivo sumido, `para_o_app()` reescreve o caminho para a pasta do app gerado.
+   `DataSource::{conector, com_conector, origem_e_nota}` são a porta de entrada para todo o resto.
+2. **Leitura, nunca escrita:** o SQLite aceita nome de tabela ou um único `SELECT` e recusa os doze verbos
+   de escrita, o `;` escondido depois da consulta, o arquivo que não parece banco e a URL no lugar do
+   arquivo. Na URL `@` é recusado com a frase que aponta para a variável de ambiente — segredo não mora
+   no manifesto. `%VAR%`/`${VAR}` são expandidos na abertura e variável ausente é erro, não caminho vazio.
+3. **`crates/aether-data` (749 linhas):** `fonte(nome, origem, base)` devolve um `DataSource` pronto —
+   o mesmo tipo que o painel Dados e o codegen já conhecem. `rusqlite` (bundled) abre com
+   `READ_ONLY + URI` e um probe em `sqlite_master` separa "isto não é um banco" de "a consulta está
+   errada"; `ureq` com 5 s de conexão, 20 s de leitura e três redirecionamentos. JSON aceito: array de
+   objetos (duas passadas, porque a linha de baixo pode ter campo que a de cima não tem),
+   `{columns, rows}` / `{colunas, linhas}` e o caminho pontado depois de `#`. Tetos de 5.000 linhas e
+   8 MiB para nenhuma busca congelar o IDE. Caminho relativo é procurado na pasta do projeto, no CWD e
+   na pasta do executável, e o erro diz os três.
+4. **Direção de dependência escolhida de propósito:** `aether-data` depende só de `aether-core`, e
+   **`aether-runtime` não depende dele** — o C do libsqlite3 não entra no crate de GPU. O recuo para as
+   linhas do manifesto mora no código gerado (`fn aberta(origem, reserva)`), então projeto sem conector
+   gera saída byte por byte idêntica à de antes e não compila SQLite nem abre HTTPS.
+5. **Codegen:** `aether-data` entra no `Cargo.toml` do app só quando há conector; `src/data.rs` ganha o
+   helper `aberta`, que busca a origem, cai no manifesto com uma linha no stderr dizendo por quê, e
+   recebe o caminho já rebasado (`csv:../dados/pedidos.csv`) porque roda com a pasta do app como
+   referência. Conector inválido interrompe a geração com o mesmo texto do relatório.
+6. **IDE:** o painel **Fontes de dados** tem o bloco **CONECTOR EXTERNO** — campo de origem, *ligar*
+   (confere e grava a forma canônica) e *buscar linhas* (traz esquema e tipos do mundo real para o
+   desenho, com o gesto anterior no desfazer). O feedback do core aparece na mesma cor do resto do painel,
+   e a origem ligada mostra `SQLite · sqlite:dados/loja.db#fornecedores` ou, se o arquivo não está no
+   disco, o caminho em âmbar antes de o autor clicar em qualquer coisa.
+7. **Validação:** `conector-com-erro` (Bloqueiro) entrou em `auditar_projeto`, então `aether-valida`,
+   `--validar`, **Executar › Validar o app (F6)** e o portão do `rodar.bat test` recusam a mesma string
+   que o codegen recusaria — uma regra, quatro superfícies.
+8. **`examples/loja`:** terceira fonte `fornecedores` com `sqlite:dados/loja.db#fornecedores`, banco de
+   8 KiB versionado, quatro colunas e três linhas; o `ativo` é `TEXT` com `'true'`/`'false'` e chega como
+   `Logico` no desenho — é a inferência trabalhando, não um castelo de tipos. Os CSVs foram canonizados
+   para `csv:`. O app gerado foi compilado e aberto: com os arquivos no lugar o stderr ficou mudo (as três
+   fontes vieram de fora); com `dados/loja.db` escondido, o app abriu do mesmo jeito dizendo
+   `conector fornecedores: não encontrei "../dados/loja.db" — procurei em … — usando as linhas do manifesto`.
+
+**Entregável:** a fonte do designer não é mais só um borrão no manifesto — CSV, SQLite e REST alimentam a
+mesma `DataSource`, o app gerado abre a origem sozinho e continua abrindo quando ela falta. Suites:
+core 129, data 13, codegen 25, IDE 53, runtime 70, designer 9, inspector 3, widgets 6.
+
+**Nível de risco:** Médio. As deps são maduras (`rusqlite` bundled, `ureq`), o risco está no falso
+otimismo do caminho relativo — por isso o rebase do app é uma função do core com teste, o erro lista onde
+procurou, e o exemplo publicado é aberto de verdade no portão em vez de só gerado.
+
+**Fica para a Fase 23:** cabeçalhos de autenticação no REST (hoje o token passa por `%VAR%` na query
+string), paginação, recarregar sozinho com TTL, e o `ListView`/`ComboBox` mostrando a linha do conector
+em vez das do manifesto.
+
+---
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

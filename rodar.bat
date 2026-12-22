@@ -13,8 +13,10 @@ rem  rodar.bat projeto    abre o IDE com o projeto multi-tela (examples\*\*.aeth
 rem  rodar.bat app        abre o app gerado no runtime nativo (wgpu)
 rem  rodar.bat app loja   abre por nome: examples\loja_app ou examples\loja\loja_app
 rem  rodar.bat test       quatro gates + contrato do codegen + cada exemplo
-rem                       gerado compila no runtime (tela única e multi-tela)
-rem                       + a sonda clica as ações de cada desenho
+rem                       gerado compila no runtime (tela única e multi-tela,
+rem                       inclusive os apps com conector SQLite/REST)
+rem                       + a sonda clica as ações de cada desenho e confere
+rem                       a origem de cada fonte (conector torto fecha o portão)
 rem  rodar.bat validar    sonda em cada examples\*.aether e examples\*\*.aetherproj
 rem  rodar.bat tudo       gates → gera exemplos → IDE
 rem =====================================================================
