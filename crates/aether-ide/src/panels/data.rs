@@ -632,6 +632,97 @@ impl AetherIde {
         };
     }
 
+    /// Grava a fonte de volta no CSV que é a origem dela. Só no aperto, por cima e sem
+    /// cópia: os exemplos do projeto são versionados, e a mensagem diz o caminho e
+    /// quantas linhas foram.
+    ///
+    /// As duas recusas são contrato do conector, não humor do IDE — SQLite abre somente
+    /// leitura e o REST é `GET`. O cabeçalho do arquivo também manda: reescrevê-lo calaria
+    /// quem lê o CSV por fora do Aether. A escrita é temporário + `rename`, para o arquivo
+    /// nunca ficar pela metade se a queda acontecer no meio.
+    pub(crate) fn gravar_na_origem(&mut self, nome: &str) {
+        let Some(origem) = self
+            .project
+            .fonte(nome)
+            .and_then(|fonte| fonte.origem.clone())
+        else {
+            self.data_feed = Some((false, "escreva a origem antes de gravar".into()));
+            return;
+        };
+        let plano = match aether_core::Conector::analisar(&origem) {
+            Ok(Some(plano)) => plano,
+            Ok(None) => {
+                self.data_feed = Some((false, format!("a origem «{origem}» não é um conector")));
+                return;
+            }
+            Err(erro) => {
+                self.data_feed = Some((false, erro.to_string()));
+                return;
+            }
+        };
+        let caminho = match plano {
+            aether_core::Conector::Csv { caminho } => caminho,
+            aether_core::Conector::Sqlite { .. } => {
+                self.data_feed = Some((
+                    false,
+                    "sqlite: é somente leitura — nada no Aether muda o banco".into(),
+                ));
+                return;
+            }
+            aether_core::Conector::Http { .. } => {
+                self.data_feed =
+                    Some((false, "https: é GET — o Aether nunca escreve na API".into()));
+                return;
+            }
+        };
+        let Some(fonte) = self.project.fonte(nome) else {
+            self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+            return;
+        };
+        let texto = fonte.para_csv();
+        let esperado = texto.lines().next().unwrap_or("").to_string();
+        let alvo = self.project_folder().join(&caminho);
+        if let Ok(atual) = std::fs::read_to_string(&alvo) {
+            let primeira = atual.lines().next().unwrap_or("").trim();
+            if !primeira.is_empty() && primeira != esperado {
+                self.data_feed = Some((
+                    false,
+                    format!(
+                        "o cabeçalho de {caminho} é «{primeira}» e a fonte tem «{esperado}» — \
+                         nada foi reescrito"
+                    ),
+                ));
+                return;
+            }
+        }
+        let mut temporario = alvo.as_os_str().to_os_string();
+        temporario.push(".aether-tmp");
+        let temporario = std::path::PathBuf::from(temporario);
+        if let Err(erro) = std::fs::write(&temporario, &texto) {
+            self.data_feed = Some((
+                false,
+                format!("não foi possível escrever o temporário: {erro}"),
+            ));
+            return;
+        }
+        if let Err(erro) = std::fs::rename(&temporario, &alvo) {
+            // O temporário é nosso: sai junto, para não sobrar arquivo no projeto.
+            let _ = std::fs::remove_file(&temporario);
+            self.data_feed = Some((false, format!("não foi possível trocar o arquivo: {erro}")));
+            return;
+        }
+        let linhas = fonte.linhas.len();
+        let estampa = estampa_da_fonte(fonte);
+        // O arquivo passou a ser a grade: a estampa volta a bater com a origem. Sem isso
+        // a recarga automática seguinte leria o que ela mesma acabou de escrever e
+        // gritaria «o conector mudou» sobre edições que já estão no disco.
+        self.fonte_estampa.insert(nome.to_string(), estampa);
+        self.fonte_recusada.remove(nome);
+        let quantas = panel::plural(linhas, "linha", "linhas");
+        self.data_feed = Some((true, format!("{quantas} em {caminho}")));
+        self.message = format!("{nome}: gravou {quantas} em {caminho}");
+    }
+
     pub(crate) fn add_coluna(&mut self, de: &str, nome: &str, tipo: FieldType) {
         let coluna = aether_core::snake_ident(nome);
         if coluna.is_empty() {
@@ -1091,7 +1182,7 @@ impl AetherIde {
                                  como %VAR%: o IDE expande na hora de abrir, nunca ao gravar.",
                             ),
                         );
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let campo = ui.add(
                                 egui::TextEdit::singleline(&mut self.data_origem)
@@ -1127,6 +1218,36 @@ impl AetherIde {
                                     self.buscar_linhas(&nome_sel);
                                 }
                             });
+                            // Só aparece com origem guardada: botão cinzento em fonte sem
+                            // conector é linha de controle que não faz nada. Quando a origem
+                            // não é CSV o botão fica desligado e a dica diz o porquê — sqlite
+                            // é somente leitura e o REST é GET.
+                            if let Some(origem) = self
+                                .project
+                                .fonte(&nome_sel)
+                                .and_then(|fonte| fonte.origem.clone())
+                            {
+                                let csv = matches!(
+                                    aether_core::Conector::analisar(&origem),
+                                    Ok(Some(aether_core::Conector::Csv { .. }))
+                                );
+                                let dica = if csv {
+                                    "Escreve a volta no CSV que é a origem, por cima do arquivo \
+                                     da pasta do projeto."
+                                } else {
+                                    "Só o CSV recebe escrita: sqlite é somente leitura e o REST \
+                                     é GET."
+                                };
+                                ui.add_enabled_ui(csv, |ui| {
+                                    if ui
+                                        .small_button("gravar na origem")
+                                        .on_hover_text(dica)
+                                        .clicked()
+                                    {
+                                        self.gravar_na_origem(&nome_sel);
+                                    }
+                                });
+                            }
                         });
                         // O prazo só tem o que recarregar com origem: fonte sem conector é
                         // nota de exibição, e linha de controle que não faz nada polui.
@@ -1927,5 +2048,125 @@ mod tests {
             vec!["id", "nome"],
             "o Ctrl+Z desfaz a coluna que o autor acrescentou, não a recarga"
         );
+    }
+
+    /// O aperto no botão passa por cima do CSV que é a origem, com escrita temporária +
+    /// `rename`: se o `.aether-tmp` sobrar, uma queda no meio do caminho deixou arquivo
+    /// sujo na pasta do autor.
+    #[test]
+    fn gravar_na_origem_escreve_o_csv_e_limpa_o_temporario() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-gravar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("clientes.csv");
+        std::fs::write(&csv, "id,nome\n1,douglas\n").unwrap();
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_field("nome", FieldType::Texto)
+            .with_origem("csv:clientes.csv");
+        fonte.push_bruto(&["1", "douglas"]);
+        fonte.push_bruto(&["2", "marina"]);
+        let mut app = painel_com_duas_fontes();
+        app.project_path = dir.join("loja.aetherproj").display().to_string();
+        app.project.sources = vec![fonte];
+        app.data_selected = Some("clientes".into());
+        app.fonte_recusada.insert("clientes".into());
+
+        app.gravar_na_origem("clientes");
+
+        let depois = std::fs::read_to_string(&csv).unwrap();
+        assert_eq!(
+            depois, "id,nome\n1,douglas\n2,marina\n",
+            "a grade inteira foi para o CSV da origem, por cima do que estava lá"
+        );
+        assert!(
+            !dir.join("clientes.csv.aether-tmp").exists(),
+            "o temporário não sobra na pasta do projeto"
+        );
+        assert!(
+            app.fonte_recusada.is_empty(),
+            "gravar na origem é o autor dizendo que a grade é a do conector"
+        );
+        assert_eq!(
+            app.data_feed,
+            Some((true, "2 linhas em clientes.csv".to_string())),
+            "a mensagem diz quantas linhas foram e em qual caminho"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Gravar na origem é contrato do conector, não humor do IDE. Cada recusa tem nome
+    /// próprio: trocar os braços faria o sqlite prometer o que o REST não faz.
+    #[test]
+    fn gravar_recusa_sqlite_e_https() {
+        let mut app = painel_com_duas_fontes();
+        for (origem, recusa) in [
+            (
+                "sqlite:loja.db#pedidos",
+                "sqlite: é somente leitura — nada no Aether muda o banco",
+            ),
+            (
+                "https://api.loja/x#data.itens",
+                "https: é GET — o Aether nunca escreve na API",
+            ),
+            (
+                "nota do autor",
+                "a origem «nota do autor» não é um conector",
+            ),
+        ] {
+            let mut fonte = DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem(origem);
+            fonte.push_bruto(&["1"]);
+            app.project.sources = vec![fonte];
+            app.data_feed = None;
+
+            app.gravar_na_origem("clientes");
+
+            assert_eq!(
+                app.data_feed,
+                Some((false, recusa.to_string())),
+                "a origem {origem} recusa a escrita com nome próprio"
+            );
+        }
+    }
+
+    /// O cabeçalho do arquivo manda: reescrevê-lo calaria quem lê o CSV por fora do
+    /// Aether. A recusa diz os dois conjuntos e não toca no arquivo.
+    #[test]
+    fn gravar_recusa_o_cabecalho_que_nao_e_da_fonte() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-cabeca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("clientes.csv");
+        std::fs::write(&csv, "id,total\n1\n").unwrap();
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_field("nome", FieldType::Texto)
+            .with_origem("csv:clientes.csv");
+        fonte.push_bruto(&["1", "douglas"]);
+        let mut app = painel_com_duas_fontes();
+        app.project_path = dir.join("loja.aetherproj").display().to_string();
+        app.project.sources = vec![fonte];
+        app.data_selected = Some("clientes".into());
+
+        app.gravar_na_origem("clientes");
+
+        assert_eq!(
+            app.data_feed,
+            Some((
+                false,
+                "o cabeçalho de clientes.csv é «id,total» e a fonte tem «id,nome» — \
+                 nada foi reescrito"
+                    .to_string()
+            )),
+            "a recusa nomeia os dois cabeçalhos em conflito"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&csv).unwrap(),
+            "id,total\n1\n",
+            "o arquivo do autor fica como estava"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
