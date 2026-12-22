@@ -20,6 +20,17 @@ pub struct Dataset {
     mudou: bool,
 }
 
+/// Por que a recarga do conector não passou por cima da tela.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recusa {
+    /// O conector traz colunas diferentes das que a tela foi desenhada: só o
+    /// autor conserta, redesenhando a tela ou a origem.
+    Esquema(String),
+    /// Há um registro em edição — a recarga se cala e tenta de novo no próximo
+    /// prazo, quando o aperto em postar ou reverter já passou.
+    EmEdicao,
+}
+
 impl Dataset {
     /// Cria uma fonte vazia com o nome que a tela usa para buscá-la.
     pub fn novo(nome: &str) -> Self {
@@ -46,6 +57,33 @@ impl Dataset {
         dataset.linhas = fonte.linhas.clone();
         dataset.antes = dataset.linhas.clone();
         dataset
+    }
+
+    /// Troca as linhas pela leitura do conector: é a recarga do prazo no app
+    /// gerado, o papel do `TDataSource.Refresh`. O cursor acompanha o registro,
+    /// não o índice — a linha de antes continua marcada quando o conector traz a
+    /// mesma linha. Quem recusa devolve [`Recusa`] sem tocar em nada.
+    pub fn receber(&mut self, novo: &Dataset) -> Result<usize, Recusa> {
+        if self.campos != novo.campos {
+            return Err(Recusa::Esquema(format!(
+                "o conector traz as colunas {} e a tela foi desenhada com {}",
+                nomes_de(&novo.campos),
+                nomes_de(&self.campos)
+            )));
+        }
+        if self.editando {
+            return Err(Recusa::EmEdicao);
+        }
+        let era = self.cursor;
+        let atual = self.linhas.get(era).cloned();
+        self.linhas = novo.linhas.clone();
+        self.antes = novo.antes.clone();
+        self.cursor = atual
+            .as_ref()
+            .and_then(|linha| self.linhas.iter().position(|l| l == linha))
+            .unwrap_or_else(|| era.min(self.linhas.len().saturating_sub(1)));
+        self.mudou = true;
+        Ok(self.cursor)
     }
 
     /// Declara uma coluna (usado pelo código gerado).
@@ -355,6 +393,18 @@ impl Dataset {
     }
 }
 
+/// As colunas numa frase — é o que o motivo da recarga recusada mostra.
+fn nomes_de(campos: &[(String, FieldType)]) -> String {
+    if campos.is_empty() {
+        return "nenhuma".to_string();
+    }
+    campos
+        .iter()
+        .map(|(nome, _)| nome.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +517,101 @@ mod tests {
         assert!(d.texto("nada").is_empty());
         d.alterar_texto("nada", "x");
         assert_eq!(d.total(), 3);
+    }
+
+    /// A recarga do prazo: o conector traz as linhas de novo e o registro que estava
+    /// na tela continua marcado, mesmo quando a ordem mudou.
+    #[test]
+    fn a_recarga_acompanha_o_registro_e_nao_o_indice() {
+        let mut d = fonte();
+        d.ir_para(1);
+        let reordenado = Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("itens", FieldType::Inteiro)
+            .coluna("pago", FieldType::Logico)
+            .linha(vec![
+                DataValue::texto("Cíntia"),
+                DataValue::inteiro(11),
+                DataValue::logico(false),
+            ])
+            .linha(vec![
+                DataValue::texto("Ana"),
+                DataValue::inteiro(2),
+                DataValue::logico(true),
+            ])
+            .linha(vec![
+                DataValue::texto("Bruno"),
+                DataValue::inteiro(5),
+                DataValue::logico(false),
+            ]);
+        assert_eq!(d.receber(&reordenado), Ok(2));
+        assert_eq!(d.texto("cliente"), "Bruno");
+        assert_eq!(d.posicao(), (3, 3));
+        assert!(d.mudou(), "a tela precisa recolocar os valores");
+    }
+
+    /// O registro mudou de conteúdo: não há linha igual para seguir, então o cursor
+    /// fica no índice mais próximo que ainda existe.
+    #[test]
+    fn a_recarga_que_tira_o_registro_deixa_o_cursor_no_vizinho() {
+        let mut d = fonte();
+        d.ultimo();
+        let novo = Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("itens", FieldType::Inteiro)
+            .coluna("pago", FieldType::Logico)
+            .linha(vec![
+                DataValue::texto("Ana"),
+                DataValue::inteiro(2),
+                DataValue::logico(true),
+            ]);
+        assert_eq!(d.receber(&novo), Ok(0));
+        assert_eq!(d.total(), 1);
+
+        // Fonte que esvaziou: o cursor volta ao zero e a tela fica sem registro.
+        let mut d = fonte();
+        d.ir_para(2);
+        let vazia = Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("itens", FieldType::Inteiro)
+            .coluna("pago", FieldType::Logico);
+        assert_eq!(d.receber(&vazia), Ok(0));
+        assert!(d.esta_vazio());
+    }
+
+    /// Esquema que muda é erro do projeto, não da recarga: a tela foi desenhada para
+    /// outras colunas e passar por cima deixaria os componentes ligados no vazio.
+    #[test]
+    fn a_recarga_recusa_esquema_diferente_sem_tocar_na_tela() {
+        let mut d = fonte();
+        d.ir_para(1);
+        let outro = Dataset::novo("pedido")
+            .coluna("cliente", FieldType::Texto)
+            .coluna("valor", FieldType::Decimal);
+        match d.receber(&outro) {
+            Err(Recusa::Esquema(motivo)) => {
+                assert!(motivo.contains("cliente, itens, pago"), "{motivo}");
+                assert!(motivo.contains("cliente, valor"), "{motivo}");
+            }
+            outro => panic!("esperava recusa de esquema, veio {outro:?}"),
+        }
+        assert_eq!(d.total(), 3, "as linhas boas ficam");
+        assert_eq!(d.cursor(), 1);
+    }
+
+    /// Recarga automática que amassa o que o usuário digitando seria pior que a
+    /// fonte velha: a recarga se cala e o valor digitado continua na tela.
+    #[test]
+    fn a_recarga_recusa_quem_esta_editando() {
+        let mut d = fonte();
+        d.editar();
+        d.alterar_texto("cliente", "Ana Maria");
+        let novo = fonte();
+        assert_eq!(d.receber(&novo), Err(Recusa::EmEdicao));
+        assert_eq!(d.texto("cliente"), "Ana Maria");
+        assert_eq!(d.total(), 3);
+        // Postado o registro, o próximo prazo volta a poder recarregar.
+        d.postar();
+        assert_eq!(d.receber(&novo), Ok(0));
     }
 }
