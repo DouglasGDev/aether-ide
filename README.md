@@ -61,7 +61,8 @@ fase nova entra na cobertura sem editar o arquivo) e abre o que você pedir:
 | `rodar.bat projeto` | build → gera os exemplos → abre o IDE com o manifesto multi-tela (`examples\loja\loja.aetherproj`) |
 | `rodar.bat app` | abre o app gerado no runtime nativo (wgpu) |
 | `rodar.bat app loja` | abre um app por nome — `examples\loja_app` ou `examples\loja\loja_app` |
-| `rodar.bat test` | os quatro gates + o contrato do codegen + cada `examples\*_app` compilando no runtime |
+| `rodar.bat test` | os quatro gates + o contrato do codegen + cada `examples\*_app` compilando no runtime + a sonda clicando as ações de cada desenho |
+| `rodar.bat validar` | só a sonda: clica cada ação de cada `examples\*.aether` e `examples\*\*.aetherproj` e falha se algo bloqueia |
 | `rodar.bat tudo` | gates → gera exemplos → IDE |
 
 Use uma instalação Rust atual com `rustfmt` e `clippy` e o linker da plataforma. No Windows, instale as ferramentas de compilação C++ do Visual Studio. O lockfile é versionado para reproduzir as dependências do binário.
@@ -89,7 +90,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Runtime iOS | 🚧 planejado |
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
 | Fontes de dados estilo `TDataSource` (esquema + registros no manifesto, CSV entra e sai, painel **Fontes de dados**, ligação componente↔campo, cursor no botão) | ✅ |
-| Conectores externos (SQLite, REST) alimentando a mesma fonte | 🚧 fase 21 |
+| Validação do app desenhado: a sonda clica cada ação e confere tela, registro da fonte e letra nos estados do mouse — `F6` no IDE, `--validar` na linha de comando e porteira do `rodar.bat test` | ✅ |
+| Conectores externos (SQLite, REST) alimentando a mesma fonte | 🚧 fase 22 |
 | Layout responsivo por flex, lista virtualizada, acessibilidade, empacotamento mobile | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
@@ -98,13 +100,13 @@ O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px
 
 | Crate | Responsabilidade |
 |-------|------------------|
-| `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos e serialização |
+| `aether-core` | Documento, propriedades, geometria, âncoras, cascata de estilo (tokens + utilitários), comandos, serialização e auditoria estática do desenho |
 | `aether-designer` | Canvas, palette, seleção e preview |
 | `aether-inspector` | Editores de propriedade, estilo (classes) e eventos |
 | `aether-widgets` | Catálogo, defaults tipados e tema/ícones compartilhados do designer |
-| `aether-ide` | Janela, arquivos, editor de Tema e biblioteca de estilos |
+| `aether-ide` | Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app |
 | `aether-codegen` | Geração de `ui.rs`, `main.rs`, `theme.rs`, `Cargo.toml` e mesclagem de `handlers.rs` |
-| `aether-runtime` | Execução desktop nativa das telas geradas (Taffy + wgpu + glyphon) |
+| `aether-runtime` | Execução desktop nativa das telas geradas (Taffy + wgpu + glyphon), a ponte desenho→runtime, a sonda sem janela e o validador de ações |
 
 ## Qualidade
 

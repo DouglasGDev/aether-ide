@@ -472,7 +472,8 @@ aether/
 
 **Entregável:** app multi-tela gerado com linhas de uma fonte real, cursor navegável por botão
 declarado no design e edição gravada ao clicar em Salvar. Conectores externos (SQLite/REST) ficam na
-Fase 21; a Fase 20 entrega a base que eles alimentam — o mesmo `Dataset` com cursor vivo.
+Fase 22 — antes deles vem a Fase 21, que prova que o desenho roda; a Fase 20 entrega a base que eles
+alimentam — o mesmo `Dataset` com cursor vivo.
 
 **O que a Fase 20 entregou:**
 
@@ -503,6 +504,56 @@ Fase 21; a Fase 20 entrega a base que eles alimentam — o mesmo `Dataset` com c
 
 **Nível de risco:** Médio. O cursor e a repaint são nossos; os conectores são crates maduras. REST
 em runtime nativo é o item com mais arestas (bloqueio de thread) e pode entrar depois do SQLite.
+
+---
+
+### Fase 21 — Validação do app: clicar cada ação sem abrir janela
+
+**Objetivo:** o desenho é uma promessa — cada ação diz a tela que abre, o registro que mexe e a letra
+que sobra legível. Validar é conferir a promessa rodando o app, não lendo o texto dele.
+
+1. **`aether-core/auditoria.rs` (1.036 linhas):** leitura estática do documento e do projeto.
+   `Relatorio { acoes, achados }` com `Achado { gravidade, codigo, tela, componente, descricao }` e
+   `Gravidade::{Bloqueiro, Aviso}` — `pode_gerar()` é o portão. Dezenove códigos, entre eles
+   `tela-fora-do-projeto`, `tela-inalcancavel`, `tela-sem-documento`, `voltar-sem-historico`,
+   `evento-nao-suportado`, `componente-nao-reage`, `fonte-inexistente`, `ligacao-no-componente-errado`,
+   `contraste-baixo` e `letra-invisivel`. A conta de contraste mora aqui (`minimo_legivel`: 3:1 para
+   24px ou mais, 4,5:1 abaixo) e o resto do workspace consulta — não há segunda régua.
+2. **`aether-runtime/design.rs` (476 linhas):** a ponte desenho→runtime. `widget_do_componente` refaz a
+   árvore exatamente como o codegen monta (mesma ordem de precedência de propriedades, mesmos
+   `RUNTIME_EVENTS`, mesmo `Auto` de 120×40), `router_dos_desenhos` registra uma tela por documento e
+   `acoes_do_no` devolve o que cada componente declarou. Um `.aether` vira app sem gerar código.
+3. **`aether-runtime/probe.rs` (837 linhas):** a sonda. Roda o mesmo `interact.rs` e o mesmo
+   `action::atender_evento` do backend wgpu — hit-test, foco de Tab, hover, pressed — em memória, sem
+   janela, sem GPU e sem tocar no mouse do usuário. `tela_atual`, `registro(fonte)`, `contraste`,
+   `tamanho_da_letra`, `desabilitado`.
+4. **`aether-runtime/validar.rs` (703 linhas):** o que só a execução mostra. Clica cada ação declarada
+   e aponta `acao-nao-leva-a-tela`, `acao-nao-volta`, `acao-nao-move-a-fonte` (com a conta do cursor
+   conferida registro por registro) e `acao-nao-rodou` — o botão desabilitado que finge responder.
+   Depois mede a letra nos estados que a estática não alcança (`na tela`, `com o mouse em cima`,
+   `pressionado`, `desabilitado`) e emite `letra-ilegivel-no-estado` sem repetir o achado que o
+   auditor já contou.
+5. **Dois defeitos reais que a validação achou:** o `interact::fire` só despachava quem tinha handler
+   compilado (ação declarada ficava muda) e `hit_test`/Tab entregavam o clique a componente com
+   `enabled = false`. Agora `pode_interagir` manda nos dois caminhos — o comportamento do controle
+   desabilitado no Delphi.
+6. **Superfícies:** `aether-valida <arquivo.aetherproj|arquivo.aether> [...]` (binário no runtime),
+   `aether-ide --validar <arquivo>` e, no IDE, **Executar › Validar o app (F6)** e
+   **Projeto › Validação do app…**. A janela lista bloqueios e avisos com botão *ir*, que troca de tela
+   e seleciona o componente apontado, mais o inventário do que cada ação faz. Os três passam por
+   `validar::conferir_todos`, então o portão de CI e o botão nunca dividem caminho.
+7. **`rodar.bat`:** modo novo `validar` e uma passada a mais no `test` — cada `examples\*.aether` e
+   cada `examples\*\*.aetherproj` é clicado pela sonda; bloqueio fecha o portão. `examples/loja` foi
+   corrigido pelo relatório: `Sobre · Sair` pedia `voltar` para uma tela que ninguém empilhou, agora
+   troca para `Cardapio`, que é o que o rótulo dele promete.
+
+**Entregável:** gerar e navegar só acontece com o app conferido — o mesmo relatório aparece no
+terminal, no portão e na janela do IDE. Suites: core 119, runtime 70, codegen 21, IDE 48, designer 9,
+inspector 3, widgets 6. Conectores SQLite/REST passam a ser a Fase 22.
+
+**Nível de risco:** Baixo. Nada de SO: a sonda é código do próprio runtime rodando em memória. O risco
+é o falso positivo — por isso cada achado tem código estável, gravidade, e teste próprio que morre
+quando a regra é removida.
 
 ---
 
