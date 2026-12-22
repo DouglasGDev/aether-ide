@@ -1238,6 +1238,83 @@ quando não há espaço embaixo — o comportamento do Delphi e do Windows. Depo
 empacotamento mobile, escrita de volta em SQLite/REST, layout responsivo por flex e a conferência na
 janela nativa.
 
+### Fase 33 — A suspensa dentro da janela
+
+**O que era.** A Fase 32 deu teto e rolagem, mas `popup_rect(caixa, total)` desenhava sempre abaixo do
+componente sem olhar a janela: altura fixa `POPUP_ROW * linhas_da_suspensa(total)` partindo de
+`caixa.bottom()`. Numa caixa perto do rodapé de uma tela curta o teto de 280 px transbordava — as linhas
+de baixo eram pintadas no atlas de glifos e ficavam invisíveis, e o clique nelas escolheria um registro
+que ninguém vê. O `rects[0]` (a área da tela) já estava em `pointer_down` e em `wheel`, mas não chegava
+a `popup_rect`, e a pintura contava linhas inteiras em vez de cobrir a janela visível.
+
+**O que foi feito.**
+
+1. `popup_rect(caixa, total, janela)`: a suspensa é conferida contra a área da tela, não contra a caixa.
+   Abaixo tem preferência — é o Delphi — e acima só quando a lista inteira não cabe embaixo:
+   `abre_embaixo = embaixo >= desejada || embaixo >= em_cima`. Sem espaço dos dois lados a caixa é
+   cortada no lado que tem mais (`altura = desejada.min(embaixo.max(em_cima))`) e nunca sai da janela.
+   O `.max(POPUP_ROW)` que a Fase 32 punha no pé foi embora: ele garantia 28 px de caixa mesmo quando a
+   janela não tem nem isso, e é justamente o caso em que a suspensa vazaria.
+2. `fatia_da_suspensa(total, rolagem, altura) -> (primeira, quantas)`: a pintura pede a fatia que cobre
+   a **janela visível** `rolagem..rolagem+altura`, não as linhas inteiras. Com a altura cortada pela
+   janela (60 px, por exemplo) e a rolagem fora do passo da linha, pintar só as inteiras deixaria uma
+   faixa em branco no pé da caixa; a linha cortada é pintada e o recorte `Some(popup)` é que a aparata.
+   O `ceil` no último índice é o que garante isso, e `linhas_na_altura` é a conta inversa em linhas
+   inteiras — serve para conferir a fatia, não para limitá-la.
+3. A cena pede a fatia a essa função. O índice pintado continua o **da coluna**: é ele que marca a
+   escolhida e que fica na chave do glifo (`Cliente:popup2`), do contrário a rolagem trocaria a chave de
+   cada linha a cada passo.
+4. A sonda acompanhou a geometria nova: `popup_da` devolve a suspensa conferida contra a janela,
+   `ponto_da_opcao` recorta o ponto na banda visível da linha (`de = topo.max(popup.y)`,
+   `ate = (topo + POPUP_ROW).min(popup.bottom())`) e devolve `None` quando a linha não é pintada —
+   clicar numa linha que não está desenhada fecharia a caixa sem escolher nada. E `agir` tira o teto de
+   `fatia_da_suspensa(total, 0, popup.height).1`, não de `linhas_da_suspensa(total)`: numa janela de uma
+   linha só o teto mandaria clicar fora da caixa.
+
+Oito testes novos provam o gesto: `a_suspensa_perto_do_rodape_abre_para_cima`,
+`a_suspensa_cabida_na_janela_rola_dentro_do_que_cabou` e `a_fatia_da_suspensa_cobre_a_janela_visivel`
+(interact), `a_suspensa_perto_do_rodape_abre_para_cima_e_cabe_na_janela` e
+`a_suspensa_cortada_pela_janela_pinta_a_linha_de_baixo` (scene), e
+`a_sonda_no_rodape_abre_para_cima_e_escolhe_o_que_esta_pintado`,
+`a_sonda_numa_janela_de_uma_linha_clica_o_que_foi_pintado` e
+`a_sonda_clica_a_parte_visivel_da_linha_cortada` (probe). Os três testes de combo do `interact`
+ganharam uma `Tela` em `rects[0]`: a invariant nova é "a suspensa nunca sai da janela" e, sem viewport,
+eles não diziam nada.
+
+**Onde o plano desviou.** Quatro coisas. (a) O harness de mutação destruiu a árvore: duas execuções
+compartilhando o mesmo `/tmp/mut33.bak` se intercalaram e deixou `scene.rs` com o conteúdo do `probe.rs` e o
+`interact.rs` com o do `scene.rs`. O trabalho não estava commitado, então a recuperação foi à mão —
+`scene.rs` voltou de um backup solto em `/tmp` e o `interact.rs` foi refeito do HEAD com as edições da
+fase. A lição ficou no harness novo: **commitar o verde antes de mutar** e restaurar com
+`git checkout --`, conferindo com `git diff --quiet` depois de cada mutação e com uma armadilha de
+saída. As dez mutações rodaram limpas. (b) O mesmo harness lia o `error: test failed, to rerun pass` do
+cargo como erro de compilação e a primeira passada informou as dez como "ERRO DE COMPILACAO" sem listar
+nenhum teste morto; a detecção é agora `^error\[E|^error: could not compile`. (c) A mutação do `agir`
+pelo teto não compila como troca direta — `.1` sobre um `usize` é `E0610` — então ela substitui a
+expressão tuplo. (d) Na janela de uma linha só a escolha cai na linha que já está no cursor, e
+`escolher_opcao` não dispara `onChange`; aquele teste asserta que a caixa fechou e que o cursor andou,
+não a mensagem.
+
+**Entregável.** Só runtime: `interact.rs` (`popup_rect` com a janela, `fatia_da_suspensa`,
+`linhas_na_altura`), `scene.rs` (pintura pela fatia) e `probe.rs` (sonda). Nenhuma mudança de codegen nem
+de manifesto — o app gerado continua o mesmo desenho. Suites verdes: core 137, data 20, codegen 28 (+1
+ignorado), IDE 71, runtime 117, designer 11, inspector 6, widgets 15; a sonda passa nos dois exemplos
+(`loja.aetherproj` com 0 achados nas 10 ações, inclusive as `onChange` do `Fornecedor` e do `Pedidos`) e
+os dois `examples/*_app` regenerados compilam.
+
+**Nível de risco: Médio.** A altura da suspensa agora depende da janela: uma caixa no meio da tela pode
+mudar de tamanho em relação à Fase 32 quando a lista inteira não cabe abaixo — é o comportamento do
+Windows e do Delphi, mas é mudança visível. Dez mutações provaram-se uma a uma, cada uma morta por
+teste nomeado: abrir sempre para baixo cai cinco, ignorar a janela cai seis, a fatia só de linhas
+inteiras cai três, o clique sem rolagem cai cinco, a roda ignorando a suspensa cai cinco, abrir sem
+zerar a rolagem cai um, a altura sem o corte da janela cai três, a cena só de linhas inteiras cai um, o
+`agir` pelo teto cai um e o ponto da sonda sem recorte cai um. A conferência na janela nativa continua
+pendente de a tela estar livre.
+
+**Fica para a Fase 34.** Acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
+(Android/iOS), escrita de volta em SQLite/REST, layout responsivo por flex, `onLongPress` no desktop e a
+conferência na janela nativa das fases 30 a 33.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

@@ -106,7 +106,8 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Fonte viva no app gerado: o prazo do manifesto vale dentro do app — o runtime reabre o conector numa thread quando vence, o cursor segue o registro (não o índice) e a linha que chegou acorda o laço para pintar na hora, com a janela parada; origem fora do ar deixa as linhas como estavam, esquema que muda cala a fonte com o motivo na barra de status, registro em edição se cala uma volta só e `ttl: 0` é parada | ✅ |
 | Lista virtualizada no app: o `ListView` ligado a uma fonte pinta só a fatia que cabe na caixa — 5.000 registros custam o mesmo quadro de dez, o índice da fonte é o que marca o cursor e o que fica na chave do glifo, e a roda e o clique medem a contagem sem materializar a coluna | ✅ |
 | Suspensa do `ComboBox` com teto e rolagem: a caixa ligada à fonte mostra dez linhas e a roda rola o que passa do teto — 5.000 registros não fazem 140.000 px de suspensa, o clique devolve o índice da coluna e a sonda só escolhe o que está pintado | ✅ |
-| Layout responsivo por flex, acessibilidade, empacotamento mobile, suspensa do `ComboBox` virando para cima perto do rodapé | 🚧 pendente |
+| Suspensa do `ComboBox` dentro da janela: perto do rodapé ela vira para cima, se corta no lado que tem mais espaço e nunca sai da tela — a fatia pintada cobre a janela visível inteira, sem faixa em branco no pé da caixa durante a rolagem | ✅ |
+| Layout responsivo por flex, acessibilidade, empacotamento mobile, escrita de volta em SQLite/REST e `onLongPress` no desktop | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
 
