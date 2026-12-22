@@ -621,9 +621,9 @@ pub fn build(
     walk(&mut scene, root, 0, rects, app, inter, None);
     if let Some(combo) = inter.combo_open {
         let widget = widgets[combo];
-        let opcoes = crate::app::opcoes_da_caixa(widget, app);
+        let total = crate::app::contagem_da_caixa(widget, app);
         let style = widget.style_for(!widget.props.enabled, false, true, true);
-        let popup = crate::interact::popup_rect(&rects[combo], &opcoes);
+        let popup = crate::interact::popup_rect(&rects[combo], total);
         scene.quads.push(frame(popup, style));
         scene.quad_clips.push(None);
         let selected = app
@@ -631,23 +631,46 @@ pub fn build(
             .get(&widget.name)
             .map_or(widget.props.selected, |s| s.selected);
         let foreground = ink(style.foreground, style.opacity);
-        for (row, item) in opcoes.iter().enumerate() {
+        let altura = crate::interact::POPUP_ROW;
+        let rolagem = inter
+            .combo_scroll
+            .min(crate::interact::fundo_da_suspensa(total, popup.height));
+        // A suspensa pinta só o teto de linhas que cabem na caixa, então uma fonte com
+        // milhares de registros custa o mesmo quadro de uma coluna de dez. O índice
+        // pintado é o da coluna, não o da fatia: é ele que marca a escolhida e o que fica
+        // na chave do glifo no atlas, do contrário a rolagem trocaria a chave de cada
+        // linha a cada passo. A caixa corta a linha pela metade que sobra do teto.
+        let cabem = crate::interact::linhas_da_suspensa(total);
+        let primeira = (rolagem / altura).floor().max(0.0) as usize;
+        let fatia: Vec<String> = match crate::app::ligacao_da_lista(widget, app) {
+            Some((dataset, campo)) => dataset.textos_na_faixa(&campo, primeira, primeira + cabem),
+            None => widget
+                .props
+                .items
+                .iter()
+                .skip(primeira)
+                .take(cabem)
+                .cloned()
+                .collect(),
+        };
+        for (folha, item) in fatia.iter().enumerate() {
+            let linha = primeira + folha;
             let row_rect = RectF::new(
                 popup.x,
-                popup.y + row as f32 * crate::interact::POPUP_ROW,
+                popup.y + linha as f32 * altura - rolagem,
                 popup.width,
-                crate::interact::POPUP_ROW,
+                altura,
             );
-            if row == selected {
+            if linha == selected {
                 scene.quads.push(quad(
                     row_rect,
                     faint(ink(style.accent, style.opacity), TINT),
                 ));
-                scene.quad_clips.push(None);
+                scene.quad_clips.push(Some(popup));
             }
             scene.texts.push(text_of(
                 widget,
-                &format!("popup{row}"),
+                &format!("popup{linha}"),
                 RectF::new(
                     row_rect.x + style.padding.left + 4.0,
                     row_rect.y,
@@ -661,7 +684,7 @@ pub fn build(
                 false,
                 None,
             ));
-            scene.text_clips.push(None);
+            scene.text_clips.push(Some(popup));
         }
     }
     if let Some(message) = app.message.as_deref() {
@@ -796,6 +819,162 @@ mod tests {
         assert!(
             scene.text_clips.iter().all(|c| *c == Some(caixa)),
             "nenhuma linha pinta fora da caixa"
+        );
+    }
+
+    /// A suspensa de um ComboBox ligado a uma fonte grande pinta só o teto de linhas:
+    /// cinco mil opções não viram cinco mil textos e quads por quadro.
+    #[test]
+    fn a_suspensa_pinta_so_o_teto_de_linhas() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 30.0);
+        let combo = Widget::combo_box("Cliente")
+            .rect(0.0, 0.0, 160.0, 30.0)
+            .bind("cliente", "nome");
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 400.0)
+            .children(vec![combo]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        let inter = Interaction {
+            combo_open: Some(1),
+            ..Default::default()
+        };
+        let scene = build(
+            &root,
+            &flat,
+            &[RectF::new(0.0, 0.0, 400.0, 400.0), caixa],
+            &app,
+            &inter,
+        );
+        let popup = crate::interact::popup_rect(&caixa, 5_000);
+        assert_eq!(
+            popup.height,
+            crate::interact::POPUP_ROW * crate::interact::POPUP_TETO_LINHAS as f32
+        );
+        let indices: Vec<usize> = scene
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.key.starts_with("Cliente:popup"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            indices.len(),
+            crate::interact::POPUP_TETO_LINHAS,
+            "5.000 opções pintaram {} linhas numa suspensa de teto",
+            indices.len()
+        );
+        for (esperado, i) in indices.iter().enumerate() {
+            assert_eq!(scene.texts[*i].key, format!("Cliente:popup{esperado}"));
+            assert_eq!(scene.texts[*i].text, format!("registro {esperado}"));
+            assert_eq!(
+                scene.text_clips[*i],
+                Some(popup),
+                "a linha é cortada pela caixa da suspensa"
+            );
+            assert!(
+                scene.texts[*i].rect.y < popup.bottom(),
+                "a linha que passa do teto não é pintada"
+            );
+        }
+    }
+
+    /// Rolada, a suspensa pinta a fatia do meio com o índice da coluna na chave e na
+    /// faixa: o registro marcado continua marcado onde quer que ele apareça.
+    #[test]
+    fn rolar_a_suspensa_pinta_a_fatia_do_meio() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 30.0);
+        let combo = Widget::combo_box("Cliente")
+            .rect(0.0, 0.0, 160.0, 30.0)
+            .bind("cliente", "nome");
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 400.0)
+            .children(vec![combo]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let mut app = App::new(std::collections::HashMap::new());
+        app.datasets.insert("cliente".into(), clientes_grandes());
+        app.set_selected("Cliente", 102);
+        let altura = crate::interact::POPUP_ROW;
+        let inter = Interaction {
+            combo_open: Some(1),
+            combo_scroll: altura * 100.0,
+            ..Default::default()
+        };
+        let scene = build(
+            &root,
+            &flat,
+            &[RectF::new(0.0, 0.0, 400.0, 400.0), caixa],
+            &app,
+            &inter,
+        );
+        let popup = crate::interact::popup_rect(&caixa, 5_000);
+        let pintadas: Vec<&TextSpec> = scene
+            .texts
+            .iter()
+            .filter(|spec| spec.key.starts_with("Cliente:popup"))
+            .collect();
+        assert_eq!(
+            pintadas.first().unwrap().text,
+            "registro 100",
+            "a fatia começa na rolagem, sem varrer as cem linhas de cima"
+        );
+        assert_eq!(pintadas.first().unwrap().key, "Cliente:popup100");
+        assert_eq!(
+            pintadas.first().unwrap().rect.y,
+            popup.y,
+            "a primeira linha pintada encosta no topo da suspensa"
+        );
+        // A faixa do registro 102 é a terceira linha pintada, no índice da coluna.
+        let faixas: Vec<&Quad> = scene
+            .quads
+            .iter()
+            .filter(|q| q.rect.y >= popup.y && q.rect.height == altura)
+            .collect();
+        assert_eq!(faixas.len(), 1);
+        assert_eq!(faixas[0].rect.y, popup.y + altura * 2.0);
+    }
+
+    /// Coluna que cabe na caixa não tem teto nem rolagem: a rolagem que não tem fundo
+    /// volta ao topo em vez de empurrar a fatia para fora da coluna.
+    #[test]
+    fn a_suspensa_pequena_ignora_a_rolagem_que_nao_tem_fundo() {
+        let caixa = RectF::new(0.0, 0.0, 160.0, 30.0);
+        let combo = Widget::combo_box("Cor")
+            .rect(0.0, 0.0, 160.0, 30.0)
+            .items(&["um", "dois", "tres"]);
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 400.0, 400.0)
+            .children(vec![combo]);
+        let mut flat = Vec::new();
+        crate::layout::flatten(&root, &mut flat);
+        let app = App::new(std::collections::HashMap::new());
+        let inter = Interaction {
+            combo_open: Some(1),
+            combo_scroll: 10_000.0,
+            ..Default::default()
+        };
+        let scene = build(
+            &root,
+            &flat,
+            &[RectF::new(0.0, 0.0, 400.0, 400.0), caixa],
+            &app,
+            &inter,
+        );
+        let popup = crate::interact::popup_rect(&caixa, 3);
+        assert_eq!(popup.height, crate::interact::POPUP_ROW * 3.0);
+        let pintadas: Vec<&TextSpec> = scene
+            .texts
+            .iter()
+            .filter(|spec| spec.key.starts_with("Cor:popup"))
+            .collect();
+        let textos: Vec<&str> = pintadas.iter().map(|spec| spec.text.as_str()).collect();
+        assert_eq!(textos, ["um", "dois", "tres"]);
+        assert_eq!(
+            pintadas[0].rect.y, popup.y,
+            "sem fundo para rolar a suspensa começa na linha zero"
         );
     }
 

@@ -356,17 +356,32 @@ impl Probe {
     }
 
     /// O ponto da linha `n` da lista suspensa de um ComboBox, com a mesma conta da
-    /// pintura e do hit-test.
+    /// pintura e do hit-test: a suspensa rolada pinta a fatia a partir da rolagem, então
+    /// a opção é clicada onde ela está desenhada.
     fn ponto_da_opcao(&self, widget: &str, linha: usize) -> Option<(f32, f32)> {
         let flat = achatados(&self.root);
         let index = flat.iter().position(|w| w.name == widget)?;
         let caixa = self.retangulo(widget)?;
-        let popup =
-            interact::popup_rect(&caixa, &crate::app::opcoes_da_caixa(flat[index], &self.app));
+        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
+        let popup = interact::popup_rect(&caixa, total);
+        let rolagem = self
+            .inter
+            .combo_scroll
+            .min(interact::fundo_da_suspensa(total, popup.height));
         Some((
             popup.x + 4.0,
-            popup.y + (linha as f32 + 0.5) * interact::POPUP_ROW,
+            popup.y + linha as f32 * interact::POPUP_ROW - rolagem + interact::POPUP_ROW / 2.0,
         ))
+    }
+
+    /// O ponto do meio da suspensa aberta: onde a roda do mouse cai para rolar as opções.
+    pub fn ponto_da_suspensa(&self, widget: &str) -> Option<(f32, f32)> {
+        let flat = achatados(&self.root);
+        let index = flat.iter().position(|w| w.name == widget)?;
+        let caixa = self.retangulo(widget)?;
+        let total = crate::app::contagem_da_caixa(flat[index], &self.app);
+        let popup = interact::popup_rect(&caixa, total);
+        Some((popup.x + popup.width / 2.0, popup.y + popup.height / 2.0))
     }
 
     /// Abre a suspensa e clica na linha `n`, o gesto do autor no app: numa caixa ligada
@@ -381,19 +396,21 @@ impl Probe {
     }
 
     /// Bate numa ação como o autor bateria: num ComboBox um clique só abre a caixa,
-    /// então a sonda abre e escolhe uma linha diferente da marcada.
+    /// então a sonda abre e escolhe uma linha que a suspensa pinta.
     pub fn agir(&mut self, widget: &str) -> &mut Self {
         let flat = achatados(&self.root);
         let escolha = match flat.iter().position(|w| w.name == widget) {
             Some(index) if flat[index].kind == WidgetKind::ComboBox => {
-                let total = crate::app::opcoes_da_caixa(flat[index], &self.app).len();
+                let total = crate::app::contagem_da_caixa(flat[index], &self.app);
+                let cabem = interact::linhas_da_suspensa(total).max(1);
                 let marcada = self.app.selected(widget).unwrap_or(0);
                 if total < 2 {
                     0
-                } else if marcada + 1 < total {
-                    marcada + 1
                 } else {
-                    0
+                    // A suspensa tem teto de linhas, então a escolha tem de cair dentro do
+                    // que é pintado — do contrário o clique fecharia a caixa sem escolher
+                    // nada e a validação veria uma ação que não faz nada.
+                    (0..cabem).find(|linha| *linha != marcada).unwrap_or(0)
                 }
             }
             _ => return self.clicar(widget),
@@ -413,7 +430,12 @@ impl Probe {
 
     /// Roda a roda do mouse sobre o componente (`delta` em pixels lógicos).
     pub fn rodar(&mut self, widget: &str, delta: f32) -> &mut Self {
-        let ponto = self.ponto(widget);
+        self.rodar_no_ponto(self.ponto(widget), delta)
+    }
+
+    /// Roda a roda sobre um ponto qualquer da tela. É assim que a sonda rola a suspensa
+    /// aberta de um ComboBox, que não é o retângulo do componente.
+    pub fn rodar_no_ponto(&mut self, ponto: (f32, f32), delta: f32) -> &mut Self {
         let flat = achatados(&self.root);
         let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
         let pais = parents_of(&self.root);
@@ -976,6 +998,16 @@ mod tests {
         assert_eq!(probe.registro("pedido"), Some((2, 3)));
     }
 
+    /// Uma fonte com 5.000 registros, como um catálogo de verdade.
+    fn pedido_grande() -> Dataset {
+        let mut dataset = Dataset::novo("pedido").coluna("cliente", FieldType::Texto);
+        for i in 0..5_000 {
+            let nome = format!("registro {i}");
+            dataset = dataset.linha(vec![DataValue::texto(&nome)]);
+        }
+        dataset
+    }
+
     /// A sonda de catálogo grande: a mesma tela da DBGrid, com 5.000 registros na fonte.
     fn tela_lista_grande() -> (Widget, StyleContext) {
         let mut root = Widget::container("Raiz").rect(0.0, 0.0, 360.0, 640.0);
@@ -994,15 +1026,10 @@ mod tests {
     }
 
     fn sonda_lista_grande() -> Probe {
-        let mut dataset = Dataset::novo("pedido").coluna("cliente", FieldType::Texto);
-        for i in 0..5_000 {
-            let nome = format!("registro {i}");
-            dataset = dataset.linha(vec![DataValue::texto(&nome)]);
-        }
         Probe::projeto(
             "Lista",
             &[("Lista", tela_lista_grande)],
-            vec![("pedido", dataset)],
+            vec![("pedido", pedido_grande())],
         )
     }
 
@@ -1091,6 +1118,73 @@ mod tests {
             pintado(&probe, "Cliente").as_deref(),
             Some("Carla"),
             "escolher na caixa troca o registro da tela inteira"
+        );
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
+    /// A caixa ligada a uma fonte de 5.000 registros: a suspensa tem teto, a roda rola o
+    /// que passa dele e o clique escolhe o registro que está pintado.
+    fn sonda_caixa_grande() -> Probe {
+        Probe::projeto(
+            "Caixa",
+            &[("Caixa", tela_caixa)],
+            vec![("pedido", pedido_grande())],
+        )
+    }
+
+    #[test]
+    fn a_suspensa_de_fonte_grande_tem_teto_rolagem_e_escolha() {
+        let mut probe = sonda_caixa_grande();
+        probe.pressionar("Fornecedor");
+        let abertas = probe.linhas("Fornecedor");
+        assert_eq!(
+            abertas.len(),
+            crate::interact::POPUP_TETO_LINHAS + 1,
+            "a suspensa de 5.000 registros pintou {} linhas (mais o valor fechado)",
+            abertas.len()
+        );
+        assert_eq!(abertas[1], "registro 0");
+
+        let meio = probe.ponto_da_suspensa("Fornecedor").unwrap();
+        probe.rodar_no_ponto(meio, 200_000.0);
+        let fim = crate::interact::fundo_da_suspensa(
+            5_000,
+            crate::interact::POPUP_ROW * crate::interact::POPUP_TETO_LINHAS as f32,
+        );
+        assert_eq!(probe.inter.combo_scroll, fim);
+        let pintadas = probe.linhas("Fornecedor");
+        assert_eq!(
+            pintadas[1], "registro 4990",
+            "rolada até o fim a fatia pintada é a do fim da coluna"
+        );
+        assert_eq!(pintadas.last().unwrap(), "registro 4999");
+
+        let ponto = probe.ponto_da_opcao("Fornecedor", 4_999).unwrap();
+        probe.pressionar_em(ponto);
+        probe.soltar_em(ponto);
+        assert_eq!(probe.registro("pedido"), Some((5_000, 5_000)));
+        assert_eq!(probe.mensagem(), Some("escolhi"));
+        assert_eq!(
+            pintado(&probe, "Cliente").as_deref(),
+            Some("registro 4999"),
+            "escolher na suspensa rolada troca o registro da tela inteira"
+        );
+    }
+
+    /// A validação bate em toda ação do desenho: com o cursor na última linha que a
+    /// suspensa pinta, a ação da sonda não pode escapar do teto — do contrário o clique
+    /// fecharia a caixa sem escolher nada e a ação pareceria quebrada.
+    #[test]
+    fn a_acao_da_sonda_numa_caixa_grande_escolhe_o_que_esta_pintado() {
+        let mut probe = sonda_caixa_grande();
+        probe.escolher_caixa("Fornecedor", crate::interact::POPUP_TETO_LINHAS - 1);
+        assert_eq!(probe.registro("pedido"), Some((10, 5_000)));
+        probe.agir("Fornecedor");
+        let (registro, total) = probe.registro("pedido").unwrap();
+        assert_eq!(total, 5_000, "a fonte inteira continua na memória");
+        assert_eq!(
+            registro, 1,
+            "a ação da sonda escolheu o registro {registro}, fora do que a suspensa pinta"
         );
         assert_eq!(probe.mensagem(), Some("escolhi"));
     }

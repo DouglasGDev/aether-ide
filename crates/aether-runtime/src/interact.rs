@@ -34,12 +34,19 @@ pub struct Interaction {
     pub text_drag: Option<usize>,
     /// ComboBox com lista suspensa aberta.
     pub combo_open: Option<usize>,
+    /// Deslocamento vertical da suspensa aberta, em pixels. Só existe uma suspensa por
+    /// vez, então um único valor basta — e ele volta a zero quando a caixa é aberta.
+    pub combo_scroll: f32,
     /// Deslocamento vertical por índice de ScrollView.
     pub scrolls: Vec<(usize, f32)>,
 }
 
 /// Altura de linha da lista suspensa do ComboBox.
 pub const POPUP_ROW: f32 = 28.0;
+
+/// Teto de linhas da suspensa: dez bastam para escolher e a caixa continua dentro da
+/// tela. O que passa do teto é alcançado pela rolagem, não por uma caixa de 140.000 px.
+pub const POPUP_TETO_LINHAS: usize = 10;
 
 impl Interaction {
     /// Quanto este componente já rolou, em pixels verticais.
@@ -62,6 +69,18 @@ impl Interaction {
     }
 }
 
+/// Quantas linhas a suspensa mostra de uma vez: o teto, ou a coluna inteira quando ela
+/// é menor que o teto. É a mesma conta da pintura e da contagem de rolagem.
+pub fn linhas_da_suspensa(total: usize) -> usize {
+    total.min(POPUP_TETO_LINHAS)
+}
+
+/// Até onde a suspensa rola, em pixels: a coluna inteira menos o teto que já cabe na
+/// caixa. Coluna que cabe toda não rola.
+pub fn fundo_da_suspensa(total: usize, altura: f32) -> f32 {
+    (total as f32 * POPUP_ROW - altura).max(0.0)
+}
+
 pub fn interactive(kind: WidgetKind) -> bool {
     matches!(
         kind,
@@ -76,13 +95,15 @@ pub fn interactive(kind: WidgetKind) -> bool {
     )
 }
 
-/// Retângulo da lista suspensa de um ComboBox logo abaixo do componente.
-pub fn popup_rect(rect: &RectF, items: &[String]) -> RectF {
+/// Retângulo da lista suspensa de um ComboBox logo abaixo do componente. `total` é a
+/// contagem de opções — não a coluna materializada — e a caixa tem teto de linhas: o
+/// resto é rolado.
+pub fn popup_rect(rect: &RectF, total: usize) -> RectF {
     RectF::new(
         rect.x,
         rect.bottom(),
         rect.width,
-        POPUP_ROW * items.len() as f32,
+        POPUP_ROW * linhas_da_suspensa(total) as f32,
     )
 }
 
@@ -136,10 +157,16 @@ pub fn pointer_down(
     // Popup aberto tem prioridade: linha seleciona, fora dele fecha.
     if let Some(combo) = inter.combo_open.take() {
         let widget = widgets[combo];
-        let opcoes = crate::app::opcoes_da_caixa(widget, app);
-        let popup = popup_rect(&rects[combo], &opcoes);
-        if !opcoes.is_empty() && popup.contains(point.0, point.1) {
-            let row = (((point.1 - popup.y) / POPUP_ROW) as usize).min(opcoes.len() - 1);
+        let total = crate::app::contagem_da_caixa(widget, app);
+        let popup = popup_rect(&rects[combo], total);
+        if total > 0 && popup.contains(point.0, point.1) {
+            // A linha escolhida é o índice da coluna, não o da fatia pintada: com a
+            // suspensa rolada o clique cai onde a opção está desenhada, e somar a
+            // rolagem devolve o índice verdadeiro.
+            let rolagem = inter
+                .combo_scroll
+                .min(fundo_da_suspensa(total, popup.height));
+            let row = (((point.1 - popup.y + rolagem) / POPUP_ROW) as usize).min(total - 1);
             let mudou = if widget.bind.is_some() {
                 crate::app::escolher_opcao(widget, app, row)
             } else {
@@ -162,6 +189,7 @@ pub fn pointer_down(
         let widget = widgets[index];
         if widget.kind == WidgetKind::ComboBox {
             inter.combo_open = Some(index);
+            inter.combo_scroll = 0.0;
             return fired;
         }
         if widget.kind == WidgetKind::TextInput {
@@ -298,9 +326,10 @@ pub fn pointer_move(
     fired
 }
 
-/// Roda do mouse: move o scroll do ScrollView — ou o deslocação das linhas de um
-/// ListView — mais profundo sob o cursor, e dispara `onScroll` nele. `rects` são os
-/// retângulos sem scroll; o bool diz se algo deslocou.
+/// Roda do mouse: rola a suspensa aberta do ComboBox quando o cursor está sobre ela,
+/// ou o scroll do ScrollView — ou o deslocamento das linhas de um ListView — mais
+/// profundo sob o cursor, e dispara `onScroll` nele. `rects` são os retângulos sem
+/// scroll; o bool diz se algo deslocou.
 pub fn wheel(
     inter: &mut Interaction,
     widgets: &[&Widget],
@@ -311,6 +340,23 @@ pub fn wheel(
     delta: f32,
 ) -> (bool, Vec<Fired>) {
     let mut fired = Vec::new();
+    // Suspensa aberta tem prioridade sobre o que está por baixo: a roda rola as opções
+    // dela enquanto o cursor está sobre a caixa. Sem isto, uma caixa ligada a uma fonte
+    // grande abriria um teto de dez linhas e o resto ficaria fora de alcance.
+    if let Some(combo) = inter.combo_open {
+        let total = crate::app::contagem_da_caixa(widgets[combo], app);
+        let popup = popup_rect(&rects[combo], total);
+        if popup.contains(point.0, point.1) {
+            let current = inter.combo_scroll;
+            let updated = (current + delta).clamp(0.0, fundo_da_suspensa(total, popup.height));
+            if (updated - current).abs() <= f32::EPSILON {
+                return (false, fired);
+            }
+            inter.combo_scroll = updated;
+            fire(widgets[combo], EVENT_ON_SCROLL, &mut fired, combo);
+            return (true, fired);
+        }
+    }
     let target = widgets
         .iter()
         .enumerate()
@@ -764,6 +810,109 @@ mod tests {
         pointer_down(&mut inter, &widgets, &rects, &mut app, (400.0, 400.0));
         assert_eq!(inter.combo_open, None);
         assert_eq!(app.selected("Cor"), Some(2));
+    }
+
+    #[test]
+    fn a_suspensa_tem_teto_e_a_roda_rola_o_que_passa_dele() {
+        let combo = Widget::combo_box("Cliente")
+            .rect(0.0, 0.0, 160.0, 30.0)
+            .on_change(noop_handler)
+            .on_scroll(noop_handler)
+            .bind("pedido", "cliente");
+        let widgets = [&combo];
+        let rects = vec![RectF::new(0.0, 0.0, 160.0, 30.0)];
+        let parents = vec![usize::MAX];
+        let mut app = App::new(HashMap::new());
+        app.datasets.insert("pedido".into(), clientes_grandes());
+        let mut inter = Interaction::default();
+
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        assert_eq!(inter.combo_open, Some(0));
+        let total = crate::app::contagem_da_caixa(&combo, &app);
+        assert_eq!(total, 5_000);
+        let popup = popup_rect(&rects[0], total);
+        assert_eq!(
+            popup.height,
+            POPUP_ROW * POPUP_TETO_LINHAS as f32,
+            "5.000 opções não podem fazer uma suspensa de {:.0} px",
+            5_000.0 * POPUP_ROW
+        );
+
+        // A roda sobre a suspensa rola até o fim da coluna e dispara onScroll nela.
+        let meio = (popup.x + popup.width / 2.0, popup.y + popup.height / 2.0);
+        let (moved, fired) = wheel(
+            &mut inter, &widgets, &rects, &parents, &app, meio, 200_000.0,
+        );
+        assert!(moved);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_SCROLL);
+        assert_eq!(fired[0].widget, 0);
+        let fim = fundo_da_suspensa(total, popup.height);
+        assert_eq!(inter.combo_scroll, fim);
+
+        // Rolada até o fim, o clique na última linha visível escolhe o último registro.
+        let ultima = popup.bottom() - POPUP_ROW * 0.5;
+        let fired = pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, ultima));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_CHANGE);
+        assert_eq!(
+            app.fonte("pedido").unwrap().cursor(),
+            4_999,
+            "a linha clicada é a da coluna, não a da fatia pintada"
+        );
+        assert_eq!(inter.combo_open, None);
+
+        // Abrir a caixa de novo volta ao topo da coluna.
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        assert_eq!(inter.combo_open, Some(0));
+        assert_eq!(inter.combo_scroll, 0.0);
+    }
+
+    #[test]
+    fn a_suspensa_pequena_nao_rola_e_fora_dela_a_roda_passa_direto() {
+        let combo = Widget::combo_box("Cor")
+            .rect(0.0, 0.0, 120.0, 30.0)
+            .items(&["Um", "Dois", "Tres"])
+            .on_scroll(noop_handler);
+        let widgets = [&combo];
+        let rects = vec![RectF::new(0.0, 0.0, 120.0, 30.0)];
+        let parents = vec![usize::MAX];
+        let mut app = App::new(HashMap::new());
+        let mut inter = Interaction::default();
+
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        assert_eq!(inter.combo_open, Some(0));
+        let popup = popup_rect(&rects[0], 3);
+        assert_eq!(
+            popup.height,
+            POPUP_ROW * 3.0,
+            "coluna que cabe na caixa não tem teto"
+        );
+        let (moved, fired) = wheel(
+            &mut inter,
+            &widgets,
+            &rects,
+            &parents,
+            &app,
+            (10.0, popup.y + 10.0),
+            50.0,
+        );
+        assert!(!moved, "três opções não têm o que rolar");
+        assert!(fired.is_empty());
+        assert_eq!(inter.combo_scroll, 0.0);
+
+        // Fora da suspensa a roda não rola nada: o gesto não é dela.
+        let (moved, _) = wheel(
+            &mut inter,
+            &widgets,
+            &rects,
+            &parents,
+            &app,
+            (10.0, 10.0),
+            50.0,
+        );
+        assert!(!moved);
+        assert_eq!(inter.combo_scroll, 0.0);
     }
 
     #[test]
