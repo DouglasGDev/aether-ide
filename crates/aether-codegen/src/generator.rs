@@ -909,7 +909,9 @@ fn aberta(origem: &str, reserva: Dataset) -> Dataset {
         ));
         match plano {
             Some(plano) => {
-                let origem = plano.escrever();
+                // O app roda com a própria pasta como referência; o caminho do
+                // manifesto é relativo à pasta do projeto.
+                let origem = plano.para_o_app().escrever();
                 out.push_str(&format!(
                     "            aberta(\n                {},\n",
                     rust_string(&origem)
@@ -1268,7 +1270,7 @@ mod tests {
             ),
             "{data}"
         );
-        assert!(data.contains("\"sqlite:loja.db#clientes\""), "{data}");
+        assert!(data.contains("\"sqlite:../loja.db#clientes\""), "{data}");
         assert!(
             data.contains("usando as linhas do manifesto"),
             "a reserva do manifesto não pode sumir: {data}"
@@ -1346,7 +1348,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         (
             "clientes",
             aberta(
-                "csv:dados/clientes.csv",
+                "csv:../dados/clientes.csv",
                 Dataset::novo("clientes")
                     .coluna("id", FieldType::Inteiro),
             ),
@@ -1354,7 +1356,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         (
             "reserva",
             aberta(
-                "csv:dados/reserva.csv",
+                "csv:../dados/reserva.csv",
                 Dataset::novo("reserva")
                     .coluna("id", FieldType::Inteiro)
                     .linha(vec![DataValue::Inteiro(3)]),
@@ -1405,7 +1407,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         )
         .unwrap();
         assert!(
-            content(&files, "src/data.rs").contains("\"csv:dados/clientes.csv\""),
+            content(&files, "src/data.rs").contains("\"csv:../dados/clientes.csv\""),
             "a origem pelada vira csv: no gerado"
         );
     }

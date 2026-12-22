@@ -692,6 +692,29 @@ mod tests {
         assert!(erro.contains("não falei com"), "{erro}");
     }
 
+    /// O app gerado mora dentro do projeto, então o `../` do caminho rebasado tem
+    /// que achar o arquivo real — sem isso o connector viraria reserva silenciosa.
+    #[test]
+    fn o_app_dentro_do_projeto_sobe_um_nivel_para_o_dados() {
+        let raiz = tempfile::tempdir().unwrap();
+        let projeto = raiz.path().join("loja");
+        let app = projeto.join("loja_app");
+        std::fs::create_dir_all(projeto.join("dados")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(projeto.join("dados/pedidos.csv"), "id\n5\n7\n").unwrap();
+        let arquivo = projeto.join("dados/loja.db");
+        let conexao = rusqlite::Connection::open(&arquivo).unwrap();
+        conexao
+            .execute_batch("CREATE TABLE clientes (id INTEGER, nome TEXT); INSERT INTO clientes VALUES (1,'ana');")
+            .unwrap();
+        drop(conexao);
+
+        let csv = fonte("pedidos", "csv:../dados/pedidos.csv", &app).unwrap();
+        assert_eq!(csv.linhas.len(), 2, "{csv:?}");
+        let db = fonte("clientes", "sqlite:../dados/loja.db#clientes", &app).unwrap();
+        assert_eq!(db.valor(0, "nome").unwrap().texto_exibicao(), "ana");
+    }
+
     #[test]
     fn o_caminho_absoluto_nao_depende_da_base() {
         let dir = tempfile::tempdir().unwrap();

@@ -67,6 +67,34 @@ impl Conector {
         }
     }
 
+    /// Origem reescrita para o app gerado, que o IDE escreve numa pasta dentro do
+    /// projeto (`loja/loja_app`). O manifesto guarda o caminho que o autor vê
+    /// (`csv:dados/pedidos.csv`); o código gerado precisa do `../` porque roda com a
+    /// pasta do app como referência. Caminho absoluto e URL não mudam.
+    pub fn para_o_app(&self) -> Conector {
+        fn subir(caminho: &str) -> String {
+            let barra = if caminho.contains('\\') { '\\' } else { '/' };
+            if caminho.starts_with("..") || caminho.contains("://") {
+                return caminho.to_string();
+            }
+            let disco = caminho.get(1..2) == Some(":");
+            if disco || caminho.starts_with(barra) {
+                return caminho.to_string();
+            }
+            format!("..{barra}{caminho}")
+        }
+        match self {
+            Self::Csv { caminho } => Self::Csv {
+                caminho: subir(caminho),
+            },
+            Self::Sqlite { arquivo, consulta } => Self::Sqlite {
+                arquivo: subir(arquivo),
+                consulta: consulta.clone(),
+            },
+            outro => outro.clone(),
+        }
+    }
+
     /// Interpreta a string de origem. `Ok(None)` é nota de exibição — texto que não
     /// pretende ser conector, como a anotação que projetos antigos gravaram.
     /// Prefixo de conector (`csv:`/`sqlite:`/`http…`) malformado é erro, nunca
@@ -476,6 +504,39 @@ mod tests {
         );
         assert_eq!(analisar("https://acme.com/x").unwrap().arquivo(), None);
         assert_eq!(analisar("sqlite:loja.db#t").unwrap().rotulo(), "SQLite");
+    }
+
+    #[test]
+    fn o_caminho_do_app_sobe_um_nivel() {
+        // O app gerado mora em loja/loja_app, o dados/ fica em loja/.
+        let csv = analisar("csv:dados/pedidos.csv").unwrap();
+        assert_eq!(
+            csv.para_o_app().escrever(),
+            "csv:../dados/pedidos.csv",
+            "{csv:?}"
+        );
+        let db = analisar("sqlite:banco/loja.db#pedidos").unwrap();
+        assert_eq!(
+            db.para_o_app().escrever(),
+            "sqlite:../banco/loja.db#pedidos",
+            "{db:?}"
+        );
+        // O que já subiu, o que é absoluto e a URL não se mexem.
+        for origem in [
+            "csv:../dados/pedidos.csv",
+            "csv:C:\\dados\\p.csv",
+            "csv:/srv/p.csv",
+            "https://acme.com/v1/pedidos#data.itens",
+        ] {
+            let plano = analisar(origem).unwrap();
+            assert_eq!(plano.para_o_app(), plano, "{origem}");
+        }
+        // A consulta do sqlite sobrevive ao rebase.
+        let select = analisar("sqlite:loja.db#SELECT id FROM clientes").unwrap();
+        assert_eq!(
+            select.para_o_app().escrever(),
+            "sqlite:../loja.db#SELECT id FROM clientes"
+        );
     }
 
     #[test]
