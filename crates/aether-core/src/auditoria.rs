@@ -582,6 +582,20 @@ pub fn auditar_projeto(projeto: &AppProject, docs: &[(String, DesignDocument)]) 
         rel.juntar(auditar_com_projeto(doc, Some(projeto)));
     }
 
+    // A origem da fonte é código que roda: conector torto não gera app, então
+    // bloqueia aqui também — a mesma mensagem que o `cargo` daria depois.
+    for fonte in &projeto.sources {
+        if let Err(erro) = fonte.conector() {
+            rel.achados.push(Achado {
+                gravidade: Gravidade::Bloqueiro,
+                codigo: "conector-com-erro",
+                tela: projeto.start.clone(),
+                componente: fonte.nome.clone(),
+                descricao: format!("a fonte \"{}\" tem origem quebrada: {erro}", fonte.nome),
+            });
+        }
+    }
+
     let mut vizinhos: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     let mut empilhadas: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -771,6 +785,42 @@ mod tests {
         assert_eq!(salvar.cursor.as_deref(), Some("pedido: postar"));
         assert_eq!(salvar.destino.as_deref(), Some("Cardapio (empilhar)"));
         assert!(salvar.linha().contains("vai para Cardapio (empilhar)"));
+    }
+
+    /// A origem é código que roda no app gerado: conector torto tem que aparecer no
+    /// relatório F6, não só na geração — e nota de exibição não pode assustar.
+    #[test]
+    fn a_origem_quebrada_bloqueia_e_a_nota_nao() {
+        let docs = docs_inteiros();
+
+        for inocente in [None, Some("planilha do chefe"), Some("csv:dados/p.csv")] {
+            let mut p = projeto();
+            p.sources[0].origem = inocente.map(str::to_string);
+            let rel = auditar_projeto(&p, &docs);
+            assert!(
+                codigo(&rel, "conector-com-erro").is_none(),
+                "{inocente:?}: {}",
+                rel.texto()
+            );
+            assert!(rel.pode_gerar(), "{inocente:?}: {}", rel.texto());
+        }
+
+        for culpada in [
+            "sqlite:loja.db#DROP TABLE pedidos",
+            "csv:",
+            "http://user:senha@acme.com/x",
+            "sqlite:%AETHER_TESTE_AUSENTE%/loja.db#t",
+        ] {
+            let mut p = projeto();
+            p.sources[0].origem = Some(culpada.into());
+            let rel = auditar_projeto(&p, &docs);
+            let achado = codigo(&rel, "conector-com-erro")
+                .unwrap_or_else(|| panic!("{culpada} devia bloquear:\n{}", rel.texto()));
+            assert_eq!(achado.gravidade, Gravidade::Bloqueiro, "{culpada}");
+            assert_eq!(achado.componente, "pedido", "{culpada}");
+            assert!(achado.descricao.contains("origem quebrada"), "{achado:?}");
+            assert!(!rel.pode_gerar(), "{culpada} gera app?");
+        }
     }
 
     #[test]
