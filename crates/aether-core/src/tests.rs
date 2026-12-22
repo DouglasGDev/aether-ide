@@ -791,8 +791,8 @@ fn exemplo_loja_carrega_com_dados_e_cursores() {
     assert!(projeto.dangling_binds(&fluxos).is_empty(), "{fluxos:?}");
     assert_eq!(
         fluxos.len(),
-        4,
-        "nome, quantidade, destaque e a lista de pedidos"
+        6,
+        "nome, quantidade, destaque, a lista de pedidos, a caixa de fornecedor e o prazo"
     );
     assert_eq!(movimentos, 4, "confirmar posta e os cursores dos botões");
 }
