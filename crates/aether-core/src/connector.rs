@@ -12,11 +12,24 @@
 //! ```text
 //! csv:<caminho>                      caminho termina em .csv; o prefixo é opcional
 //! sqlite:<arquivo>#<tabela|SELECT>   leitura somente
-//! http://…[?<query>][#<caminho>]     JSON: array de objetos ou {columns, rows}
+//! http://…[?<query>][#<caminho>][{<cabeçalhos>}]
+//!                                    JSON: array de objetos ou {columns, rows}
 //! ```
 //!
-//! `%VAR%`/`${VAR}` são expandidos do ambiente antes de analisar, então a URL
-//! autenticada pode viver fora do projeto: `https://api/x?token=%MEU_TOKEN%`.
+//! No REST, `#<caminho>` aponta o array dentro do corpo e `{Nome: valor; Outro: v}`
+//! anexa cabeçalhos — é ali que mora a autenticação:
+//!
+//! ```text
+//! https://api.acme.com/v1/pedidos?page=*P*#data.itens{Authorization: Bearer %MEU_TOKEN%}
+//! ```
+//!
+//! `*P*` é a página (1, 2, 3… até a API devolver vazia) e `*N*` é o deslocamento
+//! de linhas (0, 50, 100… somando o que já veio) — um endpoint por vez, o marcador
+//! pode aparecer na URL e nos cabeçalhos.
+//!
+//! `%VAR%`/`${VAR}` são expandidos **na abertura**, nunca na gravação: o manifesto
+//! guarda o texto com o marcador, então o segredo fica fora do projeto e o app
+//! gerado continua funcionando na máquina de quem não tem o token.
 
 use crate::{AetherError, DataSource};
 
@@ -33,8 +46,35 @@ pub enum Conector {
         /// Caminho pontado até o array, tipo `data.itens`. Sem ele, o corpo todo
         /// tem que ser o array.
         itens: Option<String>,
+        /// Cabeçalhos da requisição — é aqui que entra `Authorization`.
+        cabecalhos: Vec<Cabecalho>,
     },
 }
+
+/// Um cabeçalho HTTP declarado entre chaves na origem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cabecalho {
+    pub nome: String,
+    pub valor: String,
+}
+
+/// O marcador de página escrito na origem do REST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marca {
+    /// `*P*` — o número da página, começando em 1.
+    Pagina,
+    /// `*N*` — o deslocamento em linhas, começando em 0.
+    Deslocamento,
+}
+
+/// `*P*` na query: a API quer número de página.
+pub const MARCA_PAGINA: &str = "*P*";
+
+/// `*N*` na query: a API quer deslocamento de linhas.
+pub const MARCA_DESLOCAMENTO: &str = "*N*";
+
+/// Cabeçalhos por origem. Mais que isso é config de servidor, não de fonte.
+pub const LIMITE_CABECALHOS: usize = 16;
 
 impl Conector {
     /// Nome curto para o botão e para o relatório.
@@ -47,15 +87,162 @@ impl Conector {
     }
 
     /// O que o autor vê no campo de origem: sempre a forma canônica com prefixo.
+    /// Variável de ambiente continua escrita como `%VAR%` — expandir aqui entregaria
+    /// o segredo para o manifesto.
     pub fn escrever(&self) -> String {
         match self {
             Self::Csv { caminho } => format!("csv:{caminho}"),
             Self::Sqlite { arquivo, consulta } => format!("sqlite:{arquivo}#{consulta}"),
-            Self::Http { url, itens } => match itens {
-                Some(itens) => format!("{url}#{itens}"),
-                None => url.clone(),
-            },
+            Self::Http {
+                url,
+                itens,
+                cabecalhos,
+            } => {
+                let mut saida = match itens {
+                    Some(itens) if !itens.is_empty() => format!("{url}#{itens}"),
+                    _ => url.clone(),
+                };
+                if !cabecalhos.is_empty() {
+                    let bloco = cabecalhos
+                        .iter()
+                        .map(|c| format!("{}: {}", c.nome, c.valor))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    saida.push('{');
+                    saida.push_str(&bloco);
+                    saida.push('}');
+                }
+                saida
+            }
         }
+    }
+
+    /// O marcador de página declarado, se houver. A API pode pedir a página na query
+    /// ou num cabeçalho, então os dois lugares contam.
+    pub fn pagina(&self) -> Option<Marca> {
+        let Self::Http {
+            url, cabecalhos, ..
+        } = self
+        else {
+            return None;
+        };
+        let tem = |marcador: &str| {
+            url.contains(marcador) || cabecalhos.iter().any(|c| c.valor.contains(marcador))
+        };
+        if tem(MARCA_PAGINA) {
+            Some(Marca::Pagina)
+        } else if tem(MARCA_DESLOCAMENTO) {
+            Some(Marca::Deslocamento)
+        } else {
+            None
+        }
+    }
+
+    /// Origem com o marcador trocado pelo valor desta busca — `*P*` vira 1, 2, 3…
+    /// e `*N*` vira 0, 50, 100… O marcador também pode estar num cabeçalho, que
+    /// algumas APIs usam no lugar da query.
+    pub fn com_pagina(&self, valor: usize) -> Conector {
+        let Self::Http {
+            url,
+            itens,
+            cabecalhos,
+        } = self
+        else {
+            return self.clone();
+        };
+        let troca = |texto: &str| {
+            texto
+                .replace(MARCA_PAGINA, &valor.to_string())
+                .replace(MARCA_DESLOCAMENTO, &valor.to_string())
+        };
+        Self::Http {
+            url: troca(url),
+            itens: itens.clone(),
+            cabecalhos: cabecalhos
+                .iter()
+                .map(|c| Cabecalho {
+                    nome: c.nome.clone(),
+                    valor: troca(&c.valor),
+                })
+                .collect(),
+        }
+    }
+
+    /// O plano com `%VAR%`/`${VAR}` resolvidos do ambiente, revalidando o que só se
+    /// vê depois da expansão: uma URL que ganha `@` do valor da variável continua
+    /// sendo segredo na URL, e um valor com quebra de linha injetaria cabeçalho.
+    pub fn expandido(&self) -> Result<Conector, AetherError> {
+        fn aberto(c: &Cabecalho) -> Result<Cabecalho, AetherError> {
+            let valor = expandir_variaveis(&c.valor)?;
+            confere_valor(&c.nome, &valor)?;
+            Ok(Cabecalho {
+                nome: c.nome.clone(),
+                valor,
+            })
+        }
+        match self {
+            Self::Csv { caminho } => Ok(Self::Csv {
+                caminho: expandir_variaveis(caminho)?,
+            }),
+            Self::Sqlite { arquivo, consulta } => Ok(Self::Sqlite {
+                arquivo: expandir_variaveis(arquivo)?,
+                consulta: expandir_variaveis(consulta)?,
+            }),
+            Self::Http {
+                url,
+                itens,
+                cabecalhos,
+            } => {
+                let url = expandir_variaveis(url)?;
+                if url.contains('@') {
+                    return Err(invalido(
+                        "não grave senha na URL do projeto — passe o token por variável de ambiente: ?token=%MEU_TOKEN%",
+                    ));
+                }
+                let abertos = cabecalhos
+                    .iter()
+                    .map(aberto)
+                    .collect::<Result<Vec<Cabecalho>, AetherError>>()?;
+                Ok(Self::Http {
+                    url,
+                    itens: itens.clone(),
+                    cabecalhos: abertos,
+                })
+            }
+        }
+    }
+
+    /// Os cabeçalhos declarados, vazios fora do REST.
+    pub fn cabecalhos(&self) -> &[Cabecalho] {
+        match self {
+            Self::Http { cabecalhos, .. } => cabecalhos,
+            _ => &[],
+        }
+    }
+
+    /// As variáveis de ambiente que a origem pede. O relatório e o painel usam para
+    /// avisar qual falta antes de abrir: sem ela o app cai nas linhas do manifesto.
+    pub fn variaveis(&self) -> Vec<String> {
+        let partes = match self {
+            Self::Csv { caminho } => vec![caminho.as_str()],
+            Self::Sqlite { arquivo, consulta } => vec![arquivo.as_str(), consulta.as_str()],
+            Self::Http {
+                url, cabecalhos, ..
+            } => {
+                let mut v = vec![url.as_str()];
+                v.extend(cabecalhos.iter().map(|c| c.valor.as_str()));
+                v
+            }
+        };
+        let mut saida = Vec::new();
+        for parte in partes {
+            for nome in variaveis_da_origem(parte) {
+                if !saida.contains(&nome) {
+                    saida.push(nome);
+                }
+            }
+        }
+        saida
     }
 
     /// A parte de arquivo, quando há arquivo. Serve para o aviso "sumiu do disco".
@@ -99,12 +286,19 @@ impl Conector {
     /// pretende ser conector, como a anotação que projetos antigos gravaram.
     /// Prefixo de conector (`csv:`/`sqlite:`/`http…`) malformado é erro, nunca
     /// `None`: silêncio aqui faria o autor jurar que o conector está ligado.
+    /// Nenhum `%VAR%` é expandido aqui — quem abre chama `expandido`.
     pub fn analisar(origem: &str) -> Result<Option<Self>, AetherError> {
-        let bruto = expandir_variaveis(origem)?;
-        let texto = bruto.trim();
+        let texto = origem.trim();
         if texto.is_empty() {
             return Ok(None);
         }
+        // Bloco de cabeçalho só existe no REST; em nota de exibição as chaves são
+        // texto do autor e não têm direito de virar erro.
+        let (texto, cabecalhos) = if eh_http(texto) {
+            separa_cabecalhes(texto)?
+        } else {
+            (texto, Vec::new())
+        };
         if let Some(resto) = tira_prefixo(texto, "csv:") {
             let caminho = exigir(resto, "o conector csv pede o caminho do arquivo")?;
             return Ok(Some(Self::Csv { caminho }));
@@ -113,7 +307,7 @@ impl Conector {
             return Ok(Some(Self::sqlite(resto)?));
         }
         if eh_http(texto) {
-            return Ok(Some(Self::http(texto)?));
+            return Ok(Some(Self::http(texto, cabecalhos)?));
         }
         if texto.to_lowercase().ends_with(".csv") {
             return Ok(Some(Self::Csv {
@@ -150,7 +344,7 @@ impl Conector {
         Ok(Self::Sqlite { arquivo, consulta })
     }
 
-    fn http(texto: &str) -> Result<Self, AetherError> {
+    fn http(texto: &str, cabecalhos: Vec<Cabecalho>) -> Result<Self, AetherError> {
         let (url, itens) = match texto.split_once('#') {
             Some((url, itens)) => (url, Some(itens.trim().to_string())),
             None => (texto, None),
@@ -168,6 +362,12 @@ impl Conector {
         if url.chars().any(|c| c == ' ' || c == '\t') {
             return Err(invalido("a URL do conector REST não pode ter espaço"));
         }
+        if sem_variaveis(url).contains(['{', '}']) {
+            return Err(invalido(
+                "o bloco de cabeçalhos {Nome: valor} vem no fim da origem, depois do #caminho",
+            ));
+        }
+        confere_marcas(url, &cabecalhos)?;
         if let Some(itens) = &itens
             && !itens.is_empty()
             && !itens.split('.').all(eh_identificador)
@@ -179,6 +379,7 @@ impl Conector {
         Ok(Self::Http {
             url: url.to_string(),
             itens: itens.filter(|i| !i.is_empty()),
+            cabecalhos,
         })
     }
 }
@@ -231,6 +432,166 @@ fn eh_http(texto: &str) -> bool {
     tira_prefixo(texto, "http://").is_some() || tira_prefixo(texto, "https://").is_some()
 }
 
+/// Tira o `{Nome: valor; …}` do fim da origem REST. Fora do REST isto nem é
+/// chamado: nota de exibição com chaves continua inofensiva.
+fn separa_cabecalhes(texto: &str) -> Result<(&str, Vec<Cabecalho>), AetherError> {
+    // `${VAR}` também termina em `}`, então a busca é no texto com as variáveis
+    // mascaradas — os índices batem com o original e a origem continua intacta.
+    let mapa = sem_variaveis(texto);
+    if !mapa.ends_with('}') {
+        return Ok((texto, Vec::new()));
+    }
+    let Some(inicio) = mapa[..mapa.len() - 1].rfind('{') else {
+        return Ok((texto, Vec::new()));
+    };
+    if mapa[..inicio].contains(['{', '}']) {
+        return Err(invalido(
+            "há um só bloco de cabeçalhos e ele vem no fim da origem",
+        ));
+    }
+    Ok((
+        texto.split_at(inicio).0,
+        cabecalhes_do_bloco(&texto[inicio + 1..texto.len() - 1])?,
+    ))
+}
+
+/// Troca cada `${VAR}` por letras do mesmo tamanho, preservando os índices de bytes.
+/// Serve para procurar chaves de bloco sem confundir com variável de ambiente.
+fn sem_variaveis(texto: &str) -> String {
+    let mut saida = String::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(pos) = resto.find("${") {
+        saida.push_str(&resto[..pos]);
+        match resto[pos + 2..].find('}') {
+            Some(fim) => {
+                let ate = pos + 2 + fim + 1;
+                saida.push_str(&"x".repeat(ate));
+                resto = &resto[ate..];
+            }
+            None => {
+                saida.push_str(&resto[pos..]);
+                resto = "";
+            }
+        }
+    }
+    saida.push_str(resto);
+    saida
+}
+
+fn cabecalhes_do_bloco(bloco: &str) -> Result<Vec<Cabecalho>, AetherError> {
+    let mut saida = Vec::new();
+    for par in bloco.split(';') {
+        let par = par.trim();
+        if par.is_empty() {
+            continue;
+        }
+        let Some((nome, valor)) = par.split_once(':') else {
+            return Err(invalido(format!(
+                "\"{par}\" não é um cabeçalho — escreva Nome: valor, tipo Authorization: Bearer %TOKEN%"
+            )));
+        };
+        let nome = nome.trim();
+        if !eh_nome_de_cabecalho(nome) {
+            return Err(invalido(format!(
+                "\"{nome}\" não é nome de cabeçalho — use letras, número, hífen ou sublinhado"
+            )));
+        }
+        let valor = valor.trim();
+        if valor.is_empty() {
+            return Err(invalido(format!("o cabeçalho \"{nome}\" está sem valor")));
+        }
+        confere_valor(nome, valor)?;
+        if saida.len() >= LIMITE_CABECALHOS {
+            return Err(invalido(format!(
+                "só {LIMITE_CABECALHOS} cabeçalhos por origem — {} estava sobrando",
+                nome
+            )));
+        }
+        if saida
+            .iter()
+            .any(|c: &Cabecalho| c.nome.eq_ignore_ascii_case(nome))
+        {
+            return Err(invalido(format!(
+                "o cabeçalho \"{nome}\" aparece duas vezes na origem"
+            )));
+        }
+        saida.push(Cabecalho {
+            nome: nome.to_string(),
+            valor: valor.to_string(),
+        });
+    }
+    if saida.is_empty() {
+        return Err(invalido(
+            "o bloco {…} da origem está vazio — escreva Authorization: Bearer %TOKEN%",
+        ));
+    }
+    Ok(saida)
+}
+
+fn eh_nome_de_cabecalho(nome: &str) -> bool {
+    let mut caracteres = nome.chars();
+    match caracteres.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    nome.len() <= 64
+        && nome
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// O valor vai para a linha de requisição: quebra de linha é injeção de cabeçalho,
+/// e `;`/`{`/`}` quebrariam a volta do `escrever()` para a mesma origem — salvo o
+/// `}` que fecha um `${VAR}`, que é variável de ambiente e não chave de bloco.
+fn confere_valor(nome: &str, valor: &str) -> Result<(), AetherError> {
+    if valor.chars().any(|c| c == '\r' || c == '\n') {
+        return Err(invalido(format!(
+            "o valor do cabeçalho \"{nome}\" tem quebra de linha — isso injeta cabeçalho na requisição"
+        )));
+    }
+    if valor.contains(';') || sem_variaveis(valor).contains(['{', '}']) {
+        return Err(invalido(format!(
+            "o valor do cabeçalho \"{nome}\" não pode ter {{, }} nem ;"
+        )));
+    }
+    Ok(())
+}
+
+/// `*P*` (página) e `*N*` (deslocamento) são os únicos marcadores, um de cada vez.
+/// A regra vale para a URL e para os cabeçalhos juntos — o mesmo número não pode
+/// significar página e linha ao mesmo tempo. `*` sozinho só é proibido na URL, que é
+/// onde não tem uso; em cabeçalho ele é curinga (`Accept: */*`).
+fn confere_marcas(url: &str, cabecalhos: &[Cabecalho]) -> Result<(), AetherError> {
+    let conta = |marcador: &str| {
+        url.matches(marcador).count()
+            + cabecalhos
+                .iter()
+                .map(|c| c.valor.matches(marcador).count())
+                .sum::<usize>()
+    };
+    let paginas = conta(MARCA_PAGINA);
+    let deslocamentos = conta(MARCA_DESLOCAMENTO);
+    if paginas > 0 && deslocamentos > 0 {
+        return Err(invalido(
+            "use *P* (número da página) ou *N* (deslocamento de linhas), não os dois",
+        ));
+    }
+    if paginas > 1 || deslocamentos > 1 {
+        return Err(invalido(
+            "o marcador de página aparece mais de uma vez na origem",
+        ));
+    }
+    let sobra = url
+        .replace(MARCA_PAGINA, "")
+        .replace(MARCA_DESLOCAMENTO, "");
+    if sobra.contains('*') {
+        return Err(invalido(
+            "o único * que a URL do REST entende é *P* (página) ou *N* (deslocamento)",
+        ));
+    }
+    Ok(())
+}
+
 fn eh_identificador(nome: &str) -> bool {
     let mut caracteres = nome.chars();
     match caracteres.next() {
@@ -272,6 +633,39 @@ fn fala_de_banco(arquivo: &str) -> bool {
     ["db", "sqlite", "sqlite3", "s3db", "dl6"]
         .iter()
         .any(|ext| baixo.ends_with(&format!(".{ext}")))
+}
+
+/// Os nomes de `%VAR%`/`${VAR}` que um texto pede, na ordem de aparição. Mesma
+/// varredura de `expandir_variaveis`, só que sem ler o ambiente.
+pub fn variaveis_da_origem(texto: &str) -> Vec<String> {
+    let mut nomes = Vec::new();
+    let mut resto = texto;
+    while let Some(inicio) = resto.find(['%', '$']) {
+        let (fecha, nome_inicio) = match resto.as_bytes()[inicio] {
+            b'%' => (b'%', inicio + 1),
+            _ if resto[inicio..].starts_with("${") => (b'}', inicio + 2),
+            _ => {
+                resto = &resto[inicio + 1..];
+                continue;
+            }
+        };
+        let Some(pos) = resto.as_bytes()[nome_inicio..]
+            .iter()
+            .position(|c| *c == fecha)
+        else {
+            break;
+        };
+        let fim = nome_inicio + pos;
+        let nome = &resto[nome_inicio..fim];
+        if !nome.is_empty()
+            && nome.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && !nomes.iter().any(|n: &String| n == nome)
+        {
+            nomes.push(nome.to_string());
+        }
+        resto = &resto[fim + 1..];
+    }
+    nomes
 }
 
 /// Substitui `%VAR%` e `${VAR}` pelo valor do ambiente. Variável ausente é erro:
@@ -332,6 +726,21 @@ mod tests {
 
     fn analisar(origem: &str) -> Option<Conector> {
         Conector::analisar(origem).unwrap()
+    }
+
+    fn http(url: &str, itens: Option<&str>) -> Conector {
+        Conector::Http {
+            url: url.into(),
+            itens: itens.map(str::to_string),
+            cabecalhos: Vec::new(),
+        }
+    }
+
+    fn cabecalho(nome: &str, valor: &str) -> Cabecalho {
+        Cabecalho {
+            nome: nome.into(),
+            valor: valor.into(),
+        }
     }
 
     #[test]
@@ -411,24 +820,15 @@ mod tests {
     fn a_url_aponta_o_array_e_recusa_segredo_e_espaco() {
         assert_eq!(
             analisar("https://api.acme.com/v1/pedidos#data.itens"),
-            Some(Conector::Http {
-                url: "https://api.acme.com/v1/pedidos".into(),
-                itens: Some("data.itens".into())
-            })
+            Some(http("https://api.acme.com/v1/pedidos", Some("data.itens")))
         );
         assert_eq!(
             analisar("http://localhost:8080/ping"),
-            Some(Conector::Http {
-                url: "http://localhost:8080/ping".into(),
-                itens: None
-            })
+            Some(http("http://localhost:8080/ping", None))
         );
         assert_eq!(
             analisar("https://acme.com/x#"),
-            Some(Conector::Http {
-                url: "https://acme.com/x".into(),
-                itens: None
-            })
+            Some(http("https://acme.com/x", None))
         );
         for proibida in [
             "http://user:senha@acme.com/x",
@@ -466,30 +866,200 @@ mod tests {
     }
 
     #[test]
-    fn a_variavel_de_ambiente_abre_o_caminho_de_fora() {
+    fn a_variavel_de_ambiente_expande_na_abertura_nao_na_analise() {
         unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "abc123") };
+        let plano = analisar("https://acme.com/x?token=%AETHER_TESTE_TOKEN%").unwrap();
+        // O manifesto e o código gerado guardam o nome da variável, nunca o segredo.
         assert_eq!(
-            analisar("https://acme.com/x?token=%AETHER_TESTE_TOKEN%"),
-            Some(Conector::Http {
-                url: "https://acme.com/x?token=abc123".into(),
-                itens: None
-            })
+            plano,
+            http("https://acme.com/x?token=%AETHER_TESTE_TOKEN%", None)
         );
         assert_eq!(
-            analisar("https://acme.com/x?token=${AETHER_TESTE_TOKEN}"),
-            Some(Conector::Http {
-                url: "https://acme.com/x?token=abc123".into(),
-                itens: None
-            })
+            plano.escrever(),
+            "https://acme.com/x?token=%AETHER_TESTE_TOKEN%"
         );
-        let erro = Conector::analisar("sqlite:%AETHER_TESTE_AUSENTE%/loja.db#t").unwrap_err();
+        assert_eq!(
+            plano.expandido().unwrap(),
+            http("https://acme.com/x?token=abc123", None)
+        );
+        assert_eq!(
+            analisar("https://acme.com/x?token=${AETHER_TESTE_TOKEN}")
+                .unwrap()
+                .expandido()
+                .unwrap(),
+            http("https://acme.com/x?token=abc123", None)
+        );
+        // Variável ausente só erroa quando alguém abre — desenhar continua livre.
+        assert!(Conector::analisar("sqlite:%AETHER_TESTE_AUSENTE%/loja.db#t").is_ok());
+        let erro = Conector::analisar("sqlite:%AETHER_TESTE_AUSENTE%/loja.db#t")
+            .unwrap()
+            .unwrap()
+            .expandido()
+            .unwrap_err();
         assert!(erro.to_string().contains("não está definida"), "{erro}");
+        // O valor da variável também é revalidado: segredo na URL e quebra de linha
+        // num cabeçalho continuam proibidos mesmo chegando de fora.
+        unsafe { std::env::set_var("AETHER_TESTE_CREDENCIAL", "user:senha@acme.com") };
+        let erro = Conector::analisar("https://acme.com/x?c=%AETHER_TESTE_CREDENCIAL%")
+            .unwrap()
+            .unwrap()
+            .expandido()
+            .unwrap_err();
+        assert!(erro.to_string().contains("não grave senha"), "{erro}");
+        unsafe { std::env::set_var("AETHER_TESTE_SUJO", "um valor\r\nX-Extra: 1") };
+        let erro = Conector::analisar("https://acme.com/x{Authorization: %AETHER_TESTE_SUJO%}")
+            .unwrap()
+            .unwrap()
+            .expandido()
+            .unwrap_err();
+        assert!(erro.to_string().contains("injeta cabeçalho"), "{erro}");
         // `$` de dinheiro e texto comum continuam nota, não variável.
         assert_eq!(analisar("100$ de desconto"), None);
         assert_eq!(
             expandir_variaveis("50% off $ x%y").unwrap(),
             "50% off $ x%y"
         );
+    }
+
+    #[test]
+    fn o_bloco_de_cabecalho_autentica_o_rest() {
+        assert_eq!(
+            analisar(
+                "https://acme.com/v1/pedidos#data.itens{Authorization: Bearer %TOKEN%; X-Canal: ide}"
+            ),
+            Some(Conector::Http {
+                url: "https://acme.com/v1/pedidos".into(),
+                itens: Some("data.itens".into()),
+                cabecalhos: vec![
+                    cabecalho("Authorization", "Bearer %TOKEN%"),
+                    cabecalho("X-Canal", "ide"),
+                ],
+            })
+        );
+        // `${VAR}` no valor é variável de ambiente, não fim de bloco.
+        assert_eq!(
+            analisar("https://acme.com/x{Authorization: Bearer ${TOKEN}}")
+                .unwrap()
+                .cabecalhos(),
+            [cabecalho("Authorization", "Bearer ${TOKEN}")]
+        );
+        assert_eq!(
+            analisar("https://acme.com/x?t=${TOKEN}&p=*P*").unwrap(),
+            http("https://acme.com/x?t=${TOKEN}&p=*P*", None)
+        );
+        // Nome e valor são aparados; o nome pode ser repetido em caixa diferente? Não.
+        assert_eq!(
+            analisar("https://acme.com/x{  accept : application/json  }")
+                .unwrap()
+                .cabecalhos(),
+            &[cabecalho("accept", "application/json")]
+        );
+        for quebrado in [
+            "https://acme.com/x{}",
+            "https://acme.com/x{Authorization}",
+            "https://acme.com/x{9Authorization: x}",
+            "https://acme.com/x{Authorization: }",
+            "https://acme.com/x{Authorization: a; Authorization: b}",
+            "https://acme.com/x{Authorization: a; authorization: b}",
+            "https://acme.com/x{Auto rization: a}",
+            "https://acme.com/x{Authorization: a{b}",
+            "https://acme.com/x{Authorization: a; X: b",
+            "https://acme.com/x{Authorization: a}#data",
+        ] {
+            assert!(
+                Conector::analisar(quebrado).is_err(),
+                "{quebrado} não devia abrir"
+            );
+        }
+        // Chave em nota de exibição não é cabeçalho e não tem direito de erroar.
+        assert_eq!(analisar("api do chefe {com token}"), None);
+    }
+
+    #[test]
+    fn o_limite_de_cabecalhos_segura_o_bloco_grande() {
+        let bloco = (0..=LIMITE_CABECALHOS)
+            .map(|i| format!("X-T{i}: v"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let erro = Conector::analisar(&format!("https://acme.com/x{{{bloco}}}")).unwrap_err();
+        assert!(
+            erro.to_string().contains(&LIMITE_CABECALHOS.to_string()),
+            "{erro}"
+        );
+        let certo = (0..LIMITE_CABECALHOS)
+            .map(|i| format!("X-T{i}: v"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let plano = analisar(&format!("https://acme.com/x{{{certo}}}")).unwrap();
+        assert_eq!(plano.cabecalhos().len(), LIMITE_CABECALHOS);
+    }
+
+    #[test]
+    fn escrever_devolve_os_cabecalhos_na_ordem_que_o_autor_escreveu() {
+        for origem in [
+            "https://acme.com/v1/pedidos#data.itens{Authorization: Bearer x}",
+            "https://acme.com/x{X-A: 1; X-B: 2; X-C: 3}",
+        ] {
+            let conector = analisar(origem).unwrap();
+            assert_eq!(conector.escrever(), origem, "{origem}");
+            assert_eq!(analisar(&conector.escrever()).unwrap(), conector);
+        }
+    }
+
+    #[test]
+    fn os_marcadores_de_pagina_andam_na_url_e_no_cabecalho() {
+        let plano = analisar("https://acme.com/v1/pedidos?page=*P*{X-Canal: ide}");
+        assert_eq!(
+            plano,
+            Some(Conector::Http {
+                url: "https://acme.com/v1/pedidos?page=*P*".into(),
+                itens: None,
+                cabecalhos: vec![cabecalho("X-Canal", "ide")],
+            })
+        );
+        let plano = plano.unwrap();
+        assert_eq!(plano.pagina(), Some(Marca::Pagina));
+        assert_eq!(
+            plano.com_pagina(3).escrever(),
+            "https://acme.com/v1/pedidos?page=3{X-Canal: ide}"
+        );
+        // Há API que quer a página num cabeçalho em vez da query.
+        let no_cabecalho = analisar("https://acme.com/v1/pedidos{X-Offset: *N*}").unwrap();
+        assert_eq!(no_cabecalho.pagina(), Some(Marca::Deslocamento));
+        assert_eq!(
+            no_cabecalho.com_pagina(100).escrever(),
+            "https://acme.com/v1/pedidos{X-Offset: 100}"
+        );
+        // Curinga em cabeçalho é HTTP de verdade, não marcador.
+        assert_eq!(
+            analisar("https://acme.com/x{Accept: */*}")
+                .unwrap()
+                .cabecalhos(),
+            [cabecalho("Accept", "*/*")]
+        );
+        let por_linha = analisar("https://acme.com/v1/pedidos?off=*N*").unwrap();
+        assert_eq!(por_linha.pagina(), Some(Marca::Deslocamento));
+        assert_eq!(
+            por_linha.com_pagina(100).escrever(),
+            "https://acme.com/v1/pedidos?off=100"
+        );
+        let sem_pagina = analisar("https://acme.com/v1/pedidos").unwrap();
+        assert_eq!(sem_pagina.pagina(), None);
+        assert_eq!(sem_pagina.com_pagina(7), sem_pagina);
+        for quebrado in [
+            "https://acme.com/x?p=*P*&o=*N*",
+            "https://acme.com/x?p=*P*-*P*",
+            "https://acme.com/x?p=*N**N*",
+            "https://acme.com/x?p=*Q*",
+            "https://acme.com/x?q=a*b",
+            "https://acme.com/x?p=*P*{X-O: *N*}",
+            "https://acme.com/x{X-A: *P*; X-B: *P*}",
+        ] {
+            assert!(
+                Conector::analisar(quebrado).is_err(),
+                "{quebrado} não devia abrir"
+            );
+        }
     }
 
     #[test]

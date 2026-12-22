@@ -20,7 +20,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aether_core::{Conector, DataSource};
+use aether_core::{Cabecalho, Conector, DataSource, Marca};
 
 /// Linhas máximas de uma busca. Passou disso, o autor precisa de um `WHERE`.
 pub const LIMITE_LINHAS: usize = 5_000;
@@ -28,14 +28,21 @@ pub const LIMITE_LINHAS: usize = 5_000;
 /// Bytes máximos de uma resposta REST lida.
 pub const LIMITE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Requisições de página que uma origem paginada faz numa busca. A API que ignora o
+/// marcador pararia aqui em vez de martelar o servidor.
+pub const LIMITE_PAGINAS: usize = 50;
+
 /// Abre a origem declarada. `base` é a pasta do projeto — o IDE passa a pasta do
 /// `.aetherproj` e o app gerado passa `base_do_app`.
 pub fn fonte(nome: &str, origem: &str, base: &Path) -> Result<DataSource, String> {
-    let plano = conector(origem)?;
-    let mut dados = match plano {
-        Conector::Csv { caminho } => csv(nome, &caminho, base)?,
-        Conector::Sqlite { arquivo, consulta } => sqlite(nome, &arquivo, &consulta, base)?,
-        Conector::Http { url, itens } => http(nome, &url, itens.as_deref())?,
+    // `%VAR%` só é expandido agora, na abertura: o manifesto guarda o marcador.
+    let plano = conector(origem)?.expandido().map_err(|e| e.to_string())?;
+    let mut dados = match &plano {
+        Conector::Csv { caminho } => csv(nome, caminho, base)?,
+        Conector::Sqlite {
+            arquivo, consulta, ..
+        } => sqlite(nome, arquivo, consulta, base)?,
+        Conector::Http { .. } => http(nome, &plano)?,
     };
     dados.origem = Some(origem.to_string());
     Ok(dados)
@@ -124,17 +131,122 @@ fn celula_sqlite(valor: rusqlite::types::Value) -> Option<String> {
     }
 }
 
-fn http(nome: &str, url: &str, itens: Option<&str>) -> Result<DataSource, String> {
+/// O REST da origem: uma chamada sem marcador, ou a volta das páginas até a API
+/// devolver vazia / estourar um teto. Cabeçalhos vão como declarados.
+fn http(nome: &str, plano: &Conector) -> Result<DataSource, String> {
+    let Conector::Http {
+        url,
+        itens,
+        cabecalhos,
+    } = plano
+    else {
+        return Err("o plano não é REST".to_string());
+    };
     let agente = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(20))
         .redirects(3)
         .build();
-    let resposta = match agente.get(url).call() {
+    let Some(marca) = plano.pagina() else {
+        let (colunas, linhas) = pagina(&agente, url, itens.as_deref(), cabecalhos, false)?;
+        return DataSource::montar(nome, &colunas, &linhas).map_err(|e| e.to_string());
+    };
+    let mut colunas: Vec<String> = Vec::new();
+    let mut linhas: Vec<Vec<Option<String>>> = Vec::new();
+    let mut ultima: Option<(usize, String)> = None;
+    for ida in 1..=LIMITE_PAGINAS {
+        let valor = match marca {
+            Marca::Pagina => ida,
+            Marca::Deslocamento => linhas.len(),
+        };
+        // O marcador é trocado no plano, então ele também anda dentro do cabeçalho
+        // quando é ali que a API pede a página.
+        let Conector::Http {
+            url,
+            itens,
+            cabecalhos,
+        } = plano.com_pagina(valor)
+        else {
+            unreachable!();
+        };
+        let (novas_colunas, novas_linhas) =
+            pagina(&agente, &url, itens.as_deref(), &cabecalhos, true)?;
+        if novas_linhas.is_empty() {
+            break;
+        }
+        let retrato = format!("{:?}", novas_linhas.first());
+        if ultima.is_some_and(|(antes, retrato_antes)| {
+            antes == novas_linhas.len() && retrato_antes == retrato
+        }) {
+            return Err(format!(
+                "a página {valor} de {url} repetiu a anterior — o servidor ignorou o marcador de página"
+            ));
+        }
+        ultima = Some((novas_linhas.len(), retrato));
+        juntar(&mut colunas, &mut linhas, &novas_colunas, novas_linhas);
+        if linhas.len() >= LIMITE_LINHAS {
+            break;
+        }
+    }
+    if colunas.is_empty() {
+        return Err(format!(
+            "{url} não devolveu nenhuma linha na primeira página — confira o caminho e o marcador"
+        ));
+    }
+    DataSource::montar(nome, &colunas, &linhas).map_err(|e| e.to_string())
+}
+
+/// Junta a página que chegou no esquema já acumulado: API que traz coluna nova não
+/// perde linha, e linha de página antiga não perde o valor dela.
+fn juntar(
+    colunas: &mut Vec<String>,
+    linhas: &mut Vec<Vec<Option<String>>>,
+    novas: &[String],
+    novas_linhas: Vec<Vec<Option<String>>>,
+) {
+    for nome in novas {
+        if !colunas.iter().any(|c| c == nome) {
+            colunas.push(nome.clone());
+            for linha in linhas.iter_mut() {
+                linha.push(None);
+            }
+        }
+    }
+    for linha in novas_linhas {
+        let mut alinhada = vec![None; colunas.len()];
+        for (nome, valor) in novas.iter().zip(linha) {
+            if let Some(posicao) = colunas.iter().position(|c| c == nome) {
+                alinhada[posicao] = valor;
+            }
+        }
+        linhas.push(alinhada);
+    }
+}
+
+/// Uma requisição REST: cabeçalhos declarados, corpo limitado, JSON lido.
+/// Com marcador de página na origem, `http` chama isto várias vezes.
+fn pagina(
+    agente: &ureq::Agent,
+    url: &str,
+    itens: Option<&str>,
+    cabecalhos: &[Cabecalho],
+    permite_vazia: bool,
+) -> Result<Esquema, String> {
+    let mut pedido = agente.get(url);
+    if !cabecalhos
+        .iter()
+        .any(|c| c.nome.eq_ignore_ascii_case("accept"))
+    {
+        pedido = pedido.set("Accept", "application/json");
+    }
+    for cabecalho in cabecalhos {
+        pedido = pedido.set(&cabecalho.nome, &cabecalho.valor);
+    }
+    let resposta = match pedido.call() {
         Ok(resposta) => resposta,
         Err(ureq::Error::Status(codigo, _)) => {
             return Err(format!(
-                "o servidor respondeu {codigo} para {url} — confira o caminho e o token"
+                "o servidor respondeu {codigo} para {url} — confira o caminho, o cabeçalho e o token"
             ));
         }
         Err(erro) => return Err(format!("não falei com {url}: {}", detalhe(&erro))),
@@ -155,8 +267,22 @@ fn http(nome: &str, url: &str, itens: Option<&str>) -> Result<DataSource, String
     let valor: serde_json::Value = serde_json::from_str(&texto)
         .map_err(|e| format!("a resposta de {url} não é JSON válido: {e}"))?;
     let alvo = seguir(&valor, itens)?;
-    let (colunas, linhas) = projetar(alvo, itens)?;
-    DataSource::montar(nome, &colunas, &linhas).map_err(|e| e.to_string())
+    if permite_vazia && esta_vazia(alvo) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    projetar(alvo, itens)
+}
+
+/// Página além do fim: array vazio, ou `rows`/`linhas` vazias.
+fn esta_vazia(alvo: &serde_json::Value) -> bool {
+    match alvo {
+        serde_json::Value::Array(itens) => itens.is_empty(),
+        serde_json::Value::Object(mapa) => mapa
+            .get("rows")
+            .or_else(|| mapa.get("linhas"))
+            .is_some_and(|linhas| linhas.as_array().is_some_and(|a| a.is_empty())),
+        _ => false,
+    }
 }
 
 fn detalhe(erro: &ureq::Error) -> String {
@@ -373,15 +499,31 @@ mod tests {
 
     /// Um servidor HTTP de uma resposta só, na porta que o sistema der.
     fn servidor(corpo: String, codigo: u16) -> String {
+        let (url, _) = servidor_paginas(vec![corpo], codigo);
+        url
+    }
+
+    /// Servidor que responde uma página por conexão e grava o pedido recebido.
+    /// Devolve a URL e o eco compartilhado, na ordem das conexões.
+    fn servidor_paginas(
+        paginas: Vec<String>,
+        codigo: u16,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let escala = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!(
             "http://127.0.0.1:{}/pedidos",
             escala.local_addr().unwrap().port()
         );
+        let pedidos = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let eco = pedidos.clone();
         thread::spawn(move || {
-            for conexão in escala.incoming() {
+            for (numero, conexão) in escala.incoming().enumerate() {
                 let Ok(mut conexão) = conexão else { break };
-                ler_pedido(&mut conexão);
+                let Some(corpo) = paginas.get(numero) else {
+                    break;
+                };
+                let texto = ler_pedido(&mut conexão);
+                eco.lock().unwrap().push(texto);
                 let cabecalho = format!(
                     "HTTP/1.1 {codigo} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     corpo.len()
@@ -391,11 +533,11 @@ mod tests {
                 let _ = conexão.flush();
             }
         });
-        url
+        (url, pedidos)
     }
 
     /// Só o cabeçalho: `read_to_end` esperaria o cliente fechar e a conversa morava.
-    fn ler_pedido(conexão: &mut std::net::TcpStream) {
+    fn ler_pedido(conexão: &mut std::net::TcpStream) -> String {
         let mut tamponamento = [0u8; 512];
         let mut pedido: Vec<u8> = Vec::new();
         while pedido.len() < 16 * 1024 {
@@ -409,6 +551,7 @@ mod tests {
                 }
             }
         }
+        String::from_utf8_lossy(&pedido).into_owned()
     }
 
     #[test]
@@ -745,5 +888,127 @@ mod tests {
                 .contains("não é um conector")
         );
         assert_eq!(base_do_app(), std::env::current_dir().unwrap());
+    }
+
+    /// A prova de que o segredo fica fora do projeto: a origem guarda o nome da
+    /// variável, o servidor recebe o valor.
+    #[test]
+    fn o_rest_manda_o_cabeçalho_de_autenticação_da_variável() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        let (url, pedidos) = servidor_paginas(vec!["[{\"id\":1}]".into()], 200);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%; X-Canal: ide}}");
+        let dados = fonte("pedidos", &origem, Path::new(".")).unwrap();
+        assert_eq!(dados.linhas.len(), 1);
+        // O que volta para o manifesto/geração é o texto com o marcador.
+        assert_eq!(dados.origem.as_deref(), Some(origem.as_str()));
+        assert!(!dados.origem.as_deref().unwrap().contains("segredo"));
+        let eco = pedidos.lock().unwrap().join("|");
+        assert!(
+            eco.contains("Authorization: Bearer segredo-que-nao-entra-no-manifesto"),
+            "{eco}"
+        );
+        assert!(eco.contains("X-Canal: ide"), "{eco}");
+        assert!(eco.contains("Accept: application/json"), "{eco}");
+    }
+
+    #[test]
+    fn o_cabeçalho_declarado_manda_ver_e_só() {
+        let (url, pedidos) = servidor_paginas(vec!["[{\"id\":1}]".into()], 200);
+        let origem = format!("{url}{{Accept: text/csv}}");
+        fonte("pedidos", &origem, Path::new(".")).unwrap();
+        let eco = pedidos.lock().unwrap().join("|");
+        assert!(eco.contains("Accept: text/csv"), "{eco}");
+        assert!(!eco.contains("Accept: application/json"), "{eco}");
+    }
+
+    #[test]
+    fn a_pagina_anda_de_um_em_um_ate_a_api_devolver_vazio() {
+        let (url, pedidos) = servidor_paginas(
+            vec![
+                "[{\"id\":1},{\"id\":2}]".into(),
+                "[{\"id\":3}]".into(),
+                "[]".into(),
+            ],
+            200,
+        );
+        let dados = fonte("pedidos", &format!("{url}?page=*P*"), Path::new(".")).unwrap();
+        assert_eq!(dados.linhas.len(), 3);
+        assert_eq!(dados.valor(2, "id").unwrap().texto_exibicao(), "3");
+        let eco = pedidos.lock().unwrap();
+        assert_eq!(eco.len(), 3, "a página vazia encerra a volta");
+        for (n, pedido) in eco.iter().enumerate() {
+            assert!(
+                pedido.contains(&format!("GET /pedidos?page={} ", n + 1)),
+                "ida {}: {pedido}",
+                n + 1
+            );
+        }
+    }
+
+    #[test]
+    fn o_deslocamento_soma_o_que_ja_veio_e_pode_morar_no_cabeçalho() {
+        let (url, pedidos) = servidor_paginas(
+            vec![
+                "[{\"id\":1},{\"id\":2}]".into(),
+                "[{\"id\":3}]".into(),
+                "[]".into(),
+            ],
+            200,
+        );
+        // Sem marcador na URL: a página mora no cabeçalho que a API inventou.
+        let origem = format!("{url}{{X-Offset: *N*}}");
+        let dados = fonte("pedidos", &origem, Path::new(".")).unwrap();
+        assert_eq!(dados.linhas.len(), 3);
+        let eco = pedidos.lock().unwrap();
+        for (esperado, pedido) in [0usize, 2, 3].iter().zip(eco.iter()) {
+            assert!(
+                pedido.contains(&format!("X-Offset: {esperado}")),
+                "esperava {esperado}: {pedido}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pagina_que_se_repete_nao_vira_laço_infinito() {
+        let (url, pedidos) = servidor_paginas(vec!["[{\"id\":1}]".into(); 8], 200);
+        let erro = fonte("pedidos", &format!("{url}?page=*P*"), Path::new(".")).unwrap_err();
+        assert!(erro.contains("repetiu a anterior"), "{erro}");
+        assert!(
+            pedidos.lock().unwrap().len() <= 3,
+            "parou de bater na porta?"
+        );
+    }
+
+    #[test]
+    fn a_primeira_pagina_vazia_diz_o_que_conferir() {
+        let (url, _) = servidor_paginas(vec!["[]".into()], 200);
+        let erro = fonte("pedidos", &format!("{url}?page=*P*"), Path::new(".")).unwrap_err();
+        assert!(erro.contains("não devolveu nenhuma linha"), "{erro}");
+        assert!(erro.contains("marcador"), "{erro}");
+    }
+
+    #[test]
+    fn a_pagina_nova_pode_trazer_coluna_que_a_anterior_nao_tinha() {
+        let (url, _) = servidor_paginas(
+            vec![
+                "[{\"id\":1,\"qtd\":5}]".into(),
+                "[{\"id\":2,\"nota\":\"segunda\"}]".into(),
+                "[]".into(),
+            ],
+            200,
+        );
+        let dados = fonte("pedidos", &format!("{url}?page=*P*"), Path::new(".")).unwrap();
+        assert_eq!(
+            dados
+                .campos
+                .iter()
+                .map(|c| c.nome.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "qtd", "nota"]
+        );
+        assert_eq!(dados.linhas.len(), 2);
+        assert_eq!(dados.valor(0, "qtd").unwrap().texto_exibicao(), "5");
+        assert_eq!(dados.valor(0, "nota"), Some(&aether_core::DataValue::Vazio));
+        assert_eq!(dados.valor(1, "nota").unwrap().texto_exibicao(), "segunda");
     }
 }

@@ -585,14 +585,41 @@ pub fn auditar_projeto(projeto: &AppProject, docs: &[(String, DesignDocument)]) 
     // A origem da fonte é código que roda: conector torto não gera app, então
     // bloqueia aqui também — a mesma mensagem que o `cargo` daria depois.
     for fonte in &projeto.sources {
-        if let Err(erro) = fonte.conector() {
-            rel.achados.push(Achado {
+        match fonte.conector() {
+            Err(erro) => rel.achados.push(Achado {
                 gravidade: Gravidade::Bloqueiro,
                 codigo: "conector-com-erro",
                 tela: projeto.start.clone(),
                 componente: fonte.nome.clone(),
                 descricao: format!("a fonte \"{}\" tem origem quebrada: {erro}", fonte.nome),
-            });
+            }),
+            // Uma variável ausente não quebra o desenho nem a geração: o app abre com
+            // as linhas do manifesto. Vale um aviso, porque a busca vai falhar calada.
+            Ok(Some(plano)) => {
+                let faltando = plano
+                    .variaveis()
+                    .into_iter()
+                    .filter(|nome| std::env::var_os(nome).is_none())
+                    .collect::<Vec<_>>();
+                if !faltando.is_empty() {
+                    rel.achados.push(Achado {
+                        gravidade: Gravidade::Aviso,
+                        codigo: "conector-sem-variavel",
+                        tela: projeto.start.clone(),
+                        componente: fonte.nome.clone(),
+                        descricao: format!(
+                            "a fonte \"{}\" pede {} — sem a variável o app fica com as linhas salvas no projeto",
+                            fonte.nome,
+                            faltando
+                                .iter()
+                                .map(|v| format!("%{v}%"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    });
+                }
+            }
+            Ok(None) => {}
         }
     }
 
@@ -809,7 +836,8 @@ mod tests {
             "sqlite:loja.db#DROP TABLE pedidos",
             "csv:",
             "http://user:senha@acme.com/x",
-            "sqlite:%AETHER_TESTE_AUSENTE%/loja.db#t",
+            "https://acme.com/x{Authorization}",
+            "https://acme.com/x?p=*P*&o=*N*",
         ] {
             let mut p = projeto();
             p.sources[0].origem = Some(culpada.into());
@@ -821,6 +849,27 @@ mod tests {
             assert!(achado.descricao.contains("origem quebrada"), "{achado:?}");
             assert!(!rel.pode_gerar(), "{culpada} gera app?");
         }
+
+        // Origem certa que pede uma variável desta máquina: avisa, mas não impede
+        // gerar — o app abre com as linhas salvas no projeto.
+        let mut p = projeto();
+        p.sources[0].origem = Some(
+            "https://acme.com/v1/pedidos?page=*P*{Authorization: Bearer %AETHER_TESTE_AUSENTE%}"
+                .into(),
+        );
+        let rel = auditar_projeto(&p, &docs);
+        assert!(
+            codigo(&rel, "conector-com-erro").is_none(),
+            "{}",
+            rel.texto()
+        );
+        let aviso = codigo(&rel, "conector-sem-variavel").expect("avisa da variável faltando");
+        assert_eq!(aviso.gravidade, Gravidade::Aviso);
+        assert!(
+            aviso.descricao.contains("%AETHER_TESTE_AUSENTE%"),
+            "{aviso:?}"
+        );
+        assert!(rel.pode_gerar(), "{}", rel.texto());
     }
 
     #[test]
