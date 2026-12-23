@@ -208,28 +208,6 @@ pub fn anuncio(root: &Widget, app: &App, indice: usize) -> Option<String> {
         .map(|item| item.anuncio())
 }
 
-/// O papel na plataforma. `LabelText` leva o texto no valor, como AccessKit pede para
-/// `Role::Label`; container sem papel vira `GenericContainer`, que a árvore nativa descarta.
-pub fn papel_da_plataforma(papel: AccessibleRole) -> Role {
-    match papel {
-        AccessibleRole::Window => Role::Window,
-        AccessibleRole::Grouping => Role::Group,
-        AccessibleRole::LabelText => Role::Label,
-        AccessibleRole::Button => Role::Button,
-        AccessibleRole::CheckBox => Role::CheckBox,
-        AccessibleRole::RadioButton => Role::RadioButton,
-        AccessibleRole::Switch => Role::Switch,
-        AccessibleRole::Slider => Role::Slider,
-        AccessibleRole::ComboBox => Role::ComboBox,
-        AccessibleRole::TextInput => Role::TextInput,
-        AccessibleRole::MultilineTextInput => Role::MultilineTextInput,
-        AccessibleRole::ListBox => Role::ListBox,
-        AccessibleRole::ProgressBar => Role::ProgressIndicator,
-        AccessibleRole::Image => Role::Image,
-        AccessibleRole::Generic => Role::GenericContainer,
-    }
-}
-
 fn caixa(rect: &RectF) -> Rect {
     Rect {
         x0: rect.x as f64,
@@ -261,7 +239,7 @@ pub fn arvore(
     let mut children: Vec<NodeId> = Vec::with_capacity(itens.len());
     for item in &itens {
         let widget = flat[item.indice];
-        let mut node = Node::new(papel_da_plataforma(item.papel));
+        let mut node = Node::new(aether_core::papel_da_plataforma(item.papel));
         if item.papel == AccessibleRole::LabelText {
             node.set_value(item.nome.clone());
         } else {

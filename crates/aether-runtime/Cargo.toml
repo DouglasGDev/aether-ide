@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 aether-core = { path = "../aether-core" }
-accesskit = "0.17"
+accesskit = { workspace = true }
 accesskit_winit = "0.23"
 arboard = "3"
 glyphon = "0.12"

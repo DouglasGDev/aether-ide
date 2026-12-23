@@ -1082,3 +1082,96 @@ fn documento_antigo_abre_sem_nome_acessivel() {
     let de_volta = DesignDocument::from_ron(&gravado).unwrap();
     assert_eq!(de_volta.to_ron().unwrap(), gravado, "gravar não é estável");
 }
+
+/// A tela do inspetor: rótulo, campo, botão e uma caixa apagada — o bastante para as
+/// respostas que o autor vê enquanto edita.
+fn tela_de_edicao() -> (DesignDocument, ComponentId, ComponentId) {
+    let mut rotulo = no(ComponentType::Text, "Cliente_rotulo");
+    rotulo
+        .properties
+        .set("text", PropertyValue::String("Cliente".into()));
+    let mut campo = no(ComponentType::TextInput, "Cliente");
+    campo.properties.set(
+        "placeholder",
+        PropertyValue::String("nome do cliente".into()),
+    );
+    let mut salvar = no(ComponentType::Button, "SalvarBtn");
+    salvar
+        .properties
+        .set("text", PropertyValue::String("Salvar".into()));
+    let mut excluir = no(ComponentType::Button, "ExcluirBtn");
+    excluir
+        .properties
+        .set("text", PropertyValue::String("Excluir".into()));
+    excluir
+        .properties
+        .set("enabled", PropertyValue::Boolean(false));
+    let (campo_id, salvar_id) = (campo.id, salvar.id);
+    let raiz = ComponentNode::new(ComponentType::Container)
+        .with_name("Forma")
+        .with_child(rotulo)
+        .with_child(campo)
+        .with_child(salvar)
+        .with_child(excluir);
+    (
+        DesignDocument::new("T").with_root(raiz),
+        campo_id,
+        salvar_id,
+    )
+}
+
+#[test]
+fn cada_papel_tem_um_equivalente_na_plataforma() {
+    assert_eq!(
+        papel_da_plataforma(AccessibleRole::Button),
+        accesskit::Role::Button
+    );
+    assert_eq!(
+        papel_da_plataforma(AccessibleRole::LabelText),
+        accesskit::Role::Label
+    );
+    assert_eq!(
+        papel_da_plataforma(AccessibleRole::ProgressBar),
+        accesskit::Role::ProgressIndicator
+    );
+    assert_eq!(
+        papel_da_plataforma(AccessibleRole::Generic),
+        accesskit::Role::GenericContainer
+    );
+    assert_eq!(
+        papel_da_plataforma(AccessibleRole::MultilineTextInput),
+        accesskit::Role::MultilineTextInput
+    );
+}
+
+/// O rascunho do inspetor ainda não voltou para o documento: as duas funções abaixo falam a
+/// verdade da tela em edição, com os vizinhos reais.
+#[test]
+fn o_rascunho_do_inspetor_responde_a_fala_e_a_casa_no_tab() {
+    let (doc, campo_id, salvar_id) = tela_de_edicao();
+    let raiz = &doc.root;
+    let mut campo = raiz.find(campo_id).unwrap().clone();
+    let mut salvar = raiz.find(salvar_id).unwrap().clone();
+
+    // O campo sem nome escrito rouba o rótulo de antes; escrito, é ele quem manda.
+    assert_eq!(nome_na_tela(raiz, &campo), "Cliente");
+    campo.accessible_name = Some("Nome do cliente".into());
+    assert_eq!(nome_na_tela(raiz, &campo), "Nome do cliente");
+    // E a fala segue o que se edita na hora: sem o texto gravado no documento.
+    salvar
+        .properties
+        .set("text", PropertyValue::String("Gravar".into()));
+    assert_eq!(nome_na_tela(raiz, &salvar), "Gravar");
+
+    // Casas: o campo é 1, o botão 2; o invisível e o apagado não têm casa.
+    assert_eq!(casa_na_tela(raiz, &campo), Some(1));
+    assert_eq!(casa_na_tela(raiz, &salvar), Some(2));
+    let mut lista = no(ComponentType::ListView, "Clientes");
+    assert_eq!(casa_na_tela(raiz, &lista), None, "fora da tela não há casa");
+    // Um nó que troca de tipo entra ou sai da contagem conforme o rascunho.
+    campo.component_type = ComponentType::Container;
+    assert_eq!(casa_na_tela(raiz, &campo), None);
+    lista.component_type = ComponentType::Button;
+    lista.visible = false;
+    assert_eq!(casa_na_tela(raiz, &lista), None);
+}

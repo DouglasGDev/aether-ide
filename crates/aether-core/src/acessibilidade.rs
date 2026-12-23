@@ -5,6 +5,7 @@
 //! prancheta pinta o número do Tab. Um dono só para as três telas — se a ordem divergisse,
 //! o autor veria um número no designer e o app focaria outro.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::{ComponentId, ComponentNode, ComponentType, PropertyValue};
@@ -58,6 +59,31 @@ impl AccessibleRole {
             Self::Image => "imagem",
             Self::Generic => "",
         }
+    }
+}
+
+/// O papel na plataforma. É uma tradução 1:1, sem estado: quem pinta a árvore — o runtime na
+/// janela do app e a prancheta do IDE — chama esta função, então as duas falam o mesmo papel
+/// para o mesmo componente. `LabelText` leva o texto no valor, como o AccessKit pede para
+/// `Role::Label`; container sem papel vira `GenericContainer`, que a árvore nativa descarta.
+pub fn papel_da_plataforma(papel: AccessibleRole) -> accesskit::Role {
+    use accesskit::Role;
+    match papel {
+        AccessibleRole::Window => Role::Window,
+        AccessibleRole::Grouping => Role::Group,
+        AccessibleRole::LabelText => Role::Label,
+        AccessibleRole::Button => Role::Button,
+        AccessibleRole::CheckBox => Role::CheckBox,
+        AccessibleRole::RadioButton => Role::RadioButton,
+        AccessibleRole::Switch => Role::Switch,
+        AccessibleRole::Slider => Role::Slider,
+        AccessibleRole::ComboBox => Role::ComboBox,
+        AccessibleRole::TextInput => Role::TextInput,
+        AccessibleRole::MultilineTextInput => Role::MultilineTextInput,
+        AccessibleRole::ListBox => Role::ListBox,
+        AccessibleRole::ProgressBar => Role::ProgressIndicator,
+        AccessibleRole::Image => Role::Image,
+        AccessibleRole::Generic => Role::GenericContainer,
     }
 }
 
@@ -200,6 +226,50 @@ pub fn nome_acessivel_do_no(node: &ComponentNode) -> String {
         dica: placeholder_do_no(node),
         nome: node.name.as_deref().unwrap_or(""),
     })
+}
+
+/// A tela com um nó no lugar do que está gravado. É o rascunho do inspetor: enquanto o autor
+/// digita, o nome e a casa no Tab têm de ser os do que está na tela, mas a vizinhança — o
+/// rótulo que empresta fala, quem conta antes — é a do documento.
+fn tela_com_rascunho<'a>(
+    root: &'a ComponentNode,
+    alvo: &'a ComponentNode,
+) -> Cow<'a, ComponentNode> {
+    if root.id == alvo.id {
+        return Cow::Borrowed(alvo);
+    }
+    let mut tela = root.clone();
+    substituir_no(&mut tela, alvo)
+        .then_some(Cow::Owned(tela))
+        .unwrap_or(Cow::Borrowed(root))
+}
+
+fn substituir_no(node: &mut ComponentNode, alvo: &ComponentNode) -> bool {
+    if node.id == alvo.id {
+        *node = alvo.clone();
+        return true;
+    }
+    node.children.iter_mut().any(|f| substituir_no(f, alvo))
+}
+
+/// O nome que o leitor fala de um nó em edição, com os vizinhos reais. É o que o inspetor
+/// mostra enquanto se escreve; sem o documento, só `nome_acessivel_do_no`.
+pub fn nome_na_tela(root: &ComponentNode, alvo: &ComponentNode) -> String {
+    let tela = tela_com_rascunho(root, alvo);
+    nomes_acessiveis(&tela)
+        .get(&alvo.id)
+        .cloned()
+        .unwrap_or_else(|| nome_acessivel_do_no(alvo))
+}
+
+/// A casa do nó em edição na ordem do Tab, começando de 1, e `None` para quem o Tab não
+/// visita — o "2 de 4" que o inspetor e a prancheta mostram juntos.
+pub fn casa_na_tela(root: &ComponentNode, alvo: &ComponentNode) -> Option<usize> {
+    let tela = tela_com_rascunho(root, alvo);
+    ordem_de_tab(&tela)
+        .iter()
+        .position(|id| *id == alvo.id)
+        .map(|casa| casa + 1)
 }
 
 /// A ordem do Tab sobre a árvore: pré-ordem, que é a ordem de pintura, pulando o que não

@@ -127,6 +127,7 @@ dependencies = [
 name = "aether-core"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "ron",
  "serde",
  "thiserror 2.0.21",
@@ -149,6 +150,7 @@ dependencies = [
 name = "aether-designer"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "aether-core",
  "aether-widgets",
  "egui",

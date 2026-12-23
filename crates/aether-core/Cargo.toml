@@ -7,3 +7,4 @@ edition.workspace = true
 serde = { workspace = true }
 ron = { workspace = true }
 thiserror = { workspace = true }
+accesskit = { workspace = true }

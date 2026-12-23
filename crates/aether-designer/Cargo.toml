@@ -8,3 +8,4 @@ aether-core = { path = "../aether-core" }
 aether-widgets = { path = "../aether-widgets" }
 serde = { workspace = true }
 egui = { workspace = true }
+accesskit = { workspace = true }
