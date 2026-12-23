@@ -14,6 +14,10 @@ ureq = { version = "2.12", default-features = false, features = ["native-tls", "
 # `odbc:` vive no `aether-core`, que é puro texto e vale em qualquer plataforma.
 [target.'cfg(windows)'.dependencies]
 odbc-api = { version = "30.1.0", default-features = false, features = ["odbc_version_3_80"] }
+# O registro é o único lugar que diz o que está instalado na largura *outra*: o
+# gerenciador de ODBC só mostra driver da mesma largura do processo, e sem isso a
+# recusa não tem como nomear o driver que o autor instalou e não consegue ver.
+winreg = "0.52"
 
 [dev-dependencies]
 tempfile = "3"

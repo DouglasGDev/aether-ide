@@ -156,7 +156,23 @@ fn odbc(nome: &str, conexao: &str, consulta: &str) -> Result<DataSource, String>
         .map_err(|e| format!("não abri o gerenciador de ODBC do Windows: {e}"))?;
     let banco = ambiente
         .connect_with_connection_string(conexao, ConnectionOptions::default())
-        .map_err(|e| format!("não conectei em «{conexao}»: {e}"))?;
+        .map_err(|e| {
+            // A conexão já veio de `expandido()`: dizê-la inteira vazaria a senha no painel
+            // do IDE e na barra de status. Diz-se o que se pode dizer — o driver, ou o DSN
+            // quando não há parâmetro nenhum — e o diagnóstico que nomeia a largura, que é
+            // o que explica "instalei o driver e o IDE não acha".
+            let alvo = nome_dizivel(conexao).unwrap_or_else(|| nome.to_string());
+            let pedido = driver_pedido(conexao);
+            format!(
+                "não conectei em «{alvo}»: {e} — {}",
+                diagnostico(
+                    largura(),
+                    pedido.as_deref(),
+                    &drivers_visiveis(),
+                    &drivers_da_outra_largura()
+                )
+            )
+        })?;
     // Entre dialectos só o identificador sem aspas é portátil: `[...]` é SQL Server e
     // Access, `"` é SQLite e Postgres. O core já garantiu que é ASCII, não há o que fugir.
     let sql = if consulta.contains(char::is_whitespace) {
@@ -221,6 +237,182 @@ fn odbc(nome: &str, conexao: &str, consulta: &str) -> Result<DataSource, String>
         "a fonte «{nome}» não abre fora do Windows: «{consulta}» precisa do driver \
          «{conexao}», que só o gerenciador de ODBC do Windows alcança"
     ))
+}
+
+/// A largura deste processo. O gerenciador de ODBC só mostra driver da mesma largura, e
+/// é isso que deixa um Access de 32 bits invisível para um IDE de 64 bits: a recusa
+/// precisa dizer as duas larguras, não só a que este processo alcança.
+#[cfg(windows)]
+fn largura() -> &'static str {
+    if cfg!(target_pointer_width = "64") {
+        "64 bits"
+    } else {
+        "32 bits"
+    }
+}
+
+/// O nome do driver que a conexão pede, quando ela pede. O valor vai até o próximo `;`
+/// porque `;` separa par no formato do ODBC; a chave é case-insensitive, que é como o
+/// gerenciador lê. `Driver=` vazio não é pedido — é ruído do autor.
+#[cfg(windows)]
+fn driver_pedido(conexao: &str) -> Option<String> {
+    conexao
+        .split(';')
+        .filter_map(|par| {
+            let (chave, valor) = par.split_once('=')?;
+            chave
+                .trim()
+                .eq_ignore_ascii_case("driver")
+                .then(|| {
+                    valor
+                        .trim()
+                        .trim_start_matches('{')
+                        .trim_end_matches('}')
+                        .trim()
+                        .to_string()
+                })
+                .filter(|pedido| !pedido.is_empty())
+        })
+        .next()
+}
+
+/// O que da conexão pode ser dito em voz alta. A string já veio de `expandido()`: um
+/// `PWD=%SENHA%` chega aqui com a senha de verdade dentro, e ecoar a conexão é vazar
+/// segredo no painel do IDE e na barra de status. Só o nome do driver e, quando não há
+/// parâmetro nenhum, o nome do DSN podem ser ditos.
+#[cfg(windows)]
+fn nome_dizivel(conexao: &str) -> Option<String> {
+    if let Some(driver) = driver_pedido(conexao) {
+        return Some(driver);
+    }
+    if conexao.contains(['=', ';']) {
+        return None;
+    }
+    Some(conexao.trim().to_string()).filter(|dsn| !dsn.is_empty())
+}
+
+/// Os drivers que este processo vê — a lista que o gerenciador de ODBC mostra para ele.
+/// Best-effort: sem gerenciador não há lista, e a recusa vale mais que o diagnóstico que
+/// ela não conseguiu fazer.
+#[cfg(windows)]
+fn drivers_visiveis() -> Vec<String> {
+    let Ok(ambiente) = odbc_api::environment() else {
+        return Vec::new();
+    };
+    let Ok(lista) = ambiente.drivers() else {
+        return Vec::new();
+    };
+    lista.iter().map(|d| d.description.to_string()).collect()
+}
+
+/// Os drivers instalados na largura **outra**. O registro é o único lugar que os diz: o
+/// nó `Wow6432Node` é excluído do redirecionamento do WOW64, então este mesmo caminho é
+/// a lista da outra largura para quem é de 64 bits e para quem é de 32. Best-effort como
+/// a lista visível — sem registro não há esconderijo que dar nome.
+#[cfg(windows)]
+fn drivers_da_outra_largura() -> Vec<String> {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    const CAMINHO: &str = r"SOFTWARE\Wow6432Node\ODBC\ODBCINST.INI\ODBC Drivers";
+    let Ok(chave) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(CAMINHO) else {
+        return Vec::new();
+    };
+    chave
+        .enum_values()
+        .filter_map(Result::ok)
+        .map(|(nome, _)| nome)
+        .collect()
+}
+
+/// Lista de nomes para a frase, com teto: dezessete drivers não cabem num aviso e o
+/// aviso que ninguém lê não resolve nada.
+#[cfg(windows)]
+fn enumera(nomes: &[String], teto: usize) -> String {
+    match nomes.len() {
+        0 => "nenhum".to_string(),
+        n if n > teto => format!("{} … e mais {}", nomes[..teto].join(", "), n - teto),
+        _ => nomes.join(", "),
+    }
+}
+
+/// O veredicto sobre o driver que a conexão pediu, contra as duas listas. Puro de
+/// propósito — recebe duas listas de nome e a largura deste processo — porque é a lógica
+/// que se prova sem driver, sem registro e sem janela.
+#[cfg(windows)]
+fn veredicto(
+    largura: &str,
+    pedido: Option<&str>,
+    visiveis: &[String],
+    escondidos: &[String],
+) -> String {
+    let outras = if largura == "64 bits" { "32 bits" } else { "64 bits" };
+    let esbarra = |alvo: &str, lista: &[String]| {
+        lista
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(alvo))
+    };
+    match pedido {
+        Some(d) if esbarra(d, visiveis) => {
+            format!("o driver «{d}» está entre os que este processo vê")
+        }
+        Some(d) if esbarra(d, escondidos) => format!(
+            "o driver «{d}» está instalado, mas na largura de {outras} — driver de outra \
+             largura é invisível para um processo de {largura}; precisa de um driver de \
+             {largura}, e o painel da outra largura é o \
+             {}",
+            if largura == "64 bits" {
+                r"SysWOW64\odbcad32.exe"
+            } else {
+                r"System32\odbcad32.exe"
+            }
+        ),
+        Some(d) => format!(
+            "o driver «{d}» não está instalado em nenhuma das duas larguras deste Windows"
+        ),
+        None => format!(
+            "sem `Driver=` na conexão o que se pede é um DSN, e um DSN só abre com driver \
+             da mesma largura deste processo ({largura})"
+        ),
+    }
+}
+
+/// A frase inteira da recusa: o veredicto sobre o driver pedido, o que este processo vê
+/// e o que está instalado na outra largura. É isto que responde "instalei o driver e o
+/// IDE não acha" — a mensagem do gerenciador ("Nome da fonte de dados não encontrado")
+/// não diz a largura, e é justamente a largura que explica.
+#[cfg(windows)]
+fn diagnostico(
+    largura: &str,
+    pedido: Option<&str>,
+    visiveis: &[String],
+    escondidos: &[String],
+) -> String {
+    let outras = if largura == "64 bits" { "32 bits" } else { "64 bits" };
+    let contagem = |n: usize| {
+        if n == 1 {
+            "1 driver".to_string()
+        } else {
+            format!("{n} drivers")
+        }
+    };
+    let mut texto = format!(
+        "{} — este processo é de {largura} e vê {}: {}",
+        veredicto(largura, pedido, visiveis, escondidos),
+        contagem(visiveis.len()),
+        enumera(visiveis, 6)
+    );
+    if !escondidos.is_empty() {
+        texto.push_str(&format!(
+            "; na largura de {outras} há {} {}: {}",
+            contagem(escondidos.len()),
+            if escondidos.len() == 1 {
+                "instalado"
+            } else {
+                "instalados"
+            },
+            enumera(escondidos, 6)
+        ));
+    }
+    texto
 }
 
 /// O REST da origem: uma chamada sem marcador, ou a volta das páginas até a API
@@ -1866,6 +2058,204 @@ mod tests {
             erro.contains("não conectei em «DSN_AETHER_QUE_NAO_EXISTE»"),
             "{erro}"
         );
+        // A recusa passou a dizer a largura e o que este processo vê: é o que explica
+        // "instalei o driver e o IDE não acha", que a mensagem do gerenciador não explica.
+        assert!(erro.contains("este processo é de"), "{erro}");
+        assert!(erro.contains("sem `Driver=` na conexão"), "{erro}");
+    }
+
+    /// A conexão já veio de `expandido()`, então um `PWD=%SENHA%` chega ao driver com a
+    /// senha de verdade dentro. A recusa não pode ecoar a conexão: o painel do IDE e a
+    /// barra de status não são lugar de segredo.
+    #[cfg(windows)]
+    #[test]
+    fn a_recusa_do_odbc_nao_ecoa_a_senha_expandida() {
+        unsafe { std::env::set_var("AETHER_TESTE_SENHA_ODBC", "segredo") };
+        let dir = tempfile::tempdir().unwrap();
+        let erro = fonte(
+            "pedidos",
+            "odbc:DSN_AETHER_QUE_NAO_EXISTE;PWD=%AETHER_TESTE_SENHA_ODBC%#pedidos",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(!erro.contains("segredo"), "vazou a senha na recusa: {erro}");
+        // Sem parâmetro dizível, a recusa cai no nome da fonte — que o autor já sabia.
+        assert!(erro.contains("não conectei em «pedidos»"), "{erro}");
+        assert!(erro.contains("este processo é de"), "{erro}");
+    }
+
+    /// O nome do driver sai da conexão sem levar o resto: a chave é case-insensitive, o
+    /// valor pode ter espaço, parêntese e ponto, e `Driver=` vazio não é pedido.
+    #[cfg(windows)]
+    #[test]
+    fn o_driver_pedido_soi_so_o_driver() {
+        assert_eq!(
+            driver_pedido("Driver={SQL Server};Server=localhost;Database=loja"),
+            Some("SQL Server".to_string())
+        );
+        assert_eq!(
+            driver_pedido("driver=Microsoft Access Driver (*.mdb);Dbq=dados/loja.mdb"),
+            Some("Microsoft Access Driver (*.mdb)".to_string())
+        );
+        // Sem chave `Driver=` não há pedido: o que se tem é um DSN ou uma string sem driver.
+        assert_eq!(driver_pedido("DSN_LOJA"), None);
+        assert_eq!(driver_pedido("DSN_LOJA;PWD=x"), None);
+        assert_eq!(driver_pedido("Driver=;Server=x"), None);
+    }
+
+    /// O que da conexão pode ser dito em voz alta. A string já veio expandida, então a
+    /// regra é dura: com parâmetro, só o driver; sem parâmetro, o DSN.
+    #[cfg(windows)]
+    #[test]
+    fn o_dizivel_da_conexao_deixa_a_senha_fora() {
+        assert_eq!(
+            nome_dizivel("Driver={SQL Server};Server=localhost;PWD=segredo"),
+            Some("SQL Server".to_string())
+        );
+        // Com parâmetro e sem driver, nada da conexão é dizível: o DSN mora junto do `PWD=`.
+        assert_eq!(nome_dizivel("DSN_LOJA;PWD=segredo"), None);
+        assert_eq!(nome_dizivel("DSN_LOJA"), Some("DSN_LOJA".to_string()));
+        assert_eq!(nome_dizivel(""), None);
+        for conexao in [
+            "Driver={SQL Server};PWD=segredo",
+            "DSN_LOJA;PWD=segredo;UID=dbo",
+            "DSN_LOJA;Password=segredo",
+        ] {
+            assert!(
+                !nome_dizivel(conexao).is_some_and(|dizivel| dizivel.contains("segredo")),
+                "{conexao}"
+            );
+        }
+    }
+
+    /// O veredicto sobre o driver pedido nas três situações que importam: ele está
+    /// visível, está escondido na outra largura, ou não está instalado em nenhuma.
+    #[cfg(windows)]
+    #[test]
+    fn o_veredicto_diz_onde_o_driver_esta() {
+        let visiveis = vec!["SQL Server".to_string()];
+        let escondidos = vec!["Microsoft Access Driver (*.mdb)".to_string()];
+
+        let texto = veredicto("64 bits", Some("SQL Server"), &visiveis, &escondidos);
+        assert!(
+            texto.contains("está entre os que este processo vê"),
+            "{texto}"
+        );
+
+        // O caso que motivou a fase: instalado, mas na largura errada, e invisível por isso.
+        let texto = veredicto(
+            "64 bits",
+            Some("Microsoft Access Driver (*.mdb)"),
+            &visiveis,
+            &escondidos,
+        );
+        assert!(
+            texto.contains("está instalado, mas na largura de 32 bits"),
+            "{texto}"
+        );
+        assert!(texto.contains(r"SysWOW64\odbcad32.exe"), "{texto}");
+
+        let texto = veredicto("64 bits", Some("Oracle odbc"), &visiveis, &escondidos);
+        assert!(texto.contains("não está instalado"), "{texto}");
+
+        // Sem `Driver=` o que se pede é um DSN, e um DSN não é driver.
+        let texto = veredicto("64 bits", None, &visiveis, &escondidos);
+        assert!(texto.contains("sem `Driver=`"), "{texto}");
+        assert!(texto.contains("64 bits"), "{texto}");
+    }
+
+    /// A frase inteira diz as duas larguras. A derivação de "a outra" é lógica sobre o
+    /// parâmetro, não `cfg` — por isso um processo de 32 bits se prova passando "32 bits".
+    #[cfg(windows)]
+    #[test]
+    fn a_frase_do_diagnostico_diz_as_duas_larguras() {
+        let visiveis = vec!["SQL Server".to_string()];
+        let escondidos = vec![
+            "Microsoft Access Driver (*.mdb)".to_string(),
+            "Microsoft Excel Driver (*.xls)".to_string(),
+        ];
+        let texto = diagnostico(
+            "64 bits",
+            Some("Microsoft Access Driver (*.mdb)"),
+            &visiveis,
+            &escondidos,
+        );
+        assert!(
+            texto.contains("este processo é de 64 bits e vê 1 driver: SQL Server"),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("na largura de 32 bits há 2 drivers instalados"),
+            "{texto}"
+        );
+        assert!(texto.contains("Microsoft Excel Driver (*.xls)"), "{texto}");
+
+        // Um processo de 32 bits fala ao contrário: a outra largura é a de 64 e o painel
+        // dela é o System32.
+        let de32 = vec!["Microsoft Text Driver (*.txt; *.csv)".to_string()];
+        let de64 = vec!["SQL Server".to_string()];
+        let texto = diagnostico("32 bits", Some("SQL Server"), &de32, &de64);
+        assert!(
+            texto.contains("este processo é de 32 bits e vê 1 driver: Microsoft Text Driver (*.txt; *.csv)"),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("na largura de 64 bits há 1 driver instalado: SQL Server"),
+            "{texto}"
+        );
+        assert!(texto.contains(r"System32\odbcad32.exe"), "{texto}");
+    }
+
+    /// Dezessete drivers não cabem num aviso, e um aviso que ninguém lê não resolve nada:
+    /// a lista corta com contagem do que sobrou.
+    #[cfg(windows)]
+    #[test]
+    fn a_lista_longa_corta_com_contagem() {
+        let nomes: Vec<String> = (1..=17).map(|i| format!("Driver {i}")).collect();
+        let texto = enumera(&nomes, 6);
+        assert!(
+            texto.starts_with("Driver 1, Driver 2, Driver 3, Driver 4, Driver 5, Driver 6"),
+            "{texto}"
+        );
+        assert!(texto.ends_with("… e mais 11"), "{texto}");
+        assert_eq!(enumera(&[], 6), "nenhum");
+        assert_eq!(enumera(&["um".to_string()], 6), "um");
+    }
+
+    /// O diagnóstico com as listas de verdade desta máquina. As contagens não são
+    /// afirmadas — o que se afirma é a coerência entre a lista e a frase, que é o que uma
+    /// mutação quebra, e as duas listas ficam impressas para quem lê o teste ver o real.
+    #[cfg(windows)]
+    #[test]
+    fn o_diagnostico_usa_as_listas_de_verdade() {
+        let visiveis = drivers_visiveis();
+        let escondidos = drivers_da_outra_largura();
+        eprintln!("visíveis neste processo ({}): {visiveis:?}", visiveis.len());
+        eprintln!(
+            "na outra largura ({}): {escondidos:?}",
+            escondidos.len()
+        );
+        assert!(
+            !visiveis.is_empty(),
+            "o gerenciador de ODBC não viu nenhum driver — sem lista não há diagnóstico"
+        );
+        let texto = diagnostico(largura(), Some(visiveis[0].as_str()), &visiveis, &escondidos);
+        assert!(
+            texto.contains("está entre os que este processo vê"),
+            "{texto}"
+        );
+        if let Some(escondido) = escondidos.first() {
+            let texto = diagnostico(
+                largura(),
+                Some(escondido.as_str()),
+                &visiveis,
+                &escondidos,
+            );
+            assert!(
+                texto.contains("está instalado, mas na largura de"),
+                "{texto}"
+            );
+        }
     }
 
     /// Leitura de verdade por um driver de arquivo do Windows. Só compila no build de

@@ -1247,7 +1247,9 @@ impl AetherIde {
                                 "csv:dados/pedidos.csv · sqlite:loja.db#pedidos · \
                                  odbc:DSN_LOJA#pedidos · https://api/x#data.itens — no REST, \
                                  ?page=*P* anda sozinho e {Authorization: Bearer %TOKEN%} \
-                                 autentica. Segredo fica escrito como %VAR%: o IDE expande na \
+                                 autentica. No ODBC o driver tem que ser da mesma largura do \
+                                 processo do IDE: um driver de 32 bits é invisível para um IDE \
+                                 de 64 bits. Segredo fica escrito como %VAR%: o IDE expande na \
                                  hora de abrir, nunca ao gravar.",
                             ),
                         );
