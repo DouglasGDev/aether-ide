@@ -242,6 +242,25 @@ impl DesignerCanvas {
                 },
             );
         }
+        // Container com flex ligado: o badge avisa que os filhos dele não ficam mais na
+        // posição desenhada — quem posiciona é o layout, no app em execução.
+        for item in placed.iter() {
+            let Some(node) = doc.root.find(item.id) else {
+                continue;
+            };
+            if !node.layout.flex {
+                continue;
+            }
+            let galley = painter.layout_no_wrap(
+                "flex".into(),
+                egui::FontId::monospace(10.0),
+                Color32::WHITE,
+            );
+            let caixa = galley.size() + Vec2::new(12.0, 8.0);
+            let caixa = Rect::from_min_size(item.rect.max - caixa, caixa);
+            painter.rect_filled(caixa, 3.0, ACCENT);
+            painter.galley(caixa.min + Vec2::new(6.0, 4.0), galley, Color32::WHITE);
+        }
         if options.show_tab_order {
             let mut order = 0;
             for item in placed.iter() {

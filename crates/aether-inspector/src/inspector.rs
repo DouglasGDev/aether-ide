@@ -1,7 +1,7 @@
 use aether_core::{
     Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp, DataBind, DataSource,
-    DataValue, DesignDocument, Dimension, EventHandler, NavMode, NavTarget, PropertyValue,
-    RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant, aceita_ligacao,
+    DataValue, DesignDocument, Dimension, EventHandler, FlexDirection, NavMode, NavTarget,
+    PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant, aceita_ligacao,
     builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
     parse_class_list, supported_events_for,
 };
@@ -687,6 +687,73 @@ fn draw_geometry(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, comm
          muda de tamanho. esq+cima fixa o canto, dir+baixo estica, nada marcado deixa \
          o componente parado. Vale para o app em execução.",
     );
+    if node.component_type.accepts_children() {
+        draw_flex(ui, node, changed, commit);
+    }
+}
+
+/// O container passa a distribuir os filhos pelo flex em vez de guardá-los na posição do
+/// desenho. Só aparece em quem aceita filhos: num botão ou num texto não há quem distribua.
+fn draw_flex(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: &mut bool) {
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "Flex");
+        let resposta = ui.add(egui::Checkbox::new(
+            &mut node.layout.flex,
+            RichText::new("ligado").size(12.0).color(TEXT),
+        ));
+        record_edit(&resposta, changed, commit);
+        if !node.layout.flex {
+            return;
+        }
+        ui.push_id("flex", |ui| {
+            field_label(ui, "Sentido");
+            egui::ComboBox::from_id_salt("flex_sentido")
+                .width(140.0)
+                .selected_text(RichText::new(sentido_texto(node.layout.flex_direction)).size(11.5))
+                .show_ui(ui, |ui| {
+                    for (rotulo, valor) in [
+                        ("linha", FlexDirection::Row),
+                        ("coluna", FlexDirection::Column),
+                        ("linha invertida", FlexDirection::RowReverse),
+                        ("coluna invertida", FlexDirection::ColumnReverse),
+                    ] {
+                        if ui
+                            .selectable_value(&mut node.layout.flex_direction, valor, rotulo)
+                            .changed()
+                        {
+                            *changed = true;
+                            *commit = true;
+                        }
+                    }
+                });
+            let rotulo_espaco = field_label(ui, "Espaço");
+            let resposta = ui
+                .add(
+                    egui::DragValue::new(&mut node.layout.gap)
+                        .range(0.0..=200.0)
+                        .suffix(" px"),
+                )
+                .labelled_by(rotulo_espaco.id);
+            record_edit(&resposta, changed, commit);
+        });
+    })
+    .response
+    .on_hover_text(
+        "Delphi: o container distribui os filhos em vez de deixá-los na posição do desenho. \
+         Sentido é o eixo (linha empilha ao lado, coluna empilha embaixo) e espaço é o \
+         intervalo entre os filhos. Com flex ligado os filhos medem o pai em Largura/Altura \
+         — px, % ou automático — e a tela acompanha o redimensionamento da janela. \
+         Vale para o app em execução.",
+    );
+}
+
+fn sentido_texto(valor: FlexDirection) -> &'static str {
+    match valor {
+        FlexDirection::Row => "linha",
+        FlexDirection::Column => "coluna",
+        FlexDirection::RowReverse => "linha invertida",
+        FlexDirection::ColumnReverse => "coluna invertida",
+    }
 }
 
 fn property_name(key: &str) -> String {
