@@ -727,6 +727,48 @@ mod tests {
         assert_eq!(na_janela[3], RectF::new(10.0, 90.0, 60.0, 30.0));
     }
 
+    /// A mesma herança com a janela **maior** que o desenho, que é onde ela se paga: o
+    /// `justify_content` do root redistribui com a altura nova, a caixa desce, e o neto
+    /// absoluto — filho de um item que não ligou flex — só sai do lugar se a regra desceu da
+    /// caixa para ele. Sem a herança ele fica na caixa velha e se descola dela.
+    #[test]
+    fn o_neto_absoluto_acompanha_a_caixa_que_o_flex_empurrou() {
+        let dentro = Widget::button("Dentro").rect(10.0, 10.0, 60.0, 30.0);
+        let fixo = |w: f32, h: f32| aether_core::LayoutConstraints {
+            width: px(w),
+            height: px(h),
+            ..Default::default()
+        };
+        let caixa = Widget::container("Caixa")
+            .rect(0.0, 0.0, 120.0, 50.0)
+            .layout(fixo(120.0, 50.0))
+            .children(vec![dentro]);
+        let topo = Widget::text("Topo")
+            .rect(0.0, 0.0, 120.0, 60.0)
+            .layout(fixo(120.0, 60.0));
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                justify_content: aether_core::JustifyContent::Center,
+                ..Default::default()
+            })
+            .children(vec![topo, caixa]);
+        // Centro de 640 com 110 de conteúdo: o bloco começa em 265, a caixa fica em 325.
+        let no_desenho = resolve_na_janela(&root, area_de(&root)).0;
+        assert_eq!(no_desenho[2], RectF::new(0.0, 325.0, 120.0, 50.0));
+        assert_eq!(no_desenho[3], RectF::new(10.0, 335.0, 60.0, 30.0));
+        // Janela mais alta desloca o centro para 365, e o botão tem que descer junto.
+        let na_janela = resolve_na_janela(&root, RectF::new(0.0, 0.0, 360.0, 840.0)).0;
+        assert_eq!(na_janela[2], RectF::new(0.0, 425.0, 120.0, 50.0));
+        assert_eq!(
+            na_janela[3],
+            RectF::new(10.0, 435.0, 60.0, 30.0),
+            "o neto acompanha a caixa, não o documento"
+        );
+    }
+
     fn px(valor: f32) -> aether_core::Dimension {
         aether_core::Dimension::Px(valor)
     }
