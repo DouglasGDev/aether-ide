@@ -1489,6 +1489,105 @@ acessibilidade, empacotamento mobile, layout responsivo por flex, `onLongPress` 
 volta em REST com a operação declarada no manifesto, escrita de volta no ODBC pela chave primária que o
 próprio catálogo do driver devolve (`primary_keys()`), e a conferência na janela nativa das fases 30 a 35.
 
+### Fase 36 — O driver de 32 bits deixa de ser invisível
+
+**O que era.** A Fase 35 entregou a leitura por ODBC e deixou o risco escrito: "driver de 32 bits
+não é visto pelo IDE de 64 bits, e a mensagem do gerenciador ('Nome da fonte de dados não
+encontrado') não explica isso". Lido de perto, o risco tinha duas pontas — e a segunda era um
+defeito meu.
+
+**O defeito que apareceu lendo o meu próprio código.** `fonte()` chama `expandido()` **antes** de
+chamar `odbc()`, então a string de conexão que chega ao reader já tem a senha de verdade dentro: um
+`PWD=%SENHA_LOJA%` vira `PWD=segredo`. E a recusa da Fase 35 dizia `format!("não conectei em
+«{conexao}»: {e}")` — ecoava a conexão inteira. O painel do IDE e a barra de status mostram esse
+texto. Ou seja: a gramática que recusava `PWD=` literal para o manifesto, para o segredo não vazar,
+era a mesma que vazava o segredo **expandido** na recusa. O invariante da Fase 23 estava quebrado no
+caminho novo.
+
+**O que foi feito.**
+
+1. `nome_dizivel` decide o que da conexão pode ser dito em voz alta. Com `Driver=` presente, diz o
+   nome do driver (nome de driver não é segredo). Sem `Driver=` mas com parâmetro (`=` ou `;`), não
+   diz nada da conexão — o DSN mora junto do `PWD=` e não há como separar os dois com segurança.
+   Sem parâmetro nenhum, a conexão é o nome de um DSN e pode ser dito. Quando nada é dizível, a
+   recusa cai no nome da fonte, que o autor já sabia.
+2. `driver_pedido` lê a chave `Driver=` case-insensitive (como o gerenciador lê) e aceita o valor
+   entre chaves ou não; `Driver=` vazio é ruído do autor, não pedido.
+3. O diagnóstico nomeia a largura. `largura()` é `cfg!(target_pointer_width)`, e a recusa passa a
+   dizer "este processo é de 64 bits e vê N drivers: …" — a lista que o próprio gerenciador mostra
+   para o processo, lida de `SQLDrivers`.
+4. O registro diz o que está escondido. `drivers_da_outra_largura()` lê
+   `HKLM\SOFTWARE\Wow6432Node\ODBC\ODBCINST.INI\ODBC Drivers`: o nó `Wow6432Node` é excluído do
+   redirecionamento do WOW64, então o mesmo caminho é a lista da outra largura tanto para quem é de
+   64 bits quanto para quem é de 32. `winreg` 0.5 entrou como dependência **de alvo**, junto do
+   `odbc-api`. Best-effort nas duas listas: sem gerenciador ou sem registro não há diagnóstico, e a
+   recusa vale mais que a falha ao diagnosticar.
+5. `veredicto` dá nome ao caso do autor: driver visível; driver **instalado na outra largura**
+   ("está instalado, mas na largura de 32 bits — driver de outra largura é invisível para um
+   processo de 64 bits; precisa de um driver de 64 bits, e o painel da outra largura é o
+   `SysWOW64\odbcad32.exe`"); driver que não está instalado em nenhuma das duas; ou conexão sem
+   `Driver=` em que o que se pede é um DSN.
+6. `enumera` corta a lista com teto de seis e conta o que sobrou — dezessete drivers não cabem num
+   aviso, e um aviso que ninguém lê não resolve nada.
+7. `veredicto` e `diagnostico` recebem a largura **por parâmetro**, não por `cfg`: a derivação de
+   "a outra largura" é lógica sobre o parâmetro, então o lado de 32 bits se prova passando
+   "32 bits" sem instalar nada.
+8. No IDE, a legenda do campo de origem passou a dizer a regra antes de o autor errar: "No ODBC o
+   driver tem que ser da mesma largura do processo do IDE: um driver de 32 bits é invisível para um
+   IDE de 64 bits." A frase não fixa a largura — vale igual se o IDE um dia for de 32 bits.
+
+**O que a recusa virou.** Medido nesta máquina, com um DSN que não existe:
+
+```text
+não conectei em «DSN_AETHER_QUE_NAO_EXISTE»: ODBC emitted an error calling 'SQLDriverConnect':
+State: IM002, Native error: 0, Message: [Microsoft][ODBC Driver Manager] Nome da fonte de dados
+não encontrado e nenhum driver padrão especificado — sem `Driver=` na conexão o que se pede é um
+DSN, e um DSN só abre com driver da mesma largura deste processo (64 bits) — este processo é de
+64 bits e vê 1 driver: SQL Server; na largura de 32 bits há 17 drivers instalados: Driver da
+Microsoft para arquivos texto (*.txt; *.csv), Driver do Microsoft Access (*.mdb), Driver do
+Microsoft dBase (*.dbf), Driver do Microsoft Excel(*.xls), Driver do Microsoft Paradox (*.db ),
+Microsoft Access Driver (*.mdb) … e mais 11
+```
+
+Antes, a mesma falha dizia só "não conectei em «DSN_AETHER_QUE_NAO_EXISTE»: … Nome da fonte de
+dados não encontrado". O Access não sumiu: está instalado, em 32 bits, e este processo é de 64. Os
+nomes vêm do registro como estão — nesta máquina metade da lista está em português ("Driver do
+Microsoft Access"), porque é assim que o componente foi instalado.
+
+**Onde o plano desviou.** Duas. (a) Eu ia só melhorar a mensagem; lendo `fonte()` para isso,
+encontrei o vazamento da senha expandida, e a fase virou conserto de defeito antes de ser melhoria
+— o commit é `fix:`, não `feat:`. (b) `driver_pedido` corta o valor no próximo `;`. Uma string de
+conexão com `;` **dentro** das chaves (`Driver={a;b}`) quebraria o pedido; não existe driver que se
+escreva assim, e a varredura com pilha de chaves que evitaria o caso custava mais do que ele vale.
+
+**Entregável.** `aether-data` (`largura`, `driver_pedido`, `nome_dizivel`, `drivers_visiveis`,
+`drivers_da_outra_largura`, `enumera`, `veredicto`, `diagnostico`, a recusa da conexão reescrita e
+`winreg` de alvo) e `aether-ide` (a legenda da origem). O `aether-core` não mudou: a gramática já
+estava certa — o que estava errado era o que ela autorizava a dizer depois da expansão.
+
+Suites verdes: core 141, data 36, codegen 28 (+1 ignorado), IDE 74, runtime 117, designer 11,
+inspector 6, widgets 15 — 428 passes. Sete mutações provaram-se uma a uma, cada uma morta por teste
+nomeado: a chave `Driver=` case-sensitive cai `o_driver_pedido_soi_so_o_driver`; `nome_dizivel`
+ecoando a conexão cai `o_dizivel_da_conexao_deixa_a_senha_fora` **e** a recusa real
+`a_recusa_do_odbc_nao_ecoa_a_senha_expandida`; `veredicto` sem a outra largura cai três de uma vez;
+`diagnostico` derivando a outra largura errado cai `a_frase_do_diagnostico_diz_as_duas_larguras`;
+`enumera` sem cortar cai `a_lista_longa_corta_com_contagem`; o registro lendo a largura deste
+processo cai `o_diagnostico_usa_as_listas_de_verdade`; e a recusa ecoando a conexão expandida cai
+`a_recusa_do_odbc_nao_ecoa_a_senha_expandida`. A primeira tentativa da mutação da chave `Driver=`
+não contou como prova: ela quebrou a sintaxe (`error: unexpected token: ==`) e erro de compilação
+não é teste vermelho — refeita como igualdade case-sensitive (`.eq`), morreu.
+
+**Nível de risco: Baixo.** É texto de recusa e leitura de registro em modo somente leitura; nada
+escreve no mundo externo e nada abre conexão que não fosse abrir. O que segura o risco é a regra
+dura do `nome_dizivel` (com parâmetro, só o driver é dizível), o best-effort das duas listas e a
+largura entrando por parâmetro. O risco que sobra é do autor, e agora ele tem nome: se o driver que
+ele precisa só existe em 32 bits, o IDE de 64 bits nunca o verá — a recusa diz isso, e o caminho de
+fora (um helper de 32 bits que o IDE chamaria) continua sem estar entregue. Fica para a Fase 37:
+acessibilidade, empacotamento mobile, layout responsivo por flex, `onLongPress` no desktop, escrita
+de volta em REST com a operação declarada no manifesto, escrita de volta no ODBC pela chave primária
+que o próprio catálogo do driver devolve (`primary_keys()`), e a conferência na janela nativa das
+fases 30 a 36.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
