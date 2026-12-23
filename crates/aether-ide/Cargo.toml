@@ -15,3 +15,8 @@ egui = { workspace = true }
 eframe = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+
+[dev-dependencies]
+# Só para os testes montarem um banco de fixture: as mesmas features do aether-data,
+# para o cargo unificar e não compilar o SQLite duas vezes.
+rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }

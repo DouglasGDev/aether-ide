@@ -787,7 +787,7 @@ impl AetherIde {
 
     /// Os atalhos de teclado que não passam pela barra de menu.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context, text_editing: bool) {
-        if self.file_dialog.is_none() && !self.confirm_new {
+        if self.file_dialog.is_none() && !self.confirm_new && self.confirm_gravar.is_none() {
             if !text_editing {
                 if ctx.input(|i| {
                     i.modifiers.ctrl

@@ -167,6 +167,7 @@ dependencies = [
  "eframe",
  "egui",
  "ron",
+ "rusqlite",
  "serde",
 ]
 

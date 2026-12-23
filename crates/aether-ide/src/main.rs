@@ -292,6 +292,10 @@ struct AetherIde {
     jamais_salvo: bool,
     file_dialog: Option<FileDialog>,
     confirm_new: bool,
+    /// O pedido de confirmação antes de gravar numa tabela: `(fonte, origem, o que o
+    /// ensaio contou)`. A parte que apaga é a única que não volta, então o aperto no
+    /// botão não deve descobrir isso depois.
+    confirm_gravar: Option<(String, String, aether_data::Gravacao)>,
     code_window: bool,
     code_tab: CodeTab,
     handlers_buffer: Option<String>,
@@ -381,6 +385,7 @@ impl Default for AetherIde {
             jamais_salvo: true,
             file_dialog: None,
             confirm_new: false,
+            confirm_gravar: None,
             code_window: false,
             code_tab: CodeTab::Handlers,
             handlers_buffer: None,
@@ -1977,6 +1982,7 @@ impl eframe::App for AetherIde {
         self.show_validar_window(ctx);
         self.draw_code_window(ctx);
         self.draw_confirm_new(ctx);
+        self.draw_confirm_gravar(ctx);
         self.draw_options(ctx);
         // Um quadro sem mudança no token encerrou o gesto do slider/teclado.
         let ocioso = self

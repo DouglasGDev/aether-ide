@@ -637,14 +637,12 @@ impl AetherIde {
         };
     }
 
-    /// Grava a fonte de volta no CSV que é a origem dela. Só no aperto, por cima e sem
-    /// cópia: os exemplos do projeto são versionados, e a mensagem diz o caminho e
-    /// quantas linhas foram.
+    /// Grava a fonte de volta na origem dela. Só no aperto e por cima: os exemplos do
+    /// projeto são versionados, e a mensagem diz o que foi e para onde.
     ///
-    /// As duas recusas são contrato do conector, não humor do IDE — SQLite abre somente
-    /// leitura e o REST é `GET`. O cabeçalho do arquivo também manda: reescrevê-lo calaria
-    /// quem lê o CSV por fora do Aether. A escrita é temporário + `rename`, para o arquivo
-    /// nunca ficar pela metade se a queda acontecer no meio.
+    /// O CSV é reescrito por inteiro; a tabela SQLite é reconciliada pela chave primária.
+    /// A recusa que sobra é contrato do conector, não humor do IDE — o REST é `GET` e o
+    /// Aether não adivinha a semântica de escrita de uma API.
     pub(crate) fn gravar_na_origem(&mut self, nome: &str) {
         let Some(origem) = self
             .project
@@ -665,28 +663,28 @@ impl AetherIde {
                 return;
             }
         };
-        let caminho = match plano {
-            aether_core::Conector::Csv { caminho } => caminho,
-            aether_core::Conector::Sqlite { .. } => {
-                self.data_feed = Some((
-                    false,
-                    "sqlite: é somente leitura — nada no Aether muda o banco".into(),
-                ));
-                return;
-            }
+        match plano {
+            aether_core::Conector::Csv { caminho } => self.gravar_csv(nome, &caminho),
+            // A tabela passa pelo ensaio antes: a parte que apaga é a única que não volta.
+            aether_core::Conector::Sqlite { .. } => self.ensaiar_gravacao(nome, &origem),
             aether_core::Conector::Http { .. } => {
                 self.data_feed =
                     Some((false, "https: é GET — o Aether nunca escreve na API".into()));
-                return;
             }
-        };
+        }
+    }
+
+    /// O CSV é reescrito por cima. O cabeçalho do arquivo manda: reescrevê-lo calaria
+    /// quem lê o CSV por fora do Aether. A escrita é temporário + `rename`, para o
+    /// arquivo nunca ficar pela metade se a queda acontecer no meio.
+    fn gravar_csv(&mut self, nome: &str, caminho: &str) {
         let Some(fonte) = self.project.fonte(nome) else {
             self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
             return;
         };
         let texto = fonte.para_csv();
         let esperado = texto.lines().next().unwrap_or("").to_string();
-        let alvo = self.project_folder().join(&caminho);
+        let alvo = self.project_folder().join(caminho);
         if let Ok(atual) = std::fs::read_to_string(&alvo) {
             let primeira = atual.lines().next().unwrap_or("").trim();
             if !primeira.is_empty() && primeira != esperado {
@@ -726,6 +724,56 @@ impl AetherIde {
         let quantas = panel::plural(linhas, "linha", "linhas");
         self.data_feed = Some((true, format!("{quantas} em {caminho}")));
         self.message = format!("{nome}: gravou {quantas} em {caminho}");
+    }
+
+    /// O que a escrita na tabela faria. Com remoção, o IDE pede confirmação mostrando a
+    /// contagem; sem remoção a escrita sai direta, porque atualizar e inserir não perdem
+    /// nada.
+    fn ensaiar_gravacao(&mut self, nome: &str, origem: &str) {
+        let Some(fonte) = self.project.fonte(nome) else {
+            self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+            return;
+        };
+        let base = self.project_folder();
+        match aether_data::ensaiar(origem, fonte, &base) {
+            Err(erro) => self.data_feed = Some((false, erro)),
+            Ok(plano) if plano.removidas == 0 => self.gravar_sqlite(nome, origem),
+            Ok(plano) => {
+                self.confirm_gravar = Some((nome.to_string(), origem.to_string(), plano));
+            }
+        }
+    }
+
+    /// Grava na tabela. O aperto no botão "Gravar" da confirmação chega aqui depois do
+    /// ensaio, e `gravar` refaz a comparação antes de escrever — o banco pode ter mudado.
+    fn gravar_sqlite(&mut self, nome: &str, origem: &str) {
+        let Some(fonte) = self.project.fonte(nome) else {
+            self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+            return;
+        };
+        let base = self.project_folder();
+        match aether_data::gravar(origem, fonte, &base) {
+            Err(erro) => self.data_feed = Some((false, erro)),
+            Ok(gravacao) => {
+                let estampa = estampa_da_fonte(fonte);
+                // A tabela passou a ser a grade: a estampa volta a bater com a origem, e a
+                // recarga automática seguinte não grita «o conector mudou» sobre o que a
+                // própria escrita acabou de pôr no disco.
+                self.fonte_estampa.insert(nome.to_string(), estampa);
+                self.fonte_recusada.remove(nome);
+                let resumo = resumo_da_gravacao(&gravacao);
+                self.data_feed = Some((true, resumo.clone()));
+                self.message = format!("{nome}: {resumo}");
+            }
+        }
+    }
+
+    /// O aperto no botão "Gravar" da confirmação.
+    pub(crate) fn gravar_confirmada(&mut self) {
+        let Some((nome, origem)) = self.confirm_gravar.take().map(|(n, o, _)| (n, o)) else {
+            return;
+        };
+        self.gravar_sqlite(&nome, &origem);
     }
 
     pub(crate) fn add_coluna(&mut self, de: &str, nome: &str, tipo: FieldType) {
@@ -1232,26 +1280,50 @@ impl AetherIde {
                                 }
                             });
                             // Só aparece com origem guardada: botão cinzento em fonte sem
-                            // conector é linha de controle que não faz nada. Quando a origem
-                            // não é CSV o botão fica desligado e a dica diz o porquê — sqlite
-                            // é somente leitura e o REST é GET.
+                            // conector é linha de controle que não faz nada. Quando a origem não
+                            // é CSV nem tabela inteira o botão fica desligado e a dica diz o
+                            // porquê — um SELECT é recorte e o REST é GET.
                             if let Some(origem) = self
                                 .project
                                 .fonte(&nome_sel)
                                 .and_then(|fonte| fonte.origem.clone())
                             {
-                                let csv = matches!(
-                                    aether_core::Conector::analisar(&origem),
-                                    Ok(Some(aether_core::Conector::Csv { .. }))
-                                );
-                                let dica = if csv {
-                                    "Escreve a volta no CSV que é a origem, por cima do arquivo \
-                                     da pasta do projeto."
-                                } else {
-                                    "Só o CSV recebe escrita: sqlite é somente leitura e o REST \
-                                     é GET."
+                                let (ligado, dica) = match aether_core::Conector::analisar(&origem)
+                                    .ok()
+                                    .flatten()
+                                {
+                                    Some(aether_core::Conector::Csv { .. }) => (
+                                        true,
+                                        "Escreve a volta no CSV que é a origem, por cima do \
+                                         arquivo da pasta do projeto.",
+                                    ),
+                                    Some(aether_core::Conector::Sqlite { consulta, .. })
+                                        if !consulta.contains(char::is_whitespace) =>
+                                    {
+                                        (
+                                            true,
+                                            "Reconcilia a tabela com a grade pela chave primária: \
+                                             atualiza o que já está lá, insere o que a fonte \
+                                             trouxe e remove o que a fonte não tem — numa \
+                                             transação só.",
+                                        )
+                                    }
+                                    Some(aether_core::Conector::Sqlite { .. }) => (
+                                        false,
+                                        "Só tabela inteira recebe escrita: a origem é um SELECT, \
+                                         e reconciliar um recorte apagaria o que o WHERE escondeu.",
+                                    ),
+                                    Some(aether_core::Conector::Http { .. }) => (
+                                        false,
+                                        "Só o CSV e a tabela SQLite recebem escrita: o REST é GET \
+                                         e o Aether não adivinha a semântica de escrita de uma API.",
+                                    ),
+                                    None => (
+                                        false,
+                                        "A origem não é um conector que o Aether abra.",
+                                    ),
                                 };
-                                ui.add_enabled_ui(csv, |ui| {
+                                ui.add_enabled_ui(ligado, |ui| {
                                     if ui
                                         .small_button("gravar na origem")
                                         .on_hover_text(dica)
@@ -1542,6 +1614,35 @@ impl AetherIde {
             });
         self.data_window = aberto;
     }
+}
+
+/// O que a escrita na tabela deixou, numa frase que cabe na barra do painel. As três
+/// contagens só entram quando são não-zero, para "0 linhas removidas" não gritar.
+fn resumo_da_gravacao(gravacao: &aether_data::Gravacao) -> String {
+    let total = gravacao.atualizadas + gravacao.inseridas + gravacao.removidas;
+    if total == 0 {
+        return format!("nada mudou em {}", gravacao.tabela);
+    }
+    let mut partes = Vec::new();
+    for (quantas, singular, plural) in [
+        (
+            gravacao.atualizadas,
+            "linha atualizada",
+            "linhas atualizadas",
+        ),
+        (gravacao.inseridas, "linha inserida", "linhas inseridas"),
+        (gravacao.removidas, "linha removida", "linhas removidas"),
+    ] {
+        if quantas == 0 {
+            continue;
+        }
+        partes.push(if quantas == 1 {
+            format!("{quantas} {singular}")
+        } else {
+            format!("{quantas} {plural}")
+        });
+    }
+    format!("{} em {}", partes.join(", "), gravacao.tabela)
 }
 
 /// O retrato das linhas e do esquema de uma fonte, serializado com o mesmo `ron` do
@@ -2183,14 +2284,20 @@ mod tests {
     }
 
     /// Gravar na origem é contrato do conector, não humor do IDE. Cada recusa tem nome
-    /// próprio: trocar os braços faria o sqlite prometer o que o REST não faz.
+    /// próprio: trocar os braços faria o REST prometer o que o SQLite faz.
     #[test]
-    fn gravar_recusa_sqlite_e_https() {
+    fn gravar_recusa_o_que_nao_e_tabela_inteira() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-recusa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let mut app = painel_com_duas_fontes();
+        app.project_path = dir.join("loja.aetherproj").display().to_string();
+
         for (origem, recusa) in [
             (
-                "sqlite:loja.db#pedidos",
-                "sqlite: é somente leitura — nada no Aether muda o banco",
+                "sqlite:loja.db#SELECT * FROM pedidos WHERE id > 1",
+                "a origem «SELECT * FROM pedidos WHERE id > 1» é uma consulta — o Aether só \
+                 grava em tabela inteira, como sqlite:loja.db#tabela",
             ),
             (
                 "https://api.loja/x#data.itens",
@@ -2215,7 +2322,112 @@ mod tests {
                 Some((false, recusa.to_string())),
                 "a origem {origem} recusa a escrita com nome próprio"
             );
+            assert!(
+                app.confirm_gravar.is_none(),
+                "recusa não abre confirmação: não há o que gravar"
+            );
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sem mudança nenhuma a escrita diz isso em vez de contar zero a zero, e não pede
+    /// confirmação: não há o que apagar.
+    #[test]
+    fn gravar_na_tabela_que_ja_esta_igual_diz_que_nada_mudou() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-parado-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let banco = dir.join("loja.db");
+        let conexao = rusqlite::Connection::open(&banco).unwrap();
+        conexao
+            .execute_batch(
+                "CREATE TABLE clientes (id INTEGER PRIMARY KEY, nome TEXT);
+                 INSERT INTO clientes VALUES (1,'douglas');",
+            )
+            .unwrap();
+        drop(conexao);
+
+        let origem = format!("sqlite:{}#clientes", banco.display());
+        let mut app = painel_com_duas_fontes();
+        app.project_path = dir.join("loja.aetherproj").display().to_string();
+        app.project.sources = vec![aether_data::fonte("clientes", &origem, &dir).unwrap()];
+        app.data_selected = Some("clientes".into());
+        app.data_feed = None;
+
+        app.gravar_na_origem("clientes");
+
+        assert_eq!(
+            app.data_feed,
+            Some((true, "nada mudou em clientes".to_string())),
+            "gravar sem mudança não conta zero a zero"
+        );
+        assert!(
+            app.confirm_gravar.is_none(),
+            "sem remoção a escrita sai direta, sem pedir confirmação"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Com remoção, o aperto não escreve na hora: o ensaio conta e o IDE pede
+    /// confirmação, porque remover é a única parte que não volta. A confirmação grava.
+    #[test]
+    fn gravar_na_tabela_com_remocao_pede_confirmacao_e_grava() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-confirma-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let banco = dir.join("loja.db");
+        let conexao = rusqlite::Connection::open(&banco).unwrap();
+        conexao
+            .execute_batch(
+                "CREATE TABLE clientes (id INTEGER PRIMARY KEY, nome TEXT);
+                 INSERT INTO clientes VALUES (1,'douglas'),(2,'marina');",
+            )
+            .unwrap();
+        drop(conexao);
+
+        let origem = format!("sqlite:{}#clientes", banco.display());
+        let mut fonte = aether_data::fonte("clientes", &origem, &dir).unwrap();
+        // A grade perdeu a linha da marina: gravar é dizer que ela saiu da tabela.
+        fonte.linhas.remove(1);
+        let mut app = painel_com_duas_fontes();
+        app.project_path = dir.join("loja.aetherproj").display().to_string();
+        app.project.sources = vec![fonte];
+        app.data_selected = Some("clientes".into());
+        app.data_feed = None;
+
+        app.gravar_na_origem("clientes");
+
+        assert!(
+            app.confirm_gravar.is_some(),
+            "a parte que apaga pede confirmação antes de acontecer"
+        );
+        assert_eq!(app.data_feed, None, "o ensaio não é mensagem de concluído");
+        assert_eq!(
+            aether_data::fonte("clientes", &origem, &dir)
+                .unwrap()
+                .linhas
+                .len(),
+            2,
+            "antes da confirmação a tabela está intacta"
+        );
+
+        app.gravar_confirmada();
+
+        assert!(app.confirm_gravar.is_none(), "a confirmação fecha o pedido");
+        assert_eq!(
+            app.data_feed,
+            Some((true, "1 linha removida em clientes".to_string())),
+            "a mensagem diz o que a escrita deixou na tabela"
+        );
+        assert_eq!(
+            aether_data::fonte("clientes", &origem, &dir)
+                .unwrap()
+                .linhas
+                .len(),
+            1,
+            "depois da confirmação a marina saiu da tabela"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// O cabeçalho do arquivo manda: reescrevê-lo calaria quem lê o CSV por fora do

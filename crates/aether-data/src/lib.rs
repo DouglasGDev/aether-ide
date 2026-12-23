@@ -7,20 +7,24 @@
 //!
 //! Três regras mandam aqui:
 //!
-//! * **Nada muda o mundo externo.** O SQLite abre somente leitura e o REST é
-//!   `GET`. Se o autor escreveu um `UPDATE` na origem, o `Conector` já recusou
-//!   antes de chegar aqui.
+//! * **A leitura não muda o mundo externo.** O SQLite abre somente leitura e o REST é
+//!   `GET`. Se o autor escreveu um `UPDATE` na origem, o `Conector` já recusou antes
+//!   de chegar aqui. A escrita é outro caminho, explícito e de tabela inteira:
+//!   [`gravar`]/[`ensaiar`] só abrem um banco com chave primária e numa transação.
 //! * **Tamanho tem teto.** Uma busca devolve no máximo `LIMITE_LINHAS` linhas e o
 //!   corpo REST no máximo `LIMITE_BYTES` — arrastar um milhão de registros para o
 //!   desenho congela o IDE e o app.
 //! * **Erro fala português.** Com o caminho procurado e o código HTTP. Conector
 //!   mudo é pior que conector quebrado.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aether_core::{Cabecalho, Conector, DataSource, Marca};
+use rusqlite::Connection;
+
+use aether_core::{Cabecalho, Conector, DataField, DataSource, DataValue, FieldType, Marca};
 
 /// Linhas máximas de uma busca. Passou disso, o autor precisa de um `WHERE`.
 pub const LIMITE_LINHAS: usize = 5_000;
@@ -74,7 +78,7 @@ fn csv(nome: &str, caminho: &str, base: &Path) -> Result<DataSource, String> {
 }
 
 fn sqlite(nome: &str, arquivo: &str, consulta: &str, base: &Path) -> Result<DataSource, String> {
-    use rusqlite::{Connection, OpenFlags, types::Value};
+    use rusqlite::{OpenFlags, types::Value};
 
     let caminho = encontrar(arquivo, base)?;
     // Somente leitura: o designer não tem negócio escrever no banco de alguém.
@@ -480,6 +484,512 @@ fn candidatos(pedido: &Path, base: &Path) -> Vec<PathBuf> {
         vistos.push(pasta.join(pedido));
     }
     vistos
+}
+
+/// O que a escrita de volta deixou na tabela. `removidas` é a parte que apaga, e é por
+/// isso que o IDE mostra o ensaio antes de deixar gravar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gravacao {
+    /// A tabela que foi gravada.
+    pub tabela: String,
+    /// Linhas que já estavam na tabela e receberam as colunas da fonte.
+    pub atualizadas: usize,
+    /// Linhas cuja chave não estava na tabela e entraram com os valores da fonte.
+    pub inseridas: usize,
+    /// Linhas da tabela cuja chave já não está na fonte.
+    pub removidas: usize,
+}
+
+/// Grava a fonte de volta na tabela SQLite que é a origem dela — o laço que fecha o
+/// CRUD do Delphi, em que o `TTable` pega a grade editada e devolve o que mudou.
+///
+/// Só tabela inteira recebe escrita (`sqlite:arquivo.db#tabela`), nunca um `SELECT`:
+/// com `WHERE` a fonte é um recorte do mundo, e reconciliar o recorte contra o mundo
+/// apagaria tudo que o `WHERE` escondeu.
+///
+/// A linha éachada pela chave primária da tabela. Sem chave — ou com chave composta —
+/// o Aether não tem como saber qual linha é qual, e gravar produziria cópia em vez de
+/// edição: a recusa é o resultado certo, não limite do formato.
+///
+/// A reconciliação é `UPDATE` nas chaves que já estão na tabela, `INSERT` nas que só a
+/// fonte tem e `DELETE` nas que só a tabela tem, numa transação só — ou as três partes
+/// acontecem, ou nenhuma acontece. Todo valor entra como parâmetro ligado: célula de
+/// fonte nunca é concatenada em SQL.
+pub fn gravar(origem: &str, fonte: &DataSource, base: &Path) -> Result<Gravacao, String> {
+    reconciliar(origem, fonte, base, false)
+}
+
+/// O que `gravar` faria, sem tocar no arquivo. Saber que a escrita apaga três linhas é
+/// informação que o aperto no botão não deve dar só depois.
+pub fn ensaiar(origem: &str, fonte: &DataSource, base: &Path) -> Result<Gravacao, String> {
+    reconciliar(origem, fonte, base, true)
+}
+
+/// Uma coluna da tabela, como o `PRAGMA table_info` a descreve.
+struct Coluna {
+    nome: String,
+    /// Tipo declarado no `CREATE TABLE`; vazio é coluna sem tipo declarado.
+    tipo: String,
+    /// Posição na chave primária; 0 é coluna fora da chave.
+    chave: i64,
+}
+
+/// O tipo declarado decide como a célula entra no banco. O SQLite tem cinco afinidades
+/// e só três interessam aqui: inteiro, real e texto.
+enum Afinidade {
+    Inteira,
+    Real,
+    Texto,
+}
+
+fn afinidade(tipo_db: &str) -> Afinidade {
+    let tipo = tipo_db.to_lowercase();
+    if tipo.contains("int") {
+        Afinidade::Inteira
+    } else if tipo.contains("real") || tipo.contains("floo") || tipo.contains("doub") {
+        Afinidade::Real
+    } else {
+        Afinidade::Texto
+    }
+}
+
+/// Nome de tabela ou coluna entre aspas duplas. Os nomes vêm do `CREATE TABLE` e o
+/// `Conector` já recusou identifier fora do padrão, mas dobrar as aspas é o que fecha
+/// o buraco de um nome esquisito sem depender de quem o escreveu.
+fn identificador(texto: &str) -> String {
+    texto.replace('"', "\"\"")
+}
+
+fn pragma_da_tabela(conexao: &Connection, tabela: &str) -> Result<Vec<Coluna>, String> {
+    let mut stmt = conexao
+        .prepare(&format!("PRAGMA table_info(\"{}\")", identificador(tabela)))
+        .map_err(|e| format!("o SQLite não deixou olhar o esquema: {e}"))?;
+    let varredura = stmt
+        .query_map([], |linha| {
+            Ok(Coluna {
+                nome: linha.get::<_, String>(1)?,
+                tipo: linha.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                chave: linha.get::<_, i64>(5)?,
+            })
+        })
+        .map_err(|e| format!("o SQLite não devolveu o esquema: {e}"))?;
+    varredura
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| format!("o esquema da tabela veio torto: {e}"))
+}
+
+/// A chave de uma linha em texto que não depende de como o banco guardou o valor: o
+/// tipo da coluna na fonte é o que manda, então `1`, `"1"` e `true` caem na mesma chave
+/// quando a coluna é a mesma. Chave vazia é linha sem chave — e linha sem chave não se
+/// grava, então quem chama recusa antes.
+fn chave_de(valor: &DataValue, tipo: FieldType) -> String {
+    match tipo {
+        FieldType::Logico => valor
+            .booleano()
+            .map_or(String::new(), |b| if b { "1" } else { "0" }.to_string()),
+        FieldType::Inteiro | FieldType::Decimal => valor
+            .numero()
+            .filter(|n| n.is_finite())
+            .map_or(String::new(), |n| n.to_string()),
+        FieldType::Texto | FieldType::Data => match valor {
+            DataValue::Vazio => String::new(),
+            outro => outro.texto_exibicao().trim().to_string(),
+        },
+    }
+}
+
+/// A chave da célula que o banco devolveu, pelo tipo da coluna na fonte — a mesma
+/// conversão que a leitura fez, para as duas metades da comparação caírem no mesmo texto.
+fn chave_celula(bruto: Option<&str>, campo: &DataField) -> String {
+    let valor = match bruto {
+        Some(bruto) => DataValue::analisar(campo.tipo, bruto),
+        None => DataValue::Vazio,
+    };
+    chave_de(&valor, campo.tipo)
+}
+
+/// A célula da linha do banco como texto, para a chave e para o `WHERE`.
+fn celula(linha: &[Option<String>], coluna: usize) -> Option<&str> {
+    linha.get(coluna).and_then(|c| c.as_deref())
+}
+
+/// O valor da fonte como parâmetro SQL, pelo tipo declarado da coluna do banco. O
+/// SQLite é dinâmico, mas guardar `1` numa coluna `INTEGER` e `"1"` numa `TEXT` é o que
+/// faz a próxima leitura bater com a chave.
+fn ligar(valor: &DataValue, tipo_db: &str) -> rusqlite::types::Value {
+    use rusqlite::types::Value;
+    match afinidade(tipo_db) {
+        Afinidade::Inteira => match valor {
+            DataValue::Vazio => Value::Null,
+            DataValue::Inteiro(i) => Value::Integer(*i),
+            DataValue::Decimal(f) if f.is_finite() && f.fract() == 0.0 => Value::Integer(*f as i64),
+            DataValue::Decimal(f) if f.is_finite() => Value::Real(*f),
+            DataValue::Decimal(_) => Value::Null,
+            DataValue::Logico(b) => Value::Integer(i64::from(*b)),
+            DataValue::Texto(t) => match t.trim().parse::<i64>() {
+                Ok(i) => Value::Integer(i),
+                Err(_) => Value::Text(t.clone()),
+            },
+            DataValue::Data(t) => Value::Text(t.clone()),
+        },
+        Afinidade::Real => match valor {
+            DataValue::Vazio => Value::Null,
+            DataValue::Inteiro(i) => Value::Real(*i as f64),
+            DataValue::Decimal(f) if f.is_finite() => Value::Real(*f),
+            DataValue::Decimal(_) => Value::Null,
+            DataValue::Logico(b) => Value::Real(f64::from(*b)),
+            DataValue::Texto(t) => match t.trim().parse::<f64>() {
+                Ok(f) if f.is_finite() => Value::Real(f),
+                _ => Value::Text(t.clone()),
+            },
+            DataValue::Data(t) => Value::Text(t.clone()),
+        },
+        Afinidade::Texto => match valor {
+            DataValue::Vazio => Value::Null,
+            DataValue::Texto(t) => Value::Text(t.clone()),
+            DataValue::Data(t) => Value::Text(t.clone()),
+            DataValue::Inteiro(i) => Value::Text(i.to_string()),
+            DataValue::Decimal(f) => Value::Text(f.to_string()),
+            DataValue::Logico(b) => Value::Text(if *b { "true" } else { "false" }.to_string()),
+        },
+    }
+}
+
+/// A célula que o banco devolveu como parâmetro SQL. É ela que o `WHERE` casa, então
+/// ligar do jeito que o banco guardou é o que faz o `DELETE` achar a linha.
+fn ligar_bruto(bruto: Option<&str>, tipo_db: &str) -> rusqlite::types::Value {
+    use rusqlite::types::Value;
+    let Some(bruto) = bruto else {
+        return Value::Null;
+    };
+    match afinidade(tipo_db) {
+        Afinidade::Inteira => match bruto.trim().parse::<i64>() {
+            Ok(inteiro) => Value::Integer(inteiro),
+            Err(_) => Value::Text(bruto.to_string()),
+        },
+        Afinidade::Real => match bruto.trim().parse::<f64>() {
+            Ok(decimal) if decimal.is_finite() => Value::Real(decimal),
+            _ => Value::Text(bruto.to_string()),
+        },
+        Afinidade::Texto => Value::Text(bruto.to_string()),
+    }
+}
+
+/// Um movimento da reconciliação, já com os valores ligados.
+enum Movimento {
+    Atualizar {
+        chave: rusqlite::types::Value,
+        valores: Vec<rusqlite::types::Value>,
+    },
+    Inserir {
+        valores: Vec<rusqlite::types::Value>,
+    },
+    Remover {
+        chave: rusqlite::types::Value,
+    },
+}
+
+/// O SQL das três escritas, montado uma vez só.
+struct Sql {
+    atualizar: Option<String>,
+    inserir: String,
+    remover: String,
+}
+
+fn aplicar(conexao: &Connection, sql: &Sql, movimentos: &[Movimento]) -> Result<(), String> {
+    use rusqlite::types::ToSql;
+    let mut atualizar = sql
+        .atualizar
+        .as_deref()
+        .map(|s| conexao.prepare(s))
+        .transpose()
+        .map_err(|e| format!("o SQLite recusou o UPDATE: {e}"))?;
+    let mut inserir = conexao
+        .prepare(&sql.inserir)
+        .map_err(|e| format!("o SQLite recusou o INSERT: {e}"))?;
+    let mut remover = conexao
+        .prepare(&sql.remover)
+        .map_err(|e| format!("o SQLite recusou o DELETE: {e}"))?;
+    for movimento in movimentos {
+        let erro = |e: rusqlite::Error| format!("o SQLite recusou a escrita de uma linha: {e}");
+        match movimento {
+            Movimento::Atualizar { chave, valores } => {
+                let Some(alvo) = atualizar.as_mut() else {
+                    continue;
+                };
+                let mut parametros: Vec<&dyn ToSql> =
+                    valores.iter().map(|v| v as &dyn ToSql).collect();
+                parametros.push(chave as &dyn ToSql);
+                alvo.execute(&parametros[..]).map_err(erro)?;
+            }
+            Movimento::Inserir { valores } => {
+                let parametros: Vec<&dyn ToSql> = valores.iter().map(|v| v as &dyn ToSql).collect();
+                inserir.execute(&parametros[..]).map_err(erro)?;
+            }
+            Movimento::Remover { chave } => {
+                remover.execute([chave as &dyn ToSql]).map_err(erro)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reconciliar(
+    origem: &str,
+    fonte: &DataSource,
+    base: &Path,
+    ensaio: bool,
+) -> Result<Gravacao, String> {
+    use rusqlite::{OpenFlags, types::Value};
+
+    let plano = conector(origem)?.expandido().map_err(|e| e.to_string())?;
+    let Conector::Sqlite { arquivo, consulta } = &plano else {
+        return Err(format!(
+            "só sqlite: recebe escrita por tabela — «{origem}» não é uma tabela do Aether"
+        ));
+    };
+    if consulta.contains(char::is_whitespace) {
+        return Err(format!(
+            "a origem «{consulta}» é uma consulta — o Aether só grava em tabela inteira, \
+             como sqlite:{arquivo}#tabela"
+        ));
+    }
+    let caminho = encontrar(arquivo, base)?;
+    let abertura = if ensaio {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let mut conexao = Connection::open_with_flags(&caminho, abertura | OpenFlags::SQLITE_OPEN_URI)
+        .map_err(|e| format!("não abri \"{arquivo}\": {e}"))?;
+    conexao
+        .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .map_err(|e| format!("\"{arquivo}\" não é um banco SQLite que eu saiba abrir: {e}"))?;
+
+    let colunas = pragma_da_tabela(&conexao, consulta)?;
+    if colunas.is_empty() {
+        return Err(format!("\"{consulta}\" não é uma tabela de \"{arquivo}\""));
+    }
+    let chaves: Vec<usize> = colunas
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.chave > 0)
+        .map(|(i, _)| i)
+        .collect();
+    match chaves.len() {
+        0 => {
+            return Err(format!(
+                "\"{consulta}\" não tem chave primária — sem ela o Aether não sabe qual linha é \
+                 qual e gravar viraria cópia; declare uma PRIMARY KEY na tabela"
+            ));
+        }
+        1 => {}
+        _ => {
+            return Err(format!(
+                "\"{consulta}\" tem chave composta de {} colunas — o Aether só grava em tabela \
+                 com uma chave primária",
+                chaves.len()
+            ));
+        }
+    }
+    let chave_pos = chaves[0];
+    let chave_coluna = &colunas[chave_pos];
+
+    // Os nomes da fonte saíram de `DataSource::montar` sobre as mesmas colunas, então
+    // refazer a montagem dá o par nome-da-tabela → nome-da-fonte sem chute de string.
+    let nomes: Vec<String> = colunas.iter().map(|c| c.nome.clone()).collect();
+    let referencia = DataSource::montar(&fonte.nome, &nomes, &[]).map_err(|e| e.to_string())?;
+    let mut pares: Vec<(usize, usize)> = Vec::with_capacity(fonte.campos.len());
+    for (campo, nome) in fonte.campos.iter().enumerate() {
+        let Some(coluna) = referencia.campos.iter().position(|c| c.nome == nome.nome) else {
+            return Err(format!(
+                "a tabela \"{consulta}\" não tem a coluna do campo \"{}\" — recarregue as \
+                 linhas antes de gravar",
+                nome.nome
+            ));
+        };
+        pares.push((campo, coluna));
+    }
+    let chave_fonte = pares
+        .iter()
+        .position(|&(_, coluna)| coluna == chave_pos)
+        .ok_or_else(|| {
+            format!(
+                "a fonte não tem a coluna de chave \"{}\" — sem ela não há o que reconciliar",
+                chave_coluna.nome
+            )
+        })?;
+    let chave_campo = &fonte.campos[chave_fonte];
+    if fonte.linhas.iter().any(|l| l.len() != fonte.campos.len()) {
+        return Err("a fonte tem linha com largura diferente do esquema".into());
+    }
+
+    let mut chaves_fonte: HashMap<String, usize> = HashMap::with_capacity(fonte.linhas.len());
+    for (indice, linha) in fonte.linhas.iter().enumerate() {
+        let chave = chave_de(&linha[chave_fonte], chave_campo.tipo);
+        if chave.is_empty() {
+            return Err(format!(
+                "a linha {} da fonte não tem chave em \"{}\" — sem chave não há o que gravar",
+                indice + 1,
+                chave_coluna.nome
+            ));
+        }
+        if chaves_fonte.contains_key(&chave) {
+            return Err(format!(
+                "a fonte tem duas linhas com a chave «{chave}» de \"{}\"",
+                chave_coluna.nome
+            ));
+        }
+        chaves_fonte.insert(chave, indice);
+    }
+
+    // A leitura da tabela é feita coluna por coluna declaradas, na ordem do esquema:
+    // `SELECT *` poderia devolver outra coisa se a tabela mudar no meio.
+    let linhas_db = {
+        let lista = nomes
+            .iter()
+            .map(|c| format!("\"{}\"", identificador(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut stmt = conexao
+            .prepare(&format!(
+                "SELECT {lista} FROM \"{}\"",
+                identificador(consulta)
+            ))
+            .map_err(|e| format!("o SQLite recusou a leitura da tabela: {e}"))?;
+        let lidas: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        if lidas != nomes {
+            return Err(format!(
+                "a tabela \"{consulta}\" devolveu {} colunas e o esquema mostrou {} — nada foi \
+                 gravado",
+                lidas.len(),
+                nomes.len()
+            ));
+        }
+        let mut linhas: Vec<Vec<Option<String>>> = Vec::new();
+        let varredura = stmt
+            .query_map([], |linha| {
+                (0..nomes.len())
+                    .map(|i| linha.get::<_, Value>(i).map(celula_sqlite))
+                    .collect::<rusqlite::Result<Vec<Option<String>>>>()
+            })
+            .map_err(|e| format!("o SQLite não devolveu as linhas: {e}"))?;
+        for linha in varredura {
+            let linha = linha.map_err(|e| format!("o SQLite não devolveu a linha: {e}"))?;
+            exigir_tamanho(linhas.len(), "a tabela")?;
+            linhas.push(linha);
+        }
+        linhas
+    };
+
+    let mut posicoes: HashMap<String, usize> = HashMap::with_capacity(linhas_db.len());
+    for (pos, db) in linhas_db.iter().enumerate() {
+        let chave = chave_celula(celula(db, chave_pos), chave_campo);
+        posicoes.entry(chave).or_insert(pos);
+    }
+
+    let tem_set = pares.iter().any(|&(_, coluna)| coluna != chave_pos);
+    let mut movimentos: Vec<Movimento> = Vec::new();
+    let (mut atualizadas, mut inseridas, mut removidas) = (0, 0, 0);
+    for linha in &fonte.linhas {
+        let chave = chave_de(&linha[chave_fonte], chave_campo.tipo);
+        match posicoes.get(&chave) {
+            Some(&pos) => {
+                let db = &linhas_db[pos];
+                // Só escreve quem mudou: contar linha que já estava igual como
+                // atualizada enche o resumo de escrita que não aconteceu.
+                let mudou = tem_set
+                    && pares.iter().any(|&(campo, coluna)| {
+                        ligar(&linha[campo], &colunas[coluna].tipo)
+                            != ligar_bruto(celula(db, coluna), &colunas[coluna].tipo)
+                    });
+                if !mudou {
+                    continue;
+                }
+                // A chave sai do `SET`: o `WHERE` já crava em qual linha a escrita cai.
+                let valores: Vec<Value> = pares
+                    .iter()
+                    .filter(|&&(_, coluna)| coluna != chave_pos)
+                    .map(|&(campo, coluna)| ligar(&linha[campo], &colunas[coluna].tipo))
+                    .collect();
+                movimentos.push(Movimento::Atualizar {
+                    chave: ligar_bruto(celula(db, chave_pos), &colunas[chave_pos].tipo),
+                    valores,
+                });
+                atualizadas += 1;
+            }
+            None => {
+                let valores: Vec<Value> = pares
+                    .iter()
+                    .map(|&(campo, coluna)| ligar(&linha[campo], &colunas[coluna].tipo))
+                    .collect();
+                movimentos.push(Movimento::Inserir { valores });
+                inseridas += 1;
+            }
+        }
+    }
+    for db in &linhas_db {
+        let chave = chave_celula(celula(db, chave_pos), chave_campo);
+        if chaves_fonte.contains_key(&chave) {
+            continue;
+        }
+        let bruto = celula(db, chave_pos);
+        movimentos.push(Movimento::Remover {
+            chave: ligar_bruto(bruto, &colunas[chave_pos].tipo),
+        });
+        removidas += 1;
+    }
+
+    let gravacao = Gravacao {
+        tabela: consulta.to_string(),
+        atualizadas,
+        inseridas,
+        removidas,
+    };
+    if ensaio || movimentos.is_empty() {
+        return Ok(gravacao);
+    }
+
+    let chave_sql = format!("\"{}\"", identificador(&nomes[chave_pos]));
+    let sql = Sql {
+        atualizar: tem_set.then(|| {
+            let set = pares
+                .iter()
+                .filter(|&&(_, coluna)| coluna != chave_pos)
+                .map(|&(_, coluna)| format!("\"{}\" = ?", identificador(&nomes[coluna])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "UPDATE \"{}\" SET {set} WHERE {chave_sql} = ?",
+                identificador(consulta)
+            )
+        }),
+        inserir: format!(
+            "INSERT INTO \"{}\" ({}) VALUES ({})",
+            identificador(consulta),
+            pares
+                .iter()
+                .map(|&(_, coluna)| format!("\"{}\"", identificador(&nomes[coluna])))
+                .collect::<Vec<_>>()
+                .join(", "),
+            vec!["?"; pares.len()].join(", ")
+        ),
+        remover: format!(
+            "DELETE FROM \"{}\" WHERE {chave_sql} = ?",
+            identificador(consulta)
+        ),
+    };
+
+    let tx = conexao
+        .transaction()
+        .map_err(|e| format!("não abri a transação: {e}"))?;
+    if let Err(erro) = aplicar(&tx, &sql, &movimentos) {
+        let _ = tx.rollback();
+        return Err(erro);
+    }
+    tx.commit()
+        .map_err(|e| format!("não fechei a transação: {e}"))?;
+    Ok(gravacao)
 }
 
 #[cfg(test)]
@@ -1010,5 +1520,239 @@ mod tests {
         assert_eq!(dados.valor(0, "qtd").unwrap().texto_exibicao(), "5");
         assert_eq!(dados.valor(0, "nota"), Some(&aether_core::DataValue::Vazio));
         assert_eq!(dados.valor(1, "nota").unwrap().texto_exibicao(), "segunda");
+    }
+
+    /// Um banco de teste com uma tabela de chave primária simples e duas linhas.
+    fn banco_de_teste() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let conexao = rusqlite::Connection::open(dir.path().join("loja.db")).unwrap();
+        conexao
+            .execute_batch(
+                "CREATE TABLE fornecedores (id INTEGER PRIMARY KEY, nome TEXT, prazo INTEGER, ativo TEXT);
+                 INSERT INTO fornecedores VALUES (1,'Ana',5,'true'),(2,'Beto',10,'false');",
+            )
+            .unwrap();
+        drop(conexao);
+        dir
+    }
+
+    fn origem_do_banco(dir: &tempfile::TempDir) -> String {
+        format!(
+            "sqlite:{}#fornecedores",
+            dir.path().join("loja.db").display()
+        )
+    }
+
+    /// O que a tabela tem depois da escrita, lida fora do Aether.
+    fn linhas_da_tabela(dir: &tempfile::TempDir) -> Vec<(i64, String, i64, String)> {
+        let conexao = rusqlite::Connection::open(dir.path().join("loja.db")).unwrap();
+        let mut stmt = conexao
+            .prepare("SELECT id, nome, prazo, ativo FROM fornecedores ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |linha| {
+            Ok((
+                linha.get::<_, i64>(0)?,
+                linha.get::<_, String>(1)?,
+                linha.get::<_, i64>(2)?,
+                linha.get::<_, String>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_escrita_atualiza_insere_e_remove_pela_chave() {
+        let dir = banco_de_teste();
+        let origem = origem_do_banco(&dir);
+        let mut fonte = fonte("fornecedores", &origem, dir.path()).unwrap();
+        // Ana ganha prazo, a linha do Beto sai da grade e entra uma terceira.
+        fonte.linhas[0][2] = aether_core::DataValue::Inteiro(7);
+        fonte.linhas.remove(1);
+        fonte.push_bruto(&["3", "Carla", "2", "true"]);
+
+        let gravacao = gravar(&origem, &fonte, dir.path()).unwrap();
+        assert_eq!(
+            gravacao,
+            Gravacao {
+                tabela: "fornecedores".into(),
+                atualizadas: 1,
+                inseridas: 1,
+                removidas: 1,
+            }
+        );
+        assert_eq!(
+            linhas_da_tabela(&dir),
+            vec![
+                (1, "Ana".into(), 7, "true".into()),
+                (3, "Carla".into(), 2, "true".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco() {
+        let dir = banco_de_teste();
+        let origem = origem_do_banco(&dir);
+        let mut fonte = fonte("fornecedores", &origem, dir.path()).unwrap();
+        fonte.linhas[0][2] = aether_core::DataValue::Inteiro(99);
+        fonte.linhas.remove(1);
+
+        let plano = ensaiar(&origem, &fonte, dir.path()).unwrap();
+        assert_eq!(
+            plano,
+            Gravacao {
+                tabela: "fornecedores".into(),
+                atualizadas: 1,
+                inseridas: 0,
+                removidas: 1,
+            }
+        );
+        // O banco continua como estava: ensaiar abre somente leitura.
+        assert_eq!(linhas_da_tabela(&dir)[0].2, 5);
+        assert_eq!(linhas_da_tabela(&dir).len(), 2);
+    }
+
+    #[test]
+    fn a_escrita_recusa_o_que_nao_e_tabela_inteira() {
+        let dir = banco_de_teste();
+        let arquivo = dir.path().join("loja.db");
+        let fonte = fonte("fornecedores", &origem_do_banco(&dir), dir.path()).unwrap();
+
+        // SELECT com filtro: a fonte é um recorte, e reconciliar o recorte apagaria o
+        // que o WHERE escondeu.
+        let consulta = format!(
+            "sqlite:{}#SELECT * FROM fornecedores WHERE id > 1",
+            arquivo.display()
+        );
+        let erro = gravar(&consulta, &fonte, dir.path()).unwrap_err();
+        assert!(erro.contains("consulta"), "{erro}");
+
+        let csv = dir.path().join("tabela.csv");
+        std::fs::write(&csv, "id,nome\n1,Ana\n").unwrap();
+        let erro = gravar(&format!("csv:{}", csv.display()), &fonte, dir.path()).unwrap_err();
+        assert!(erro.contains("só sqlite"), "{erro}");
+
+        let erro = gravar("https://servidor/fornecedores", &fonte, dir.path()).unwrap_err();
+        assert!(erro.contains("só sqlite"), "{erro}");
+        assert_eq!(linhas_da_tabela(&dir).len(), 2);
+    }
+
+    #[test]
+    fn a_escrita_recusa_tabela_sem_chave_e_com_chave_composta() {
+        let dir = tempfile::tempdir().unwrap();
+        let arquivo = dir.path().join("loja.db");
+        let conexao = rusqlite::Connection::open(&arquivo).unwrap();
+        conexao
+            .execute_batch(
+                "CREATE TABLE sem_chave (id INTEGER, nome TEXT);
+                 CREATE TABLE composta (a INTEGER, b INTEGER, corpo TEXT, PRIMARY KEY (a, b));
+                 INSERT INTO sem_chave VALUES (1,'Ana');
+                 INSERT INTO composta VALUES (1,2,'x');",
+            )
+            .unwrap();
+        drop(conexao);
+
+        let sem_chave = format!("sqlite:{}#sem_chave", arquivo.display());
+        let dados = fonte("sem_chave", &sem_chave, dir.path()).unwrap();
+        let erro = gravar(&sem_chave, &dados, dir.path()).unwrap_err();
+        assert!(erro.contains("chave primária"), "{erro}");
+
+        let composta = format!("sqlite:{}#composta", arquivo.display());
+        let dados = fonte("composta", &composta, dir.path()).unwrap();
+        let erro = gravar(&composta, &dados, dir.path()).unwrap_err();
+        assert!(erro.contains("chave composta"), "{erro}");
+    }
+
+    #[test]
+    fn a_escrita_recusa_coluna_e_chave_que_a_fonte_nao_tem() {
+        let dir = banco_de_teste();
+        let origem = origem_do_banco(&dir);
+
+        // Campo que a tabela não tem.
+        let mut dados = fonte("fornecedores", &origem, dir.path()).unwrap();
+        dados.campos.push(aether_core::DataField {
+            nome: "saldo".into(),
+            tipo: aether_core::FieldType::Decimal,
+        });
+        for linha in &mut dados.linhas {
+            linha.push(aether_core::DataValue::Vazio);
+        }
+        let erro = gravar(&origem, &dados, dir.path()).unwrap_err();
+        assert!(erro.contains("saldo"), "{erro}");
+
+        // A chave fora da fonte: sem ela não há o que reconciliar.
+        let mut dados = fonte("fornecedores", &origem, dir.path()).unwrap();
+        dados.campos.remove(0);
+        for linha in &mut dados.linhas {
+            linha.remove(0);
+        }
+        let erro = gravar(&origem, &dados, dir.path()).unwrap_err();
+        assert!(erro.contains("chave"), "{erro}");
+        assert_eq!(linhas_da_tabela(&dir).len(), 2);
+    }
+
+    #[test]
+    fn a_linha_sem_chave_recusa_em_vez_de_apagar_a_tabela() {
+        let dir = banco_de_teste();
+        let origem = origem_do_banco(&dir);
+        let mut fonte = fonte("fornecedores", &origem, dir.path()).unwrap();
+        fonte.linhas[0][0] = aether_core::DataValue::Vazio;
+
+        let erro = gravar(&origem, &fonte, dir.path()).unwrap_err();
+        assert!(erro.contains("chave"), "{erro}");
+        assert_eq!(linhas_da_tabela(&dir).len(), 2);
+    }
+
+    #[test]
+    fn o_valor_com_aspas_e_ponto_e_vira_dado_e_nao_sql() {
+        let dir = banco_de_teste();
+        let origem = origem_do_banco(&dir);
+        let mut fonte = fonte("fornecedores", &origem, dir.path()).unwrap();
+        fonte.linhas[0][1] =
+            aether_core::DataValue::Texto("O'Brien'; DROP TABLE fornecedores; --".into());
+
+        gravar(&origem, &fonte, dir.path()).unwrap();
+        assert_eq!(
+            linhas_da_tabela(&dir)[0].1,
+            "O'Brien'; DROP TABLE fornecedores; --"
+        );
+    }
+
+    #[test]
+    fn a_chave_casa_com_o_valor_guardado_de_outro_jeito() {
+        let dir = tempfile::tempdir().unwrap();
+        let arquivo = dir.path().join("notas.db");
+        let conexao = rusqlite::Connection::open(&arquivo).unwrap();
+        // `codigo` é TEXT na tabela: a fonte lê "1"/"2" e chuta inteiro, e a chave
+        // precisa casar mesmo assim — senão toda linha viraria insert.
+        conexao
+            .execute_batch(
+                "CREATE TABLE notas (codigo TEXT PRIMARY KEY, corpo TEXT);
+                 INSERT INTO notas VALUES ('1','primeira'),('2','segunda');",
+            )
+            .unwrap();
+        drop(conexao);
+        let origem = format!("sqlite:{}#notas", arquivo.display());
+        let mut fonte = fonte("notas", &origem, dir.path()).unwrap();
+        assert_eq!(fonte.campos[0].tipo, aether_core::FieldType::Inteiro);
+        fonte.linhas[0][1] = aether_core::DataValue::Texto("editada".into());
+
+        let gravacao = gravar(&origem, &fonte, dir.path()).unwrap();
+        assert_eq!(gravacao.atualizadas, 1, "só a linha editada é escrita");
+        assert_eq!(gravacao.inseridas, 0);
+        assert_eq!(gravacao.removidas, 0);
+
+        let conexao = rusqlite::Connection::open(&arquivo).unwrap();
+        let mut stmt = conexao
+            .prepare("SELECT corpo FROM notas ORDER BY codigo")
+            .unwrap();
+        let corpos = stmt
+            .query_map([], |linha| linha.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(corpos, vec!["editada".to_string(), "segunda".to_string()]);
     }
 }
