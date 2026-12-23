@@ -1909,5 +1909,18 @@ mod tests {
         // A célula vazia do arquivo não vira a string "None": é célula vazia.
         let vazios = fonte("vazios", &format!("odbc:{conexao}#vazios.csv"), dir.path()).unwrap();
         assert_eq!(vazios.linhas[0][1], DataValue::Vazio);
+        // Célula acima do teto para a leitura em vez de entregar dado cortado.
+        std::fs::write(
+            dir.path().join("grandes.csv"),
+            format!("id,corpo\n1,{}\n", "x".repeat(ODBC_TETO_CELULA + 500)),
+        )
+        .unwrap();
+        let erro = fonte(
+            "grandes",
+            &format!("odbc:{conexao}#grandes.csv"),
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(erro.contains("passou de"), "{erro}");
     }
 }
