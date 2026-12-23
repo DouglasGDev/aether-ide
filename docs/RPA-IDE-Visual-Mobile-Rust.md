@@ -1311,9 +1311,100 @@ zerar a rolagem cai um, a altura sem o corte da janela cai três, a cena só de 
 `agir` pelo teto cai um e o ponto da sonda sem recorte cai um. A conferência na janela nativa continua
 pendente de a tela estar livre.
 
-**Fica para a Fase 34.** Acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
-(Android/iOS), escrita de volta em SQLite/REST, layout responsivo por flex, `onLongPress` no desktop e a
-conferência na janela nativa das fases 30 a 33.
+### Fase 34 — Escrita de volta na tabela SQLite
+
+**O que era.** "Gravar na origem" existia só para CSV: o aperto no botão passava a grade por cima do
+arquivo com escrita temporária + `rename`. SQLite e REST recusavam com nome próprio, e a recusa do
+SQLite era honesta — nada no `DataSource`, no `DataField` ou no `Conector` diz qual coluna é a chave de
+uma linha. Sem chave não há reconciliação: gravar sem ela produziria **cópia**, não edição, porque cada
+linha da fonte viraria um `INSERT` por cima do que já está na tabela.
+
+**O que foi feito.**
+
+1. `aether_data::gravar(origem, fonte, base)` e `aether_data::ensaiar(origem, fonte, base)`, devolvendo
+   `Gravacao { tabela, atualizadas, inseridas, removidas }`. A identidade da linha vem de
+   `PRAGMA table_info("<tabela>")`: exatamente uma coluna com `pk > 0`. Zero chave e chave composta são
+   recusadas com nome próprio — a recusa é o resultado certo, não limite do formato.
+2. Só tabela inteira recebe escrita. `sqlite:arquivo.db#SELECT * FROM pedidos WHERE id > 1` é um
+   recorte, e reconciliar o recorte contra o mundo apagaria tudo que o `WHERE` esconde; a recusa sai
+   antes de abrir o banco, por `consulta.contains(char::is_whitespace)`.
+3. Chave canônica dos dois lados. `chave_de(valor, tipo)` desenha a chave pelo `FieldType` do campo da
+   fonte e `chave_celula(bruto, campo)` passa a célula do banco por `DataValue::analisar` antes — assim
+   `1`, `"1"` e `true` caem na mesma chave mesmo quando a tabela guarda `TEXT` e a fonte infere
+   `Inteiro`. `afinidade(tipo_db)` liga o valor pelo tipo da coluna (`INT` → `Integer`,
+   `REAL`/`FLOA`/`DOUB` → `Real`, o resto → `Text`) e `ligar_bruto` leva o valor **cru** do banco no
+   `WHERE`, para o `UPDATE`/`DELETE` casar de verdade em vez de procurar pelo valor que a fonte chutou.
+4. Ensaio e gravação separados. `ensaiar` abre `SQLITE_OPEN_READ_ONLY` e devolve as contagens sem
+   escrever; `gravar` abre `READ_WRITE` e aplica `UPDATE`, `INSERT` e `DELETE` numa única transação, com
+   `tx.commit()` no fim e `rollback` no erro. Os três comandos saem de `PRAGMA`/`sqlite_master` com o
+   nome da coluna entre aspas duplas (`identificador`), nunca com texto de autor.
+5. Só se escreve quem mudou. A linha cuja chave já existe na tabela é comparada coluna a coluna
+   (`ligar(&linha[campo], tipo) != ligar_bruto(celula(db, coluna), tipo)`) e a igual é pulada — contar
+   como atualizada o que já estava igual enche o resumo de escrita que não aconteceu. A chave sai do
+   `SET`: o `WHERE` já crava em qual linha a escrita cai.
+6. Todo valor é parâmetro ligado, nunca texto interpolado. `o_valor_com_aspas_e_ponto_e_vira_dado_e_nao_sql`
+   grava `O'Brien'; DROP TABLE fornecedores; --` e lê de volta a string inteira com a tabela viva.
+7. O CSV ficou byte a byte como estava: o caminho antigo saiu do `match` e virou `gravar_csv`, com a
+   mesma comparação de cabeçalho, a mesma escrita temporário + `rename` e o mesmo `fonte_estampa`. O
+   REST continua recusando com `"https: é GET — o Aether nunca escreve na API"`.
+8. No IDE o botão **Gravar na origem** ganhou cinco braços — CSV ligado; tabela SQLite nua ligado com a
+   dica da reconciliação; SQLite com `SELECT` desligado; REST desligado; origem ilegível desligado — e
+   `gravar_na_origem` virou despachante (`gravar_csv` / `ensaiar_gravacao` / a recusa do `Http`). A
+   confirmação de remoção reusa a moldura do `confirm_new`: `confirm_gravar` guarda
+   `(fonte, origem, plano)`, `draw_confirm_gravar` mostra o que o ensaio contou e avisa que remover não
+   tem desfazer, e o atalho de teclado fica barrado enquanto a moldura está aberta.
+
+Onze testes novos provam o gesto. No `aether-data`:
+`a_escrita_atualiza_insere_e_remove_pela_chave`,
+`o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco`,
+`a_escrita_recusa_o_que_nao_e_tabela_inteira`,
+`a_escrita_recusa_tabela_sem_chave_e_com_chave_composta`,
+`a_escrita_recusa_coluna_e_chave_que_a_fonte_nao_tem`,
+`a_linha_sem_chave_recusa_em_vez_de_apagar_a_tabela`,
+`o_valor_com_aspas_e_ponto_e_vira_dado_e_nao_sql` e
+`a_chave_casa_com_o_valor_guardado_de_outro_jeito`. No IDE:
+`gravar_recusa_o_que_nao_e_tabela_inteira` (no lugar de `gravar_recusa_sqlite_e_https`),
+`gravar_na_tabela_que_ja_esta_igual_diz_que_nada_mudou` e
+`gravar_na_tabela_com_remocao_pede_confirmacao_e_grava` — este último asserta que a moldura abriu, que
+`data_feed` ficou `None`, que a tabela continua com duas linhas e só depois do `gravar_confirmada()`
+fica com uma. O `rusqlite` entrou como `dev-dependency` do `aether-ide` com as mesmas `features` do
+`aether-data`, para o cargo unificar e não compilar o SQLite duas vezes.
+
+**Onde o plano desviou.** Três coisas. (a) O REST **não** ganhou escrita e vai continuar recusando: um
+IDE que adivinha `POST`/`PUT`/`PATCH` de uma API alheia quebra o mundo externo do autor, e a semântica
+de escrita tem de ser declarada no manifesto, não inferida de um `GET`. (b) Commitar o verde antes de
+mutar não bastou — as duas melhorias que saíram das mutações (a asserção discriminante e um erro de
+digitação no comentário de `gravar`) foram feitas **depois** do commit, e o `git checkout --` de
+restauração levou as duas embora; tiveram de ser refeitas à mão. A regra ficou: o que nasce da mutação
+entra em commit antes da mutação seguinte. (c) A asserção `erro.contains("chave primária")` passava com
+as duas recusas trocadas de lugar, porque a mensagem da chave composta também diz "chave primária"
+("…o Aether só grava em tabela com uma chave primária"); a mutação `chave >= 0` só morde no teste que a
+nomeia depois de ela pedir `não tem chave primária`. O clippy pediu duas trocas miúdas no caminho novo:
+`needless_lifetimes` em `celula` e `needless_borrows_for_generic_args` no parâmetro do `DELETE`.
+
+**Entregável.** `aether-data` (`gravar`, `ensaiar`, `Gravacao`, `reconciliar` e os helpers de chave,
+afinidade e ligação) e `aether-ide` (despachante do botão, `confirm_gravar`, `draw_confirm_gravar` e a
+dica por braço). Nenhum `codegen` nem manifesto mudou: o app gerado continua só de leitura, e a escrita
+é aperto no IDE, sobre a tabela. Nenhuma escrita tocou `examples/loja/dados/loja.db` nem endpoint
+real — todos os fixtures morrem em diretório temporário. Suites verdes: core 137, data 28, codegen 28
+(+1 ignorado), IDE 73, runtime 117, designer 11, inspector 6, widgets 15; a sonda passa nos dois
+exemplos (`loja.aetherproj` com 0 achados nas 10 ações) e os dois `examples/*_app` foram regenerados.
+
+**Nível de risco: Alto.** É a primeira fase que escreve no mundo externo do autor. O que segura o risco:
+a identidade só com chave primária única, tabela inteira ou nada, ensaio em `READ_ONLY` antes de
+qualquer escrita, confirmação quando há remoção, uma transação só com `rollback`, todo valor ligado
+como parâmetro e a recusa nomeada do que não é tabela. Quatro mutações provaram-se uma a uma, cada uma
+morta por teste nomeado: escrever quem já estava igual cai três (`a_chave_casa_com_o_valor_guardado_de_outro_jeito`
+e as duas do IDE de gravação), soltar a recusa de consulta cai duas (`a_escrita_recusa_o_que_nao_e_tabela_inteira`
+e `gravar_recusa_o_que_nao_e_tabela_inteira`), toda coluna virar chave cai quatro
+(`a_escrita_recusa_tabela_sem_chave_e_com_chave_composta`, `a_escrita_atualiza_insere_e_remove_pela_chave`,
+`o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco` e
+`a_escrita_recusa_coluna_e_chave_que_a_fonte_nao_tem`) e apagar quem a fonte também tem cai quatro
+(`o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco`, `a_chave_casa_com_o_valor_guardado_de_outro_jeito`,
+`a_escrita_atualiza_insere_e_remove_pela_chave` e `o_valor_com_aspas_e_ponto_e_vira_dado_e_nao_sql`).
+Fica para a Fase 35: acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
+(Android/iOS), layout responsivo por flex, `onLongPress` no desktop, escrita de volta em REST com a
+operação declarada no manifesto e a conferência na janela nativa das fases 30 a 34.
 
 ## 6. Matriz de Risco e Realismo
 
