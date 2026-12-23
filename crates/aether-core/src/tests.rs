@@ -1023,6 +1023,170 @@ fn a_ordem_do_tab_e_a_pintura_sem_quem_nao_recebe_foco() {
     );
 }
 
+fn com_ordem(mut node: ComponentNode, ordem: i32) -> ComponentNode {
+    node.layout.tab_order = Some(ordem);
+    node
+}
+
+fn nomes_da_ordem(raiz: &ComponentNode) -> Vec<String> {
+    ordem_de_tab(raiz)
+        .iter()
+        .filter_map(|id| raiz.find(*id))
+        .map(|n| n.name.clone().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn o_tab_order_autoral_muda_a_casa_entre_irmaos() {
+    let raiz = no(ComponentType::Container, "Tela1")
+        .with_child(no(ComponentType::Button, "Salvar"))
+        .with_child(no(ComponentType::TextInput, "Cliente_campo"))
+        .with_child(com_ordem(no(ComponentType::Button, "Cancelar"), 0));
+    // "Cancelar" foi desenhado por último e escreveu a casa zero: passa na frente de quem
+    // estava lá por acaso, como no Delphi quando se mexe no TabOrder da Object Inspector.
+    assert_eq!(
+        nomes_da_ordem(&raiz),
+        vec!["Cancelar", "Salvar", "Cliente_campo"]
+    );
+    let alvo = raiz.children[2].id;
+    assert_eq!(
+        casa_na_tela(&raiz, raiz.find(alvo).unwrap()),
+        Some(1),
+        "a prancheta numera pela casa escrita, não pela de pintura"
+    );
+}
+
+#[test]
+fn o_tab_order_para_dentro_da_caixa_como_no_delphi() {
+    let dentro = no(ComponentType::Container, "Caixa")
+        .with_child(no(ComponentType::Button, "Sim"))
+        .with_child(com_ordem(no(ComponentType::Button, "Nao"), 0))
+        .with_child(com_ordem(no(ComponentType::Button, "Talvez"), 1));
+    let raiz = no(ComponentType::Container, "Tela1")
+        .with_child(com_ordem(no(ComponentType::Button, "Fechar"), 9))
+        .with_child(dentro);
+    // O número é a casa entre irmãos, e o container atravessa com os filhos dele: "Fechar" foi
+    // para o fim da tela (9 contra a casa 1 da caixa), e dentro da caixa os três se reordenam
+    // sozinhos — o número de fora não manda nos de dentro.
+    assert_eq!(
+        nomes_da_ordem(&raiz),
+        vec!["Nao", "Sim", "Talvez", "Fechar"]
+    );
+}
+
+#[test]
+fn tab_order_repetido_e_deterministico() {
+    let raiz = no(ComponentType::Container, "Tela1")
+        .with_child(com_ordem(no(ComponentType::Button, "Primeiro"), 3))
+        .with_child(com_ordem(no(ComponentType::Button, "Segundo"), 3));
+    assert_eq!(
+        nomes_da_ordem(&raiz),
+        vec!["Primeiro", "Segundo"],
+        "número igual não inverte a tela: desempata pela pintura"
+    );
+    let espelhado = no(ComponentType::Container, "Tela1")
+        .with_child(com_ordem(no(ComponentType::Button, "Segundo"), 3))
+        .with_child(com_ordem(no(ComponentType::Button, "Primeiro"), 3));
+    assert_eq!(
+        nomes_da_ordem(&espelhado),
+        vec!["Segundo", "Primeiro"],
+        "a mesma escrita em ordem de pintura inversa visita em ordem de pintura inversa"
+    );
+}
+
+#[test]
+fn o_autor_passa_na_frente_de_quem_soa_estava_na_casa() {
+    // Casa 0 escrita contra a casa 0 automática do primeiro filho.
+    assert_eq!(
+        ordem_por_tab_order(&[None, Some(0)]),
+        vec![1, 0],
+        "quem escreveu o número pediu aquela casa"
+    );
+    assert_eq!(
+        ordem_por_tab_order(&[None, None, None]),
+        vec![0, 1, 2],
+        "sem nenhum número escrito, a ordem é a de pintura"
+    );
+    assert_eq!(
+        ordem_por_tab_order(&[None, Some(7), None]),
+        vec![0, 2, 1],
+        "número maior que o número de irmãos vai para o fim"
+    );
+}
+
+#[test]
+fn o_rotulo_empresta_a_fala_na_ordem_escrita() {
+    let mut raiz = no(ComponentType::Container, "Tela1")
+        .with_child(no(ComponentType::TextInput, "Campo1"))
+        .with_child(
+            no(ComponentType::Text, "Titulo1")
+                .with_property("text", PropertyValue::String("Cliente".into())),
+        );
+    // Desenhado depois do campo, o rótulo não empresta nada: quem não vê a tela ouve o nome
+    // interno, e é exatamente o aviso que a auditoria dá.
+    assert_eq!(
+        nomes_acessiveis(&raiz)
+            .get(&raiz.children[0].id)
+            .map(String::as_str),
+        Some("Campo1")
+    );
+    // O autor escreveu TabOrder 0 no rótulo — ele passa a vir antes no Tab, e passa a emprestar.
+    raiz.children[1].layout.tab_order = Some(0);
+    assert_eq!(
+        nomes_acessiveis(&raiz)
+            .get(&raiz.children[0].id)
+            .map(String::as_str),
+        Some("Cliente"),
+        "a fala emprestada acompanha a ordem escrita, não a de pintura"
+    );
+}
+
+#[test]
+fn o_tab_order_nao_suja_o_documento_de_quem_nao_escreveu() {
+    let mut doc = DesignDocument::new("Pedido");
+    doc.root.children.push(no(ComponentType::Button, "Salvar"));
+    let gravado = doc.to_ron().unwrap();
+    assert!(
+        !gravado.contains("tab_order"),
+        "documento intocado continua byte a byte o mesmo: {gravado}"
+    );
+    doc.root.children[0].layout.tab_order = Some(2);
+    let recarregado = DesignDocument::from_ron(&doc.to_ron().unwrap()).unwrap();
+    assert_eq!(recarregado.root.children[0].layout.tab_order, Some(2));
+}
+
+#[test]
+fn a_auditoria_ava_o_tab_order_repetido_na_caixa() {
+    let mut doc = DesignDocument::new("Pedido");
+    doc.root.name = Some("Tela1".into());
+    doc.root
+        .children
+        .push(com_ordem(no(ComponentType::Button, "Salvar"), 1));
+    doc.root
+        .children
+        .push(com_ordem(no(ComponentType::Button, "Cancelar"), 1));
+    let rel = crate::auditoria::auditar(&doc);
+    let achado = rel
+        .achados
+        .iter()
+        .find(|a| a.codigo == "tab-order-duplicado")
+        .expect("dois irmãos com o mesmo número têm de ser ditos");
+    assert_eq!(achado.componente, "Tela1");
+    assert!(
+        achado.descricao.contains("Cancelar") && achado.descricao.contains("Salvar"),
+        "{}",
+        achado.descricao
+    );
+    // Numerados um a um, o mesmo par não tem nada a dizer.
+    doc.root.children[1].layout.tab_order = Some(2);
+    assert!(
+        !crate::auditoria::auditar(&doc)
+            .achados
+            .iter()
+            .any(|a| a.codigo == "tab-order-duplicado")
+    );
+}
+
 #[test]
 fn cada_tipo_tem_papel_e_a_voz_dele() {
     assert_eq!(

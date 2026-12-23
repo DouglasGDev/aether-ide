@@ -427,6 +427,20 @@ fn varrer(
         });
     }
 
+    for (numero, nomes) in crate::tab_orders_duplicados(node) {
+        rel.achados.push(Achado {
+            gravidade: Gravidade::Aviso,
+            codigo: "tab-order-duplicado",
+            tela: doc.name.clone(),
+            componente: nome.clone(),
+            descricao: format!(
+                "{} têm TabOrder {numero} nesta caixa: o Tab passa por eles na ordem em que \
+                 foram desenhados, então escreva números diferentes se a ordem importa",
+                nomes.join(", ")
+            ),
+        });
+    }
+
     for child in &node.children {
         varrer(doc, child, resolver, projeto, fundo, falas, rel);
     }

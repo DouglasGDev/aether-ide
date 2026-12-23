@@ -27,6 +27,12 @@ pub struct LayoutConstraints {
     /// Zero por padrão: o item fica do tamanho que o próprio `width`/`height` dá.
     #[serde(default)]
     pub flex_grow: f32,
+    /// O `TabOrder` do Delphi: a casa deste componente entre os irmãos na ordem do Tab.
+    /// `None` é o caso normal — o componente fica onde foi desenhado. Mora no layout porque
+    /// é por aqui que o `Widget` do runtime já recebe o desenho do `.aether`: um campo, uma
+    /// cópia, e a prancheta, o teclado e o leitor de tela andam pela mesma ordem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_order: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -166,6 +172,7 @@ impl Default for LayoutConstraints {
             align_items: AlignItems::default(),
             gap: 0.0,
             flex_grow: 0.0,
+            tab_order: None,
         }
     }
 }

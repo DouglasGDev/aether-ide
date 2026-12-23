@@ -274,9 +274,39 @@ pub fn casa_na_tela(root: &ComponentNode, alvo: &ComponentNode) -> Option<usize>
         .map(|casa| casa + 1)
 }
 
+/// A ordem dos irmãos no Tab, dada a chave de cada um. É a regra do `TabOrder` do Delphi: o
+/// número escrito é a casa que o componente ocupa, e quem não escreveu nada fica onde foi
+/// desenhado — a chave de quem não tem número é a própria posição de pintura, então um
+/// documento intocado não muda de ordem e um `TabOrder` 0 vai para a frente.
+///
+/// Empate (número repetido, ou o 0 escrito contra o 0 automático) resolve assim: primeiro quem
+/// tem número, depois pela ordem de pintura. O autor pediu aquela casa; o outro só estava lá.
+pub fn ordem_por_tab_order(chaves: &[Option<i32>]) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..chaves.len()).collect();
+    out.sort_by_key(|casa| {
+        (
+            chaves[*casa].unwrap_or(*casa as i32),
+            chaves[*casa].is_none(),
+            *casa,
+        )
+    });
+    out
+}
+
+/// Os filhos de um nó na ordem em que o Tab os visita. Os filhos de quem o Tab não visita
+/// continuam no percurso: o Tab entra no container e anda dentro dele, como no Delphi.
+fn filhos_na_ordem_do_tab(node: &ComponentNode) -> Vec<&ComponentNode> {
+    let chaves: Vec<Option<i32>> = node.children.iter().map(|f| f.layout.tab_order).collect();
+    ordem_por_tab_order(&chaves)
+        .into_iter()
+        .map(|casa| &node.children[casa])
+        .collect()
+}
+
 /// A ordem do Tab sobre a árvore: pré-ordem, que é a ordem de pintura, pulando o que não
 /// recebe foco e o que está invisível. É o `Tab 1..=n` que a prancheta pinta, o caminho que
-/// o teclado do app percorre e a ordem dos filhos na árvore de acessibilidade.
+/// o teclado do app percorre e a ordem dos filhos na árvore de acessibilidade. Entre irmãos,
+/// manda o `TabOrder` escrito pelo autor — ver [`ordem_por_tab_order`].
 pub fn ordem_de_tab(root: &ComponentNode) -> Vec<ComponentId> {
     let mut out = Vec::new();
     collect_ordem(root, &mut out);
@@ -287,12 +317,13 @@ fn collect_ordem(node: &ComponentNode, out: &mut Vec<ComponentId>) {
     if node.visible && focavel_por_tab(&node.component_type) {
         out.push(node.id);
     }
-    for child in &node.children {
+    for child in filhos_na_ordem_do_tab(node) {
         collect_ordem(child, out);
     }
 }
 
-/// O nome de todos os nós do documento, já com o rótulo emprestado de quem vem antes no Tab.
+/// O nome de todos os nós do documento, já com o rótulo emprestado de quem vem antes no Tab
+/// — e "antes no Tab" é a ordem que o autor escreveu, não a ordem em que a peça foi desenhada.
 /// É a conta que o inspetor, a prancheta e a auditoria consultam. O runtime refaz a mesma
 /// precedência sobre os widgets vivos porque lá o texto digitado mudou de dono.
 pub fn nomes_acessiveis(root: &ComponentNode) -> HashMap<ComponentId, String> {
@@ -328,7 +359,32 @@ fn recolher(
     {
         *anterior = legenda;
     }
-    for child in &node.children {
+    for child in filhos_na_ordem_do_tab(node) {
         recolher(child, anterior, out);
     }
+}
+
+/// Os irmãos que têm `TabOrder` repetido no mesmo container. O Delphi aceita e desempata pela
+/// criação; aqui o desempate é a ordem de pintura, então nada quebra — mas dois campos com o
+/// mesmo número quase sempre significam que o autor escreveu um a menos.
+pub fn tab_orders_duplicados(node: &ComponentNode) -> Vec<(i32, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut vistos: HashMap<i32, Vec<String>> = HashMap::new();
+    for child in &node.children {
+        if let Some(ordem) = child.layout.tab_order {
+            vistos.entry(ordem).or_default().push(
+                child
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("#{}", child.id.0)),
+            );
+        }
+    }
+    for (ordem, nomes) in vistos {
+        if nomes.len() > 1 {
+            out.push((ordem, nomes));
+        }
+    }
+    out.sort_by_key(|(ordem, _)| *ordem);
+    out
 }
