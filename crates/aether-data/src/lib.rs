@@ -507,7 +507,7 @@ pub struct Gravacao {
 /// com `WHERE` a fonte é um recorte do mundo, e reconciliar o recorte contra o mundo
 /// apagaria tudo que o `WHERE` escondeu.
 ///
-/// A linha éachada pela chave primária da tabela. Sem chave — ou com chave composta —
+/// A linha é encontrada pela chave primária da tabela. Sem chave — ou com chave composta —
 /// o Aether não tem como saber qual linha é qual, e gravar produziria cópia em vez de
 /// edição: a recusa é o resultado certo, não limite do formato.
 ///
@@ -1657,7 +1657,7 @@ mod tests {
         let sem_chave = format!("sqlite:{}#sem_chave", arquivo.display());
         let dados = fonte("sem_chave", &sem_chave, dir.path()).unwrap();
         let erro = gravar(&sem_chave, &dados, dir.path()).unwrap_err();
-        assert!(erro.contains("chave primária"), "{erro}");
+        assert!(erro.contains("não tem chave primária"), "{erro}");
 
         let composta = format!("sqlite:{}#composta", arquivo.display());
         let dados = fonte("composta", &composta, dir.path()).unwrap();
