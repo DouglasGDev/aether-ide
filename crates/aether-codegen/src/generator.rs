@@ -120,6 +120,9 @@ fn write_widget(
             .join(", ");
         out.push_str(&format!("{inner}.classes(&[{list}])\n"));
     }
+    if let Some(nome) = &node.accessible_name {
+        out.push_str(&format!("{inner}.accessible_name({})\n", rust_string(nome)));
+    }
     write_properties(node, &inner, out);
     if !node.visible {
         out.push_str(&format!("{inner}.enabled(false)\n"));
@@ -1999,6 +2002,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let ui = ui_source(&sample_doc());
         assert!(!ui.contains(".layout("), "{ui}");
         assert!(!ui.contains("LayoutConstraints"), "{ui}");
+        assert!(!ui.contains(".accessible_name("), "{ui}");
     }
 
     /// Propriedade de container só se escreve quando o container é flex; propriedade de
@@ -2307,5 +2311,27 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let group_id = plain.root.children[0].id;
         assert_eq!(default_event_handler(&plain, group_id), None);
         assert!(handlers_source(&doc).contains("pub fn botao_1_on_click(app: &mut App) {"));
+    }
+
+    /// O nome que o autor escreveu no inspetor é o que o leitor fala — e só ele ganha a
+    /// linha: um app sem nome escrito gera o mesmo `ui.rs` de antes.
+    #[test]
+    fn o_nome_acessivel_vai_para_o_widget_so_quem_tem() {
+        let mut doc = DesignDocument::new("Tela");
+        let mut ok = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        ok.accessible_name = Some("Confirmar o pedido".into());
+        let mut sem = ComponentNode::new(ComponentType::Button).with_name("Cancelar");
+        sem.layout.width = Dimension::Px(80.0);
+        sem.layout.height = Dimension::Px(30.0);
+        ok.layout.width = Dimension::Px(80.0);
+        ok.layout.height = Dimension::Px(30.0);
+        doc.root.children.push(ok);
+        doc.root.children.push(sem);
+        let ui = ui_source(&doc);
+        assert!(
+            ui.contains(r#".accessible_name("Confirmar o pedido")"#),
+            "{ui}"
+        );
+        assert_eq!(ui.matches(".accessible_name(").count(), 1, "{ui}");
     }
 }

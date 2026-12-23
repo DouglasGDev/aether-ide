@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use glyphon::{
@@ -268,6 +269,12 @@ pub struct Runner {
     ctrl: bool,
     clipboard: Option<arboard::Clipboard>,
     last_position: PhysicalPosition<f64>,
+    /// A ponte com o leitor de tela: recebe os eventos da janela, entrega a árvore que o
+    /// `a11y` monta e só trabalha quando há alguém ouvindo.
+    a11y: accesskit_winit::Adapter,
+    /// O leitor acabou de pedir a árvore? É o que faz o laço publicá-la na hora, em vez de
+    /// esperar o próximo quadro de um app parado.
+    pede_arvore: Arc<AtomicBool>,
     // Última: o surface do wgpu mantém o próprio handle da janela e precisa
     // ser derrubado antes dela.
     window: Arc<Window>,
@@ -288,6 +295,18 @@ impl Runner {
             // A tela já nasce mostrando o registro atual da fonte, não o texto do design.
             app.aplicar_ligacoes(&root);
         }
+        let pede_arvore = Arc::new(AtomicBool::new(false));
+        let ponte = Ponte {
+            pede: pede_arvore.clone(),
+        };
+        // A janela ainda está invisível: é antes dela aparecer que a plataforma registra a
+        // árvore acessível, senão o leitor nunca vê esta janela.
+        let a11y = accesskit_winit::Adapter::with_direct_handlers(
+            &window,
+            ponte.clone(),
+            ponte.clone(),
+            ponte,
+        );
         Self {
             root,
             app,
@@ -299,6 +318,8 @@ impl Runner {
             ctrl: false,
             clipboard: None,
             last_position: PhysicalPosition::new(0.0, 0.0),
+            a11y,
+            pede_arvore,
             window,
         }
     }
@@ -1044,7 +1065,57 @@ impl Runner {
         gpu.queue.submit(Some(encoder.finish()));
         gpu.queue.present(frame);
         gpu.atlas.trim();
+        let (_raw, _pais, rects) = self.rects();
+        self.publicar_fala(&rects);
     }
+
+    /// Entrega a árvore da tela ao leitor de tela. `update_if_active` é a porta: sem
+    /// alguém ouvindo, o closure não roda e a tela custa o quadro de sempre.
+    fn publicar_fala(&mut self, rects: &[RectF]) {
+        let titulo = self.window.title();
+        let foco = self.inter.focused;
+        let Self {
+            a11y, root, app, ..
+        } = self;
+        a11y.update_if_active(|| crate::a11y::arvore(&titulo, root, rects, app, foco));
+    }
+
+    /// O caminho do AccessKit: cada evento do sistema passa pela ponte — é por ali que a
+    /// plataforma pergunta pela árvore — e um pedido novo publica na hora, no mesmo recado.
+    fn falar_evento(&mut self, event: &WindowEvent) {
+        let window = self.window.clone();
+        self.a11y.process_event(&window, event);
+        if self.pede_arvore.swap(false, Ordering::Relaxed) {
+            let (_raw, _pais, rects) = self.rects();
+            self.publicar_fala(&rects);
+            self.window.request_redraw();
+        }
+    }
+}
+
+/// O que o adapter chama quando um leitor de tela acorda. A árvore nasce da tela pintada,
+/// então não há nada guardado aqui: o pedido vira um flag para o laço publicar no recado a
+/// caminho, e os pedidos de ação não têm efeito — quem age é o teclado do próprio app.
+#[derive(Clone)]
+struct Ponte {
+    pede: Arc<AtomicBool>,
+}
+
+impl accesskit::ActivationHandler for Ponte {
+    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+        self.pede.store(true, Ordering::Relaxed);
+        None
+    }
+}
+
+impl accesskit::ActionHandler for Ponte {
+    /// Nenhum pedido de ação tem efeito daqui: apertar um botão é o teclado e o mouse do
+    /// app fazerem, não a árvore. Um dia o `SetFocus` move o foco do runtime.
+    fn do_action(&mut self, _pedido: accesskit::ActionRequest) {}
+}
+
+impl accesskit::DeactivationHandler for Ponte {
+    fn deactivate_accessibility(&mut self) {}
 }
 
 struct Application {
@@ -1122,6 +1193,7 @@ fn abrir_janela(app: &mut Application, event_loop: &ActiveEventLoop) {
             .expect("a tela inicial está no registro"),
     };
     let attributes = Window::default_attributes()
+        .with_visible(false)
         .with_title(app.title.clone())
         .with_inner_size(Size::Logical(LogicalSize::new(
             root.width.max(240.0) as f64,
@@ -1130,10 +1202,11 @@ fn abrir_janela(app: &mut Application, event_loop: &ActiveEventLoop) {
     let window = Arc::new(event_loop.create_window(attributes).expect("janela winit"));
     app.runner = Some(Runner::new(
         root,
-        window,
+        window.clone(),
         router,
         std::mem::take(&mut app.fontes),
     ));
+    window.set_visible(true);
 }
 
 /// O que a janela faz com cada evento do sistema.
@@ -1141,6 +1214,7 @@ fn atender_evento(app: &mut Application, event_loop: &ActiveEventLoop, event: Wi
     let Some(runner) = app.runner.as_mut() else {
         return;
     };
+    runner.falar_evento(&event);
     match event {
         WindowEvent::CloseRequested => event_loop.exit(),
         WindowEvent::Resized(size) => runner.resize(size),
