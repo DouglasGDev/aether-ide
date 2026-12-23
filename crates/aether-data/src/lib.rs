@@ -311,7 +311,7 @@ fn drivers_visiveis() -> Vec<String> {
 /// a lista visível — sem registro não há esconderijo que dar nome.
 #[cfg(windows)]
 fn drivers_da_outra_largura() -> Vec<String> {
-    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
     const CAMINHO: &str = r"SOFTWARE\Wow6432Node\ODBC\ODBCINST.INI\ODBC Drivers";
     let Ok(chave) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(CAMINHO) else {
         return Vec::new();
@@ -344,12 +344,12 @@ fn veredicto(
     visiveis: &[String],
     escondidos: &[String],
 ) -> String {
-    let outras = if largura == "64 bits" { "32 bits" } else { "64 bits" };
-    let esbarra = |alvo: &str, lista: &[String]| {
-        lista
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(alvo))
+    let outras = if largura == "64 bits" {
+        "32 bits"
+    } else {
+        "64 bits"
     };
+    let esbarra = |alvo: &str, lista: &[String]| lista.iter().any(|d| d.eq_ignore_ascii_case(alvo));
     match pedido {
         Some(d) if esbarra(d, visiveis) => {
             format!("o driver «{d}» está entre os que este processo vê")
@@ -365,9 +365,9 @@ fn veredicto(
                 r"System32\odbcad32.exe"
             }
         ),
-        Some(d) => format!(
-            "o driver «{d}» não está instalado em nenhuma das duas larguras deste Windows"
-        ),
+        Some(d) => {
+            format!("o driver «{d}» não está instalado em nenhuma das duas larguras deste Windows")
+        }
         None => format!(
             "sem `Driver=` na conexão o que se pede é um DSN, e um DSN só abre com driver \
              da mesma largura deste processo ({largura})"
@@ -386,7 +386,11 @@ fn diagnostico(
     visiveis: &[String],
     escondidos: &[String],
 ) -> String {
-    let outras = if largura == "64 bits" { "32 bits" } else { "64 bits" };
+    let outras = if largura == "64 bits" {
+        "32 bits"
+    } else {
+        "64 bits"
+    };
     let contagem = |n: usize| {
         if n == 1 {
             "1 driver".to_string()
@@ -2196,7 +2200,9 @@ mod tests {
         let de64 = vec!["SQL Server".to_string()];
         let texto = diagnostico("32 bits", Some("SQL Server"), &de32, &de64);
         assert!(
-            texto.contains("este processo é de 32 bits e vê 1 driver: Microsoft Text Driver (*.txt; *.csv)"),
+            texto.contains(
+                "este processo é de 32 bits e vê 1 driver: Microsoft Text Driver (*.txt; *.csv)"
+            ),
             "{texto}"
         );
         assert!(
@@ -2231,26 +2237,23 @@ mod tests {
         let visiveis = drivers_visiveis();
         let escondidos = drivers_da_outra_largura();
         eprintln!("visíveis neste processo ({}): {visiveis:?}", visiveis.len());
-        eprintln!(
-            "na outra largura ({}): {escondidos:?}",
-            escondidos.len()
-        );
+        eprintln!("na outra largura ({}): {escondidos:?}", escondidos.len());
         assert!(
             !visiveis.is_empty(),
             "o gerenciador de ODBC não viu nenhum driver — sem lista não há diagnóstico"
         );
-        let texto = diagnostico(largura(), Some(visiveis[0].as_str()), &visiveis, &escondidos);
+        let texto = diagnostico(
+            largura(),
+            Some(visiveis[0].as_str()),
+            &visiveis,
+            &escondidos,
+        );
         assert!(
             texto.contains("está entre os que este processo vê"),
             "{texto}"
         );
         if let Some(escondido) = escondidos.first() {
-            let texto = diagnostico(
-                largura(),
-                Some(escondido.as_str()),
-                &visiveis,
-                &escondidos,
-            );
+            let texto = diagnostico(largura(), Some(escondido.as_str()), &visiveis, &escondidos);
             assert!(
                 texto.contains("está instalado, mas na largura de"),
                 "{texto}"
