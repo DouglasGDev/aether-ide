@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use aether_core::{
-    AddComponentCommand, BoxF, CommandHistory, ComponentId, ComponentNode, ComponentType,
-    DesignDocument, Dimension, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
+    AccessibleRole, AddComponentCommand, BoxF, CommandHistory, ComponentId, ComponentNode,
+    ComponentType, DesignDocument, Dimension, PropertyValue, ResolvedStyle, StyleResolver,
+    UpdateComponentCommand, nomes_acessiveis, ordem_de_tab, papel_acessivel, papel_da_plataforma,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -38,20 +39,15 @@ impl Default for CanvasOptions {
     }
 }
 
-/// Componentes que recebem foco no runtime — a ordem de tabulação do canvas
-/// espelha `interactive()` do aether-runtime (ordem de pintura/árvore).
-fn tab_focusable(kind: &ComponentType) -> bool {
-    matches!(
-        kind,
-        ComponentType::Button
-            | ComponentType::CheckBox
-            | ComponentType::RadioButton
-            | ComponentType::Switch
-            | ComponentType::TextInput
-            | ComponentType::ComboBox
-            | ComponentType::ListView
-            | ComponentType::Slider
-    )
+/// As casas do Tab sobre o documento: `id → 1..=n`, na ordem em que o teclado do app passa.
+/// É a conta de `aether_core`, não uma cópia daqui — o número pintado na prancheta e o caminho
+/// do Tab têm de ser o mesmo, senão o autor desenha uma tela e testa outra.
+fn casas_de_tab(root: &ComponentNode) -> HashMap<ComponentId, usize> {
+    ordem_de_tab(root)
+        .into_iter()
+        .enumerate()
+        .map(|(casa, id)| (id, casa + 1))
+        .collect()
 }
 
 struct PlacedNode {
@@ -354,25 +350,37 @@ impl DesignerCanvas {
             painter.galley(caixa.min + Vec2::new(6.0, 4.0), galley, Color32::WHITE);
         }
         if options.show_tab_order {
-            let mut order = 0;
+            let casas = casas_de_tab(&doc.root);
+            let falas = nomes_acessiveis(&doc.root);
+            let total = casas.len();
             for item in placed.iter() {
+                let Some(casa) = casas.get(&item.id).copied() else {
+                    continue;
+                };
                 let Some(node) = doc.root.find(item.id) else {
                     continue;
                 };
-                if item.parent.is_none() || !tab_focusable(&node.component_type) {
-                    continue;
-                }
-                order += 1;
                 let badge =
                     Rect::from_min_size(item.rect.min + Vec2::new(-4.0, -4.0), Vec2::splat(16.0));
                 painter.circle_filled(badge.center(), 8.0, ACCENT);
                 painter.text(
                     badge.center(),
                     egui::Align2::CENTER_CENTER,
-                    order.to_string(),
+                    casa.to_string(),
                     egui::FontId::monospace(10.0),
                     Color32::WHITE,
                 );
+                // O número sozinho não diz quem é: o selo fala o nome e o papel que o app
+                // anuncia, para o autor conferir a ordem sem sair do desenho.
+                let papel = papel_acessivel(&node.component_type);
+                let nome = falas.get(&item.id).cloned().unwrap_or_default();
+                let fala = if papel.rotulo().is_empty() {
+                    format!("Tab {casa} de {total} — {nome}")
+                } else {
+                    format!("Tab {casa} de {total} — {nome}, {}", papel.rotulo())
+                };
+                ui.interact(badge, ui.id().with(("tab-badge", item.id)), Sense::hover())
+                    .on_hover_text(fala);
             }
         }
         for selected in selection.ids() {
@@ -535,6 +543,70 @@ impl DesignerCanvas {
         {
             history.execute(Box::new(UpdateComponentCommand::new(gesture.preview)), doc);
         }
+        publicar_prancheta(ui, doc, &placed, form);
+    }
+}
+
+/// A prancheta na árvore de acessibilidade do IDE: um leitor de tela percorre os componentes
+/// pela mesma fala e na mesma ordem do Tab que o app publica. Quem desenha tem de ouvir a tela
+/// como quem usa, não só ver os círculos numerados.
+///
+/// Sem leitor conectado o egui não cria nó nenhum: o primeiro builder devolve `None` e a função
+/// sai ali, então o frame normal do designer não paga por uma árvore que ninguém lê.
+fn publicar_prancheta(ui: &Ui, doc: &DesignDocument, placed: &[PlacedNode], form: Rect) {
+    let ctx = ui.ctx();
+    let prancheta = ui.id().with("a11y-prancheta");
+    let tem_leitor = ctx
+        .accesskit_node_builder(prancheta, |node| {
+            node.set_role(accesskit::Role::Group);
+            node.set_label(format!("Prancheta — {}", doc.name));
+            node.set_bounds(caixa_accesskit(form));
+        })
+        .is_some();
+    if !tem_leitor {
+        return;
+    }
+    let falas = nomes_acessiveis(&doc.root);
+    let casas = casas_de_tab(&doc.root);
+    let total = casas.len();
+    ctx.with_accessibility_parent(prancheta, || {
+        for item in placed.iter().filter(|p| p.parent.is_some()) {
+            let Some(node) = doc.root.find(item.id) else {
+                continue;
+            };
+            let papel = papel_acessivel(&node.component_type);
+            let nome = falas.get(&item.id).cloned().unwrap_or_default();
+            let id = ui.id().with(("a11y-campo", item.id));
+            ctx.accesskit_node_builder(id, |campo| {
+                campo.set_role(papel_da_plataforma(papel));
+                // O AccessKit pede o texto do `Role::Label` no valor, não no rótulo — a mesma
+                // escolha do runtime, para as duas árvores dizerem a mesma coisa.
+                if papel == AccessibleRole::LabelText {
+                    campo.set_value(nome);
+                } else {
+                    campo.set_label(nome);
+                }
+                campo.set_bounds(caixa_accesskit(item.rect));
+                if let Some(casa) = casas.get(&item.id).copied() {
+                    campo.set_position_in_set(casa);
+                    campo.set_size_of_set(total);
+                }
+                if node.properties.get("enabled") == Some(&PropertyValue::Boolean(false)) {
+                    campo.set_disabled();
+                }
+            });
+        }
+    });
+}
+
+/// `egui::Rect` → `accesskit::Rect`: a árvore fala em pontos lógicos globais, que é de onde o
+/// retângulo da prancheta já vem — o zoom do canvas está aplicado ali, não se refaz aqui.
+fn caixa_accesskit(caixa: Rect) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: caixa.min.x as f64,
+        y0: caixa.min.y as f64,
+        x1: caixa.max.x as f64,
+        y1: caixa.max.y as f64,
     }
 }
 
@@ -1444,9 +1516,13 @@ mod tests {
         assert_eq!(position, Vec2::new(13.4, 20.2));
     }
 
+    /// A prancheta numera pela conta do design model. Amarrar os dois aqui é o que impede o
+    /// IDE de pintar um "Tab 2" que o app nunca foca — o caso que a cópia local errava era o
+    /// componente invisível, que sai da ordem mas continuava numerado.
     #[test]
-    fn tab_focusable_mirrors_runtime_interactive_set() {
-        for kind in [
+    fn as_casas_do_tab_na_prancheta_sao_as_do_teclado_do_app() {
+        let mut raiz = ComponentNode::new(ComponentType::Container).with_name("Forma");
+        for (i, kind) in [
             ComponentType::Button,
             ComponentType::CheckBox,
             ComponentType::RadioButton,
@@ -1455,8 +1531,17 @@ mod tests {
             ComponentType::ComboBox,
             ComponentType::ListView,
             ComponentType::Slider,
-        ] {
-            assert!(tab_focusable(&kind), "{kind:?} deve receber foco");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                aether_core::focavel_por_tab(&kind),
+                "{kind:?} deve receber foco"
+            );
+            let mut filho = ComponentNode::new(kind).with_name(&format!("c{i}"));
+            filho.layout.y = 20.0 + i as f32 * 30.0;
+            raiz = raiz.with_child(filho);
         }
         for kind in [
             ComponentType::Text,
@@ -1467,8 +1552,30 @@ mod tests {
             ComponentType::ScrollView,
             ComponentType::ProgressBar,
         ] {
-            assert!(!tab_focusable(&kind), "{kind:?} não recebe foco");
+            assert!(
+                !aether_core::focavel_por_tab(&kind),
+                "{kind:?} não recebe foco"
+            );
+            raiz = raiz.with_child(ComponentNode::new(kind).with_name("nao_focavel"));
         }
+
+        let casas = casas_de_tab(&raiz);
+        assert_eq!(casas.len(), 8, "só os focáveis têm casa");
+        let ordem = ordem_de_tab(&raiz);
+        for (i, id) in ordem.iter().enumerate() {
+            assert_eq!(casas.get(id), Some(&(i + 1)), "casa {i}");
+        }
+        let apagado = raiz
+            .children
+            .iter_mut()
+            .find(|n| n.component_type == ComponentType::Button)
+            .unwrap();
+        apagado.visible = false;
+        assert_eq!(
+            casas_de_tab(&raiz).len(),
+            7,
+            "o que não aparece na tela não recebe Tab"
+        );
     }
 
     #[test]
