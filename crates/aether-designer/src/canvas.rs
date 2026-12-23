@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use aether_core::{
-    AddComponentCommand, CommandHistory, ComponentId, ComponentNode, ComponentType, DesignDocument,
-    Dimension, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
+    AddComponentCommand, BoxF, CommandHistory, ComponentId, ComponentNode, ComponentType,
+    DesignDocument, Dimension, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -67,9 +69,43 @@ struct Gesture {
     resize: bool,
 }
 
+/// Onde o layout do app já manda mais que o desenho: a origem da tela em coordenadas de
+/// canvas, os rect resolvidos contra a área pedida, e `tudo` dizendo que a conta vale para
+/// cada nó (âncora incluída) em vez de só para item de container flex.
+struct Resolvido<'a> {
+    base: Pos2,
+    rects: &'a HashMap<ComponentId, BoxF>,
+    tudo: bool,
+}
+
+/// O retângulo gravado no arquivo, em px de design.
+fn desenho(doc: &DesignDocument) -> Vec2 {
+    Vec2::new(doc.metadata.target_width, doc.metadata.target_height)
+}
+
+/// O canto mínimo e máximo que se pode pedir para a janela do app na prévia.
+const PREVIA_MIN: f32 = 120.0;
+const PREVIA_MAX: f32 = 2560.0;
+
+/// Algum componente do desenho reage à janela? Flex distribui, âncora estica — se nenhum dos
+/// dois foi pedido, arrastar o canto da tela não teria o que mostrar e a alça não aparece.
+fn reage_a_janela(node: &ComponentNode) -> bool {
+    node.layout.flex || node.anchors.is_some() || node.children.iter().any(reage_a_janela)
+}
+
+/// Algum container liga flex? É o mínimo para a prancheta sair das coordenadas do arquivo:
+/// os filhos dele já são do layout mesmo no tamanho desenhado.
+fn tem_flex(node: &ComponentNode) -> bool {
+    node.layout.flex || node.children.iter().any(tem_flex)
+}
+
 pub struct DesignerCanvas {
     pub zoom: f32,
     gesture: Option<Gesture>,
+    /// O tamanho de janela em prévia, em px de design. `None` é o retângulo gravado no arquivo.
+    previa: Option<Vec2>,
+    /// Arrasto em curso na alça do canto da tela: (ponto do aperta, tamanho de partida).
+    grip: Option<(Pos2, Vec2)>,
     /// Componente atingido por duplo clique — o IDE abre o handler, como no Delphi.
     pub pending_open_code: Option<ComponentId>,
 }
@@ -79,6 +115,8 @@ impl Default for DesignerCanvas {
         Self {
             zoom: 0.9,
             gesture: None,
+            previa: None,
+            grip: None,
             pending_open_code: None,
         }
     }
@@ -93,6 +131,26 @@ impl DesignerCanvas {
         self.gesture = None;
     }
 
+    /// O tamanho de janela que a prancheta desenha: a prévia arrastada no canto, ou o
+    /// retângulo gravado no arquivo.
+    fn forma(&self, doc: &DesignDocument) -> Vec2 {
+        self.previa.unwrap_or_else(|| desenho(doc))
+    }
+
+    /// A prancheta vai pedir os rect do app nesta moldura? O IDE usa a resposta para não
+    /// percorrer o documento inteiro quando ele todo vive em coordenadas absolutas.
+    pub fn precisa_de_conta(&self, doc: &DesignDocument) -> bool {
+        self.forma(doc) != desenho(doc) || tem_flex(&doc.root)
+    }
+
+    /// A moldura arrastada no canto da tela, ou `None` quando a prancheta mostra o arquivo.
+    pub fn janela_previa(&self) -> Option<Vec2> {
+        self.previa
+    }
+
+    /// Desenha a prancheta. `tela` devolve os rect do app para uma janela do tamanho pedido —
+    /// quem chama é o IDE, com a mesma conta que o runtime pinta (`resolve_na_janela`); o
+    /// designer não conhece Taffy, só consome os retângulos.
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -100,9 +158,40 @@ impl DesignerCanvas {
         selection: &mut Selection,
         history: &mut CommandHistory,
         options: &CanvasOptions,
+        tela: &dyn Fn(Vec2) -> HashMap<ComponentId, BoxF>,
     ) {
-        let form_size =
-            Vec2::new(doc.metadata.target_width, doc.metadata.target_height) * self.zoom;
+        // ── antes de medir a tela: o arrasto da alça muda o tamanho da janela prévia, então
+        // ele tem que valer para o próprio frame, não para o seguinte.
+        let ponteiro = ui.input(|i| i.pointer.hover_pos());
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.grip = None;
+            self.previa = None;
+            self.cancel_gesture();
+        }
+        if let Some((inicio, base)) = self.grip
+            && let Some(pos) = ponteiro
+        {
+            let novo = base + (pos - inicio) / self.zoom;
+            self.previa = Some(Vec2::new(
+                snap_to(novo.x, options).clamp(PREVIA_MIN, PREVIA_MAX),
+                snap_to(novo.y, options).clamp(PREVIA_MIN, PREVIA_MAX),
+            ));
+        }
+        if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+            self.grip = None;
+        }
+        let desenho = desenho(doc);
+        let forma = self.forma(doc);
+        let previa = forma != desenho;
+        // A alça do canto só existe onde há o que ver: ninguém arrasta uma tela que não reage
+        // à janela. Flex já muda a prancheta mesmo no tamanho do arquivo.
+        let reage = reage_a_janela(&doc.root);
+        let precisa_conta = previa || tem_flex(&doc.root);
+        let mut rects = HashMap::new();
+        if precisa_conta {
+            rects = tela(forma);
+        }
+        let form_size = forma * self.zoom;
         let available = ui.available_size();
         let size = Vec2::new(
             available.x.max(form_size.x + 112.0),
@@ -113,10 +202,12 @@ impl DesignerCanvas {
             canvas.min + Vec2::new(((canvas.width() - form_size.x) / 2.0).max(56.0), 64.0),
             form_size,
         );
+        let resolvido = Resolvido {
+            base: form.min,
+            rects: &rects,
+            tudo: previa,
+        };
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.cancel_gesture();
-        }
         if let Some(gesture) = &mut self.gesture
             && let Some(pos) = pointer
         {
@@ -152,6 +243,7 @@ impl DesignerCanvas {
             form,
             self.zoom,
             self.gesture.as_ref().map(|g| &g.preview),
+            &resolvido,
             &mut placed,
         );
         let painter = ui.painter_at(canvas);
@@ -242,8 +334,8 @@ impl DesignerCanvas {
                 },
             );
         }
-        // Container com flex ligado: o badge avisa que os filhos dele não ficam mais na
-        // posição desenhada — quem posiciona é o layout, no app em execução.
+        // Container com flex ligado: o badge nomeia quem mandou nos filhos do lugar onde
+        // estavam no desenho. A prancheta já desenha a conta do layout — o selo diz por quê.
         for item in placed.iter() {
             let Some(node) = doc.root.find(item.id) else {
                 continue;
@@ -327,6 +419,40 @@ impl DesignerCanvas {
             }
         }
 
+        // A alça do canto da tela: arrastar daqui é o "test resize" do Align do Delphi — a
+        // janela do app muda e a prancheta acompanha, sem tocar no tamanho gravado no arquivo.
+        let alca = grip_handle(form);
+        if reage {
+            let pegada = self.grip.is_some();
+            painter.rect_filled(alca, 2.0, if pegada { ACCENT } else { Color32::WHITE });
+            painter.rect_stroke(alca, 2.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    alca.min + Vec2::new(3.0, 9.0),
+                    alca.min + Vec2::new(9.0, 3.0),
+                ],
+                Stroke::new(1.0, if pegada { Color32::WHITE } else { ACCENT }),
+            );
+            if pointer.is_some_and(|pos| alca.expand(3.0).contains(pos)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            }
+        }
+        if previa {
+            let rótulo = format!(
+                "prévia {} × {} · Esc volta ao desenho",
+                forma.x.round() as u32,
+                forma.y.round() as u32
+            );
+            let galley =
+                painter.layout_no_wrap(rótulo, egui::FontId::proportional(11.0), Color32::WHITE);
+            let caixa = Rect::from_min_size(
+                Pos2::new(form.right() - galley.size().x - 12.0, form.bottom() + 26.0),
+                galley.size() + Vec2::new(12.0, 8.0),
+            );
+            painter.rect_filled(caixa, 3.0, MUTED);
+            painter.galley(caixa.min + Vec2::new(6.0, 4.0), galley, Color32::WHITE);
+        }
+
         if let Some(payload) = response.dnd_hover_payload::<ComponentType>()
             && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
             && let Some(parent) = drop_parent(doc, &placed, pos)
@@ -357,6 +483,7 @@ impl DesignerCanvas {
             }
         }
         if let Some(payload) = response.dnd_release_payload::<ComponentType>()
+            && !previa
             && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
         {
             insert_at(
@@ -383,14 +510,12 @@ impl DesignerCanvas {
             && !egui::DragAndDrop::has_any_payload(ui.ctx())
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
-            let handle = selection
-                .primary()
-                .and_then(|id| placed.iter().find(|p| p.id == id))
-                .filter(|p| {
-                    p.parent.is_some() && resize_handle(p.rect).expand(4.0).contains(press)
-                });
-            if let Some(item) = handle.or_else(|| hit_test(&placed, press))
+            let alca_de_resize = handle_of(selection, &placed, press);
+            if reage && grip_handle(form).expand(3.0).contains(press) {
+                self.grip = Some((press, forma));
+            } else if let Some(item) = alca_de_resize.or_else(|| hit_test(&placed, press))
                 && let Some(parent_id) = item.parent
+                && !previa
             {
                 let node = doc.root.find(item.id).unwrap().clone();
                 let parent = placed.iter().find(|p| p.id == parent_id).unwrap().rect;
@@ -400,7 +525,7 @@ impl DesignerCanvas {
                     preview: node,
                     press,
                     parent,
-                    resize: handle.is_some(),
+                    resize: alca_de_resize.is_some(),
                 });
             }
         }
@@ -502,6 +627,7 @@ fn node_size(node: &ComponentNode, parent: Vec2) -> Vec2 {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_nodes(
     node: &ComponentNode,
     rect: Rect,
@@ -509,6 +635,7 @@ fn collect_nodes(
     clip: Rect,
     scale: f32,
     preview: Option<&ComponentNode>,
+    resolvido: &Resolvido,
     placed: &mut Vec<PlacedNode>,
 ) {
     if !node.visible {
@@ -524,10 +651,25 @@ fn collect_nodes(
         let child = preview
             .filter(|draft| draft.id == child.id)
             .unwrap_or(child);
-        let child_rect = Rect::from_min_size(
-            rect.min + Vec2::new(child.layout.x, child.layout.y) * scale,
-            node_size(child, rect.size() / scale) * scale,
-        );
+        // Filho de container flex é do layout, não do `(x, y)` gravado no arquivo; em prévia,
+        // todo nó vem da conta do app, porque a âncora também mexe ali. O resto fica na
+        // coordenada do desenho — a prancheta continua o documento quando não há nada a rodar.
+        let do_layout = (resolvido.tudo || node.layout.flex)
+            .then(|| resolvido.rects.get(&child.id))
+            .flatten()
+            .map(|caixa| {
+                Rect::from_min_max(
+                    resolvido.base + Vec2::new(caixa.x, caixa.y) * scale,
+                    resolvido.base
+                        + Vec2::new(caixa.x + caixa.width, caixa.y + caixa.height) * scale,
+                )
+            });
+        let child_rect = do_layout.unwrap_or_else(|| {
+            Rect::from_min_size(
+                rect.min + Vec2::new(child.layout.x, child.layout.y) * scale,
+                node_size(child, rect.size() / scale) * scale,
+            )
+        });
         collect_nodes(
             child,
             child_rect,
@@ -535,9 +677,23 @@ fn collect_nodes(
             clip.intersect(rect),
             scale,
             preview,
+            resolvido,
             placed,
         );
     }
+}
+
+/// A alça de resize do componente selecionado — o único caso em que arrastar estica em vez
+/// de mover. Em prévia a busca nem começa: quem manda no rect é o layout.
+fn handle_of<'a>(
+    selection: &Selection,
+    placed: &'a [PlacedNode],
+    press: Pos2,
+) -> Option<&'a PlacedNode> {
+    selection
+        .primary()
+        .and_then(|id| placed.iter().find(|p| p.id == id))
+        .filter(|p| p.parent.is_some() && resize_handle(p.rect).expand(4.0).contains(press))
 }
 
 fn hit_test(placed: &[PlacedNode], pointer: Pos2) -> Option<&PlacedNode> {
@@ -604,6 +760,12 @@ fn insert_at(
 
 fn resize_handle(rect: Rect) -> Rect {
     Rect::from_center_size(rect.right_bottom(), Vec2::splat(8.0))
+}
+
+/// A alça de prévia fica fora da tela de propósito: dentro dela o aperta pertence a um
+/// componente, e as duas coisas não podem brigar pelo mesmo ponto.
+fn grip_handle(form: Rect) -> Rect {
+    Rect::from_center_size(form.right_bottom() + Vec2::splat(10.0), Vec2::splat(13.0))
 }
 
 fn property_text<'a>(node: &'a ComponentNode, key: &str) -> &'a str {
@@ -1010,6 +1172,8 @@ fn draw_widget(
 mod tests {
     use super::*;
     use aether_core::{Color, Edges, FontWeight, Shadow};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[test]
     fn look_do_canvas_segue_o_estilo_resolvido() {
@@ -1072,10 +1236,123 @@ mod tests {
     }
 
     fn placed(doc: &DesignDocument) -> Vec<PlacedNode> {
+        placed_na(doc, &HashMap::new(), false)
+    }
+
+    /// `rects` são os rect do app em coordenadas de design — o que a prévia põe no lugar da
+    /// coordenada do arquivo. `tudo` é o modo prévia, onde até quem não é item de flex obedece.
+    fn placed_na(
+        doc: &DesignDocument,
+        rects: &HashMap<ComponentId, BoxF>,
+        tudo: bool,
+    ) -> Vec<PlacedNode> {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
+        let resolvido = Resolvido {
+            base: rect.min,
+            rects,
+            tudo,
+        };
         let mut placed = Vec::new();
-        collect_nodes(&doc.root, rect, None, rect, 1.0, None, &mut placed);
+        collect_nodes(
+            &doc.root,
+            rect,
+            None,
+            rect,
+            1.0,
+            None,
+            &resolvido,
+            &mut placed,
+        );
         placed
+    }
+
+    /// (container flex com um filho, id do filho)
+    fn doc_flex() -> (DesignDocument, ComponentId) {
+        let mut doc = DesignDocument::default();
+        let mut caixa = all_widget_defs()[0].create_node();
+        caixa.layout.flex = true;
+        caixa.layout.x = 24.0;
+        caixa.layout.y = 32.0;
+        let mut filho = all_widget_defs()[2].create_node();
+        filho.layout.x = 200.0;
+        filho.layout.y = 400.0;
+        let id = filho.id;
+        caixa.children.push(filho);
+        doc.root.children.push(caixa);
+        (doc, id)
+    }
+
+    fn rect_de(placed: &[PlacedNode], id: ComponentId) -> Rect {
+        placed.iter().find(|p| p.id == id).unwrap().rect
+    }
+
+    /// É isto que a fase veio buscar: filho de container flex se desenha onde o layout põe,
+    /// não no `(x, y)` que o arquivo guarda. Sem o mapa, o autor só via o selo.
+    #[test]
+    fn o_filho_de_container_flex_e_desenhado_pelo_layout() {
+        let (doc, id) = doc_flex();
+        let mapa = HashMap::from([(id, BoxF::new(24.0, 92.0, 312.0, 44.0))]);
+        assert_eq!(
+            rect_de(&placed_na(&doc, &mapa, false), id),
+            Rect::from_min_size(Pos2::new(24.0, 92.0), Vec2::new(312.0, 44.0))
+        );
+        // Sem a conta do layout o desenho antigo volta — a prancheta não muda sozinha.
+        assert_eq!(
+            rect_de(&placed(&doc), id),
+            Rect::from_min_size(Pos2::new(224.0, 432.0), Vec2::new(180.0, 32.0))
+        );
+    }
+
+    /// Em prévia o mapa manda em todo nó: é assim que uma âncora esticada aparece na
+    /// prancheta enquanto se arrasta o canto, sem o autor ligar flex em nada.
+    #[test]
+    fn a_previa_tira_todos_os_no_da_coordenada_do_desenho() {
+        let mut doc = DesignDocument::default();
+        let mut botao = all_widget_defs()[2].create_node();
+        botao.layout.x = 20.0;
+        botao.layout.y = 30.0;
+        botao.anchors = aether_core::Anchors {
+            left: true,
+            top: false,
+            right: true,
+            bottom: true,
+        };
+        let id = botao.id;
+        doc.root.children.push(botao);
+        assert_eq!(rect_de(&placed(&doc), id).min, Pos2::new(20.0, 30.0));
+        let mapa = HashMap::from([(id, BoxF::new(20.0, 560.0, 320.0, 40.0))]);
+        assert_eq!(
+            rect_de(&placed_na(&doc, &mapa, true), id),
+            Rect::from_min_size(Pos2::new(20.0, 560.0), Vec2::new(320.0, 40.0))
+        );
+        // A mesma conta sem o modo prévia não entra em nó que não é item de flex.
+        assert_eq!(
+            rect_de(&placed_na(&doc, &mapa, false), id).min,
+            Pos2::new(20.0, 30.0)
+        );
+    }
+
+    /// A alça do canto só aparece onde há o que ver, e o selo de flex só onde ele existe.
+    #[test]
+    fn a_alca_so_aparece_onde_a_tela_reage_a_janela() {
+        let doc = DesignDocument::default();
+        assert!(!reage_a_janela(&doc.root));
+        assert!(!tem_flex(&doc.root));
+        let (flex, _) = doc_flex();
+        assert!(reage_a_janela(&flex.root));
+        assert!(tem_flex(&flex.root));
+        // Âncora em neto conta: é a janela que estica aquilo, e a alça tem que existir.
+        let mut doc = DesignDocument::default();
+        let mut caixa = all_widget_defs()[0].create_node();
+        let mut fundo = all_widget_defs()[1].create_node();
+        fundo.anchors = aether_core::Anchors {
+            bottom: true,
+            ..Default::default()
+        };
+        caixa.children.push(fundo);
+        doc.root.children.push(caixa);
+        assert!(reage_a_janela(&doc.root));
+        assert!(!tem_flex(&doc.root));
     }
 
     #[test]
@@ -1304,6 +1581,331 @@ mod tests {
         assert!(
             pintado.contains("Maria") && !pintado.contains("digite"),
             "o campo tinha `label` e a prévia mostrou o placeholder no lugar: {pintado:?}"
+        );
+    }
+
+    // ── o arrasto da alça, conferido pelo caminho do ponteiro ─────────────────────────
+    //
+    // Os eventos entram pelo `RawInput` do próprio egui, dentro do processo do teste: é a conta
+    // de layout do canvas que se confere aqui, nada toca o teclado ou o mouse da máquina.
+    //
+    // Geometria num quadro de 1200 × 1000, zoom 1 e snap 8:
+    //   tela 360 × 640 → form = (420, 64)-(780, 704) → alça no centro (790, 714);
+    //   arrastar (+64, +64) dá prévia 424 × 704, que re-centra o form para (388, 64).
+
+    const QUADRO: Vec2 = Vec2::new(1200.0, 1000.0);
+    const ALCA: Pos2 = Pos2::new(790.0, 714.0);
+    /// Centro do botão ancorado no tamanho do arquivo: form (420, 64) + (40, 400), 180 × 32.
+    const BOTAO: Pos2 = Pos2::new(500.0, 480.0);
+    /// O mesmo botão com a tela em prévia 424 × 704: form (388, 64) + (104, 400).
+    const BOTAO_NA_PREVIA: Pos2 = Pos2::new(540.0, 480.0);
+
+    fn mover(para: Pos2) -> egui::Event {
+        egui::Event::PointerMoved(para)
+    }
+
+    fn aperta(em: Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: em,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn solta(em: Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: em,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Tela de 360 × 640 com um único botão ancorado embaixo à direita: `reage_a_janela` é
+    /// verdadeiro, `tem_flex` não, e o rect dele fica onde o arquivo gravou.
+    fn doc_ancorado() -> DesignDocument {
+        let mut doc = DesignDocument::default();
+        let mut botao = all_widget_defs()[2].create_node();
+        botao.layout.x = 40.0;
+        botao.layout.y = 400.0;
+        botao.anchors = aether_core::Anchors {
+            right: true,
+            bottom: true,
+            ..Default::default()
+        };
+        doc.root.children.push(botao);
+        doc
+    }
+
+    /// A prancheta viva, com o que ela pediu de conta do app em cada quadro e o mapa que devolve.
+    struct Prancheta {
+        ctx: egui::Context,
+        canvas: DesignerCanvas,
+        doc: DesignDocument,
+        selection: Selection,
+        history: CommandHistory,
+        pedidas: Rc<RefCell<Vec<Vec2>>>,
+        rects: RefCell<HashMap<ComponentId, BoxF>>,
+        /// O relógio que o egui vê: cada quadro soma 20 ms. `dupla` ainda adianta um segundo
+        /// antes dos dois apertos — o `is_double` do egui exige contagem exatamente dois, e sem o
+        /// salto o aperto anterior conta junto e a sequência vira tripla.
+        tempo: f64,
+    }
+
+    impl Prancheta {
+        fn nova() -> Self {
+            let mut canvas = DesignerCanvas::new();
+            canvas.zoom = 1.0;
+            Self {
+                ctx: egui::Context::default(),
+                canvas,
+                doc: doc_ancorado(),
+                selection: Selection::new(),
+                history: CommandHistory::new(),
+                pedidas: Rc::new(RefCell::new(Vec::new())),
+                rects: RefCell::new(HashMap::new()),
+                tempo: 10.0,
+            }
+        }
+
+        /// Um quadro da prancheta com estes eventos, na ordem em que o egui os veria. O mapa vem
+        /// vazio de propósito nos testes de arrasto: aqui se prova *quando* e *com que tamanho* a
+        /// prancheta pede a conta, não o resultado dela — isso é tarefa dos testes de `layout`.
+        fn quadro(&mut self, eventos: impl IntoIterator<Item = egui::Event>) {
+            self.tempo += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, QUADRO)),
+                time: Some(self.tempo),
+                events: eventos.into_iter().collect(),
+                ..Default::default()
+            };
+            let Self {
+                ctx,
+                canvas,
+                doc,
+                selection,
+                history,
+                pedidas,
+                rects,
+                tempo: _,
+            } = self;
+            let tela = {
+                let pedidas = pedidas.clone();
+                move |forma: Vec2| {
+                    pedidas.borrow_mut().push(forma);
+                    rects.borrow().clone()
+                }
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        canvas.draw(
+                            ui,
+                            doc,
+                            selection,
+                            history,
+                            &CanvasOptions::default(),
+                            &tela,
+                        );
+                    });
+            });
+        }
+
+        /// Põe a tela em prévia 424 × 704 arrastando a alça do canto (+64, +64) a partir dela.
+        fn arrastar_alca(&mut self) {
+            self.quadro([mover(ALCA)]);
+            self.quadro([aperta(ALCA)]);
+            self.quadro([mover(ALCA + Vec2::splat(64.0))]);
+            self.quadro([solta(ALCA + Vec2::splat(64.0))]);
+        }
+
+        /// O gesto da paleta: um componente arrastado de fora e solto em `em`, com o payload
+        /// entrando pela API de drag-and-drop do próprio egui.
+        fn soltar_na_prancheta(&mut self, tipo: ComponentType, em: Pos2) {
+            self.quadro([mover(em), aperta(em)]);
+            egui::DragAndDrop::set_payload(&self.ctx, tipo);
+            let para = em + Vec2::new(16.0, 0.0);
+            self.quadro([mover(para), solta(para)]);
+        }
+
+        /// Dois apertas seguidos no mesmo ponto — o caminho do "abrir o código" do Delphi.
+        fn dupla(&mut self, em: Pos2) {
+            self.tempo += 1.0;
+            self.quadro([mover(em)]);
+            self.quadro([aperta(em)]);
+            self.quadro([solta(em)]);
+            self.quadro([aperta(em)]);
+            self.quadro([solta(em)]);
+        }
+
+        fn x_do_botao(&self) -> f32 {
+            self.doc.root.children[0].layout.x
+        }
+    }
+
+    #[test]
+    fn arrastar_a_alca_do_canto_poe_a_prancheta_na_janela_nova() {
+        let mut p = Prancheta::nova();
+        p.quadro([mover(ALCA)]);
+        p.quadro([aperta(ALCA)]);
+        assert!(
+            p.pedidas.borrow().is_empty(),
+            "tela ancorada no tamanho do arquivo não tem conta a fazer"
+        );
+        p.quadro([mover(ALCA + Vec2::splat(64.0))]);
+        p.quadro([mover(ALCA + Vec2::splat(64.0))]);
+        let nova = Vec2::new(424.0, 704.0);
+        assert_eq!(
+            p.canvas.janela_previa(),
+            Some(nova),
+            "a alça não pegou: ou não é ali que ela está, ou o arrasto não chegou ao `draw`"
+        );
+        let pedidas = p.pedidas.borrow().clone();
+        assert!(
+            !pedidas.is_empty() && pedidas.iter().all(|forma| *forma == nova),
+            "a prancheta pediu a conta do app em {pedidas:?}, não na janela {nova:?} arrastada"
+        );
+        assert_eq!(p.doc.metadata.target_width, 360.0, "o arquivo não se mexe");
+        p.quadro([solta(ALCA + Vec2::splat(64.0))]);
+        assert_eq!(p.canvas.janela_previa(), Some(nova));
+        p.quadro([egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(
+            p.canvas.janela_previa(),
+            None,
+            "Esc devolve a prancheta ao tamanho gravado"
+        );
+    }
+
+    /// O motivo de a prévia ser leitura: em prévia o rect é do layout, então arrastar um
+    /// componente não tem o que escrever em `(x, y)`. Sem a trava, o autor movia no desenho o
+    /// que via na conta e gravava um coordenada que ele nunca viu na tela.
+    #[test]
+    fn na_previa_arrastar_um_componente_nao_reescreve_o_arquivo() {
+        let mut p = Prancheta::nova();
+        p.quadro([mover(BOTAO)]);
+        p.quadro([aperta(BOTAO)]);
+        p.quadro([mover(BOTAO + Vec2::new(64.0, 0.0))]);
+        p.quadro([solta(BOTAO + Vec2::new(64.0, 0.0))]);
+        assert_eq!(p.x_do_botao(), 104.0, "fora da prévia o arrasto grava");
+        assert_eq!(p.history.undo_count(), 1);
+
+        p.arrastar_alca();
+        assert_eq!(p.canvas.janela_previa(), Some(Vec2::new(424.0, 704.0)));
+
+        let arrasto = BOTAO_NA_PREVIA + Vec2::new(64.0, 0.0);
+        p.quadro([mover(BOTAO_NA_PREVIA)]);
+        p.quadro([aperta(BOTAO_NA_PREVIA)]);
+        p.quadro([mover(arrasto)]);
+        p.quadro([solta(arrasto)]);
+        assert_eq!(
+            p.x_do_botao(),
+            104.0,
+            "em prévia o arrasto não podia escrever no arquivo"
+        );
+        assert_eq!(p.history.undo_count(), 1, "nem empilhar comando desfazível");
+    }
+
+    /// O mesmo motivo da trava acima, visto pelo lado de quem lê: em prévia o ponto quente da
+    /// tela é onde a conta do app pintou, não onde o arquivo gravou. Se o modo prévia não entrar
+    /// no `Resolvido`, o duplo clique abre o handler do componente errado — o autor bate no
+    /// desenho velho.
+    #[test]
+    fn na_previa_o_aperta_bate_onde_o_layout_pintou() {
+        let mut p = Prancheta::nova();
+        let id = p.doc.root.children[0].id;
+        let raiz = p.doc.root.id;
+        // A conta manda o botão para o pé da tela, longe dos (40, 400) do arquivo. Com o form em
+        // (388, 64), ele passa a ocupar (398, 684)-(498, 724).
+        *p.rects.borrow_mut() = HashMap::from([(id, BoxF::new(10.0, 620.0, 100.0, 40.0))]);
+        p.arrastar_alca();
+        assert_eq!(p.canvas.janela_previa(), Some(Vec2::new(424.0, 704.0)));
+
+        p.dupla(Pos2::new(448.0, 704.0));
+        assert_eq!(
+            p.canvas.pending_open_code,
+            Some(id),
+            "o duplo clique no rect novo não abriu o botão"
+        );
+        p.canvas.pending_open_code = None;
+        p.dupla(BOTAO);
+        assert_eq!(
+            p.canvas.pending_open_code,
+            Some(raiz),
+            "o canto velho do arquivo ainda respondia pelo botão"
+        );
+    }
+
+    /// Soltar da paleta é escrita: o componente nasce num `(x, y)` do arquivo. Em prévia aquele
+    /// ponto é da conta, então o gesto não pode gravar — do contrário o autor cria um widget que
+    /// aparece em outro lugar no app.
+    #[test]
+    fn na_previa_a_paleta_nao_insere_no_arquivo() {
+        let mut p = Prancheta::nova();
+        let canto = Pos2::new(600.0, 400.0);
+        let antes = p.doc.root.children.len();
+        p.soltar_na_prancheta(ComponentType::Button, canto);
+        assert_eq!(
+            p.doc.root.children.len(),
+            antes + 1,
+            "fora da prévia a paleta insere como sempre"
+        );
+
+        p.arrastar_alca();
+        assert_eq!(p.canvas.janela_previa(), Some(Vec2::new(424.0, 704.0)));
+        p.soltar_na_prancheta(ComponentType::Button, canto);
+        assert_eq!(
+            p.doc.root.children.len(),
+            antes + 1,
+            "em prévia a soltura não tem coordenada para onde escrever"
+        );
+    }
+
+    /// Numa tela que não reage à janela não há o que prever: a alça nem é desenhada. Sem a
+    /// trava, o mesmo arrasto de canto pegaria numa alça invisível — e o autor
+    /// veria a tela saltar de tamanho sem ter tocado em nada.
+    #[test]
+    fn a_alca_nao_existe_onde_a_tela_e_toda_absoluta() {
+        let mut p = Prancheta::nova();
+        p.doc = DesignDocument::default();
+        p.quadro([mover(ALCA)]);
+        p.quadro([aperta(ALCA)]);
+        p.quadro([mover(ALCA + Vec2::splat(64.0))]);
+        p.quadro([solta(ALCA + Vec2::splat(64.0))]);
+        assert_eq!(
+            p.canvas.janela_previa(),
+            None,
+            "tela que não reage à janela não tem prévia"
+        );
+        assert!(
+            p.pedidas.borrow().is_empty(),
+            "nem conta a pedir, muito menos a conta de uma janela que ninguém abriu"
+        );
+    }
+
+    /// A alça vive na tela, o tamanho é do design: com zoom 0.5, arrastar 64 px de mouse abre 128
+    /// px de janela. Dividir por multiplicar aqui é a prévia andando na contramão do zoom.
+    #[test]
+    fn a_alca_arrasta_em_px_de_tela_e_grava_em_px_de_design() {
+        let mut p = Prancheta::nova();
+        p.canvas.zoom = 0.5;
+        // form (510, 64)-(690, 384) → alça em (700, 394).
+        let alca = Pos2::new(700.0, 394.0);
+        p.quadro([mover(alca)]);
+        p.quadro([aperta(alca)]);
+        p.quadro([mover(alca + Vec2::splat(64.0))]);
+        p.quadro([solta(alca + Vec2::splat(64.0))]);
+        assert_eq!(
+            p.canvas.janela_previa(),
+            Some(Vec2::new(488.0, 768.0)),
+            "64 px de mouse a meio zoom valem 128 px de tela"
         );
     }
 }

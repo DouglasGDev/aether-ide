@@ -755,28 +755,59 @@ impl AetherIde {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    let previa = self.canvas.janela_previa();
+                                    let moldura = previa.unwrap_or(egui::vec2(
+                                        self.doc.metadata.target_width,
+                                        self.doc.metadata.target_height,
+                                    ));
                                     panel::chip(
                                         ui,
-                                        &format!(
-                                            "{} × {}",
-                                            self.doc.metadata.target_width as u32,
-                                            self.doc.metadata.target_height as u32
-                                        ),
-                                        Tone::Neutral,
+                                        &format!("{} × {}", moldura.x as u32, moldura.y as u32),
+                                        if previa.is_some() {
+                                            Tone::Accent
+                                        } else {
+                                            Tone::Neutral
+                                        },
                                     )
-                                    .on_hover_text("Tamanho do quadro · se mexe na aba Tela");
+                                    .on_hover_text(
+                                        if previa.is_some() {
+                                            "Janela em prévia · Esc volta ao tamanho do quadro"
+                                        } else {
+                                            "Tamanho do quadro · se mexe na aba Tela"
+                                        },
+                                    );
                                 },
                             );
                         });
                     });
                 egui::ScrollArea::both().show(ui, |ui| {
                     let options = self.canvas_options();
+                    // A prancheta pinta a conta do app, não uma cópia da regra: o retrato é o
+                    // documento congelado (o `draw` vai mexer nele) e só existe onde há conta a
+                    // fazer — tela toda absoluta custa zero.
+                    let retrato = self
+                        .canvas
+                        .precisa_de_conta(&self.doc)
+                        .then(|| self.doc.clone());
+                    let conta = |forma: egui::Vec2| -> HashMap<ComponentId, aether_core::BoxF> {
+                        let Some(doc) = &retrato else {
+                            return HashMap::new();
+                        };
+                        aether_runtime::design::retangulos_do_documento(
+                            doc,
+                            aether_runtime::layout::RectF::new(0.0, 0.0, forma.x, forma.y),
+                        )
+                        .into_iter()
+                        .map(|(id, rect)| (id, aether_core::BoxF::from(rect)))
+                        .collect()
+                    };
                     self.canvas.draw(
                         ui,
                         &mut self.doc,
                         &mut self.selection,
                         &mut self.history,
                         &options,
+                        &conta,
                     );
                     if let Some(id) = self.canvas.pending_open_code.take() {
                         self.open_default_handler(id);
