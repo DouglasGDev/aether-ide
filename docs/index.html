@@ -823,7 +823,7 @@
       </p>
       <div class="grupos">
         <div class="grupo">
-          <h3>Designer <span class="contagem">7</span></h3>
+          <h3>Designer <span class="contagem">8</span></h3>
           <ul>
             <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
             <li>Canvas, palette, seleção, preview, snap, réguas e zoom</li>
@@ -832,6 +832,7 @@
             <li>Multi-seleção <kbd>Ctrl</kbd>+clique, alinhar/distribuir, copiar/colar/duplicar</li>
             <li>Setas movem e esticam, <kbd>Ctrl</kbd>+setas anda 1 px, ordem de pintura</li>
             <li>Opções do IDE persistidas entre sessões</li>
+            <li><strong>Acessibilidade na prancheta</strong>: os números do Tab saem da conta do documento — o apagado sai da contagem —, o selo diz <em>quem é</em> no hover e a mesma árvore vai para o leitor de tela do IDE</li>
           </ul>
         </div>
         <div class="grupo">
@@ -883,7 +884,7 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Runtime e validação <span class="contagem">8</span></h3>
+          <h3>Runtime e validação <span class="contagem">9</span></h3>
           <ul>
             <li>Taffy + wgpu: quads SDF instanciados, texto glyphon/cosmic-text</li>
             <li>Clique, hover, slider, checkbox/switch, dropdown, grupos de rádio</li>
@@ -891,13 +892,14 @@
             <li>Âncoras estilo Delphi no runtime (esq/cima/dir/baixo)</li>
             <li><strong>Layout responsivo por flex</strong>: o container ligado no inspetor distribui os filhos — sentido, espaço entre eles, percentual da janela, mínimo/máximo, margem e <code>flex_grow</code> — e o app gerado só recebe <code>.layout(...)</code> quando pediu, então um documento antigo continua gerando o mesmo código de antes</li>
             <li><strong>Uma conta só para a janela</strong>: a tela real, a sonda e a prancheta do IDE passam pelo mesmo <code>resolve_na_janela</code> — a âncora volta a esticar no app gerado e a peça dentro de um container cai onde o canvas a pôs</li>
+            <li><strong>Leitor de tela</strong>: a janela do app publica a árvore AccessKit com nome, papel, casa do Tab, valor digitado, linha marcada e estado — e a árvore só é montada quando alguém está ouvindo</li>
             <li><strong>Sonda</strong>: clica cada ação e confere tela, registro da fonte e letra nos estados do mouse — <kbd>F6</kbd>, <code>--validar</code> e porteira do <code>rodar.bat test</code></li>
             <li>Vocabulário de peças do IDE documentado em <a href="https://github.com/DouglasGDev/aether-ide/blob/main/docs/design-system.md">design-system.md</a></li>
           </ul>
         </div>
       </div>
       <p class="pendencias">
-        <strong>Ainda pendente:</strong> runtime Android e iOS, acessibilidade, empacotamento
+        <strong>Ainda pendente:</strong> runtime Android e iOS, empacotamento
         mobile, escrita de volta em REST e no ODBC (pela chave primária que o catálogo do driver
         devolve), <code>onLongPress</code> no desktop, os campos de distribuição do flex no
         inspetor e o helper de 32 bits para drivers ODBC de 32 bits. O plano

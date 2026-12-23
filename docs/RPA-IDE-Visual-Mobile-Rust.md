@@ -1830,6 +1830,128 @@ manifesto, escrita de volta no ODBC pela chave primária que o próprio catálog
 de distribuição que só se escrevem no `.aether` (`justify_content`, `align_items`, `min_*`, `max_*`,
 `margin`, `flex_grow`) e a conferência na janela nativa das fases 30 a 38.
 
+### Fase 39 — A tela se ouve: AccessKit no app, na prancheta e no inspetor
+
+**O que era.** As fases anteriores desenharam, ligaram dados e rotearam telas sem nunca responder
+a uma pergunta: o que ouve quem não vê a tela? Não havia nome acessível em lugar nenhum — o
+`ComponentNode` não guardava um `AccessibleName`, o runtime não publicava árvore de
+acessibilidade, a prancheta numerava o Tab por conta própria e o inspetor não dava ao autor nem um
+campo onde escrever o nome. Uma janela egui tem leitor de tela de graça; um app Aether desenhado no
+Aether não tinha nada.
+
+**O que foi feito.**
+
+1. `aether-core/src/acessibilidade.rs` nasce como **dono único** de três contas que três telas
+   precisam concordar: o papel de cada componente (`papel_acessivel`), quem o Tab visita
+   (`focavel_por_tab`) e a ordem do Tab sobre a árvore (`ordem_de_tab`, pré-ordem pulando o
+   invisível), mais a **precedência do nome** — o que o autor escreve, a legenda do controle, o
+   rótulo que vem antes na ordem do Tab, a dica, o nome do componente — exposta como
+   `NomeA11y`/`nome_acessivel` para que inspetor e runtime refacam a mesma precedência sobre
+   materials diferentes, um documento e um widget vivo. `tem_fala_propriia` e `empresta_o_rotulo`
+   separam quem se chama pelo próprio texto de quem recebe o nome de fora; um `TextInput` chamado
+   pelo nome do componente seria pior que mudo.
+2. A tradução para a plataforma também mora no core: `papel_da_plataforma(AccessibleRole) ->
+   accesskit::Role`. Uma linha, mas com dono — runtime e designer chamam a mesma função, então o
+   botão da janela do app e o da prancheta do IDE têm o mesmo papel na árvore nativa. Por isso
+   `accesskit` virou dependência de workspace e o core o usa; o designer **não** depende do runtime.
+3. `aether-runtime/src/a11y.rs` monta a árvore do app. `itens(root, app)` percorre o `flatten` do
+   layout e devolve por widget o papel, o nome, o valor vivo (o texto digitado, o número do slider,
+   a linha marcada da caixa/lista), `marcado` para checkbox/rádio/switch, a casa no Tab e o total —
+   quem está apagado **continua na árvore** com a fala de desabilitado, mas sai da contagem, porque
+   o Tab não o visita. `arvore(...)` devolve o `TreeUpdate`: raiz `Window` com o título, um nó por
+   widget com bounds do Taffy, `position_in_set`/`size_of_set`, `Toggled`, `Role::Label` levando o
+   texto no **valor** como o AccessKit pede, e uma casa `Status` com `Live::Polite` para a mensagem
+   que o handler escreve — sem isso, "pedido gravado" existe só no pixel.
+4. `gpu.rs` é a ponte. `accesskit_winit::Adapter::with_direct_handlers` criado com a janela ainda
+   **invisível** (`with_visible(false)` → adapter → `set_visible(true)`), `process_event` em todo
+   `WindowEvent`, e a árvore publicada por `update_if_active` no fim de cada quadro desenhado — sem
+   leitor de tela conectado a closure nem roda, então o custo é zero, não pequeno. Os handlers
+   diretos (não o proxy do event loop) porque o laço do runner é genérico sobre um handler que não
+   pode implementar `From<accesskit_winit::Event>`. `do_action` é no-op de propósito: quem move o
+   foco é o teclado do próprio app, e a ativação pede a árvore na hora por um `AtomicBool` que o
+   `falar_evento` lê, para o leitor não começar com uma janela sem filhos.
+5. `probe.rs` ganhou `focado()`, `anuncio()`, `ordem_de_tab()`, `arvore()` e `tab(reverso)`: a sonda
+   passa a responder, **em processo e sem janela**, o que o leitor diria de cada casa. Os eventos são
+   chamadas de função dentro de `cargo test`, não injeção no sistema operacional.
+6. `design.rs` leva `accessible_name` do documento para o widget (`w.accessible_name = ...`) e
+   codegen escreve `.accessible_name("...")` **só** quando o autor escreveu — a mesma regra de
+   ruído zero do `.layout(...)` de flex: `.aether` antigo gera o `ui.rs` idêntico de antes.
+7. No inspetor, a aba Propriedades ganha a seção **acessibilidade**: **Nome para o leitor**
+   editável (vazio = `None`, aparado), e duas linhas de leitura — "O leitor fala" com o nome e o
+   papel, e "Ordem do Tab" com a casa e o total. Para isso `StyleHints` passou a carregar a raiz do
+   documento: o rascunho isolado não sabe quem vem antes dele no Tab nem quantos têm casa, então
+   `nome_na_tela`/`casa_na_tela` fazem a conta sobre a tela com o nó do rascunho no lugar do gravado.
+8. Na prancheta, os badges do Tab passaram a vir de `ordem_de_tab` (antes havia uma cópia local da
+   regra de foco) e o selo ganhou hover com a frase inteira — `Tab 2 de 4 — Salvar, botão`. A
+   janela do IDE publica a mesma árvore que o app: um grupo `Prancheta — <tela>` com um nó por
+   componente, papel, bounds, casa no Tab e o apagado marcado como desabilitado.
+9. `aether_core::auditoria` ganhou o aviso `sem-nome-para-o-leitor`: componente que o Tab visita,
+   não tem fala própria, não tem nome escrito e acaba falando o identificador do desenho. Rodado no
+   `examples/loja`, o aviso achou dois de primeira (`Pedido · Quantidade` e `Pedido · Pedidos`) — os
+   nomes foram escritos no desenho e a validação voltou a zerar, que é o caminho que a Fase 21
+   estabeleceu para contraste: a ferramenta usa o próprio relatório para consertar o exemplo.
+
+**Um defeito que a fase achou, não procurou.** O canvas numerava o Tab iterando os nós colocados com
+uma cópia local do conjunto focável e **sem filtrar `node.visible`**: um componente escondido
+continuava com círculo, e todas as casas depois dele subiam um. O app nunca focaria aquele número.
+Não havia teste porque a asserção era a lista de tipos, não a ordem pintada. Agora o número é a
+posição em `ordem_de_tab`, o invisível cai da conta e as duas pontas — prancheta e teclado —
+leem o mesmo vetor.
+
+**Provas de mutação.** Nove, cada uma com o teste que a matou nomeado na corrida:
+
+- `empresta_o_rotulo` sem `TextInput` → caem `o_documento_empresta_o_rotulo_que_vem_antes_no_tab`,
+  `o_rascunho_do_inspetor_responde_a_fala_e_a_casa_no_tab` **e** o aviso some de
+  `um_controle_focavel_sem_fala_propria_precisa_de_nome` (o campo passa a não ter nome emprestado);
+- `collect_ordem` ignorando o invisível → cai `a_ordem_do_tab_e_a_pintura_sem_quem_nao_recebe_foco`;
+- auditoria sem o filtro de visibilidade → cai `o_apagado_nao_e_audita_do_tab`;
+- auditoria sem a guarda de fala própria → caem `projeto_integro_nao_acha_nada` **e**
+  `relatorio_texto_diz_o_que_faz_e_o_que_falta`, que é como se descobriu que um botão sem legenda no
+  documento de teste fala o nome interno;
+- `passo` contando quem não recebe Tab → caem **seis**, em três arquivos:
+  `a_ordem_anunciada_e_a_mesma_do_tab_e_o_apagado_fora_da_contagem`,
+  `o_anuncio_junta_nome_papel_casa_e_estado_vivo`,
+  `a_arvore_da_plataforma_tem_uma_casa_por_widget_e_o_foco`,
+  `a_ordem_do_app_e_a_ordem_que_a_prancheta_numero`,
+  `o_apagado_continua_na_arvore_com_a_fala_de_esta_desabilitado` e
+  `o_tab_percorre_a_tela_anunciando_cada_controle`;
+- `casas_de_tab` voltando a contar os filhos diretos do root em vez da árvore → cai
+  `as_casas_do_tab_na_prancheta_sao_as_do_teclado_do_app`, exatamente o caso do neto dentro de
+  container e do invisível;
+- codegen sem escrever `.accessible_name` → cai `o_nome_acessivel_vai_para_o_widget_so_quem_tem`;
+- `widget_do_componente` descartando o nome do documento → caem
+  `o_nome_acessivel_do_documento_chega_na_fala` e `o_widget_do_documento_carrega_o_nome_acessivel`;
+- `nome_do_widget` ignorando o nome escrito → caem `o_campo_sem_nome_em_si_rouba_o_rotulo_de_antes`
+  e `o_nome_acessivel_do_documento_chega_na_fala`.
+
+**Sobreviveu de propósito uma, e tem nome.** A publicação da árvore no `gpu.rs` não tem teste:
+`Adapter::update_if_active` só trabalha com um leitor de tela conectado, e conectar um seria tocar o
+desktop do usuário — que é justamente o que a regra da máquina proíbe. O que se testa é a carga
+dela: todo o `TreeUpdate` vem de `a11y::arvore`, e são seis testes em `a11y.rs` mais quatro na sonda
+que pinam a árvore nó a nó. A ponte em si é conferida na janela nativa.
+
+**As suítes.** core **152**, data 36, codegen **32** (+1 ignorado), IDE 74, runtime **150**,
+designer **20**, inspector **8**, widgets 15 — **487 passes**, 0 falhas (eram 461). O salto é
+runtime +13 (seis em `a11y.rs`, quatro na sonda, três na ponte de design), core +10, inspector +2,
+codegen +1. `aether-valida` em `examples/loja` fecha com **0 achados**, agora incluindo o novo
+código de aviso no inventário.
+
+**Nível de risco: baixo, com uma contrapartida.** Nada escreve no mundo externo e nada muda a tela
+de quem não pediu: `accessible_name` é `#[serde(default, skip_serializing_if)]`, então `.aether` e
+`.aetherproj` antigos abrem, re-savam sem o campo — `documento_antigo_abre_sem_nome_acessivel` pina
+isso — e geram o mesmo código de antes. A contrapartida é que a janela do app agora carrega um
+adapter de acessibilidade: criado antes de a janela aparecer, e a árvore publicada por quadro só
+quando um leitor pede. Fica pendente a conferência na janela nativa com o NVDA/讲述人 ligado, que
+depende da tela estar livre.
+
+**Fica para a Fase 40:** empacotamento mobile (Android/iOS), `onLongPress` no desktop, escrita de
+volta em REST com a operação declarada no manifesto, escrita de volta no ODBC pela chave primária
+que o catálogo do driver devolve (`primary_keys()`), o helper de 32 bits para o IDE de 64 bits
+alcançar drivers de 32 bits, os campos de distribuição que só se escrevem no `.aether`
+(`justify_content`, `align_items`, `min_*`, `max_*`, `margin`, `flex_grow`) no inspetor, um
+`TabOrder` autoral como o do Delphi — hoje a ordem é a de pintura, e a conferência na janela nativa
+das fases 30 a 39.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

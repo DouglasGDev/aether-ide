@@ -29,6 +29,7 @@ Daí as proibições, todas nascidas de tela poluída que já existiu:
 | Número com cota conhecida em `TextEdit` | o autor digita `300000` e o campo engole | `DragValue` com `range`, `speed`, `suffix` e a cota no hover |
 | Lista de painel feita de `selectable_label` com a contagem no hover | o dado só aparece se o autor desconfia dele | `line_row` / `item` |
 | Célula de grade com a largura do próprio texto | uma coluna comprida empurra as vizinhas para fora | `cell` / `cell_editor` na largura combinada |
+| Fala do componente decidida onde ele é pintado | a prancheta diz uma coisa e o app fala outra | `aether-core::acessibilidade` é o dono; quem pinta só traduz |
 
 ## Anatomia de uma superfície
 
