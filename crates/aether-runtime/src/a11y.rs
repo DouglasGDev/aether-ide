@@ -149,6 +149,11 @@ impl Item {
 /// As peças da tela na ordem de pintura, cada uma com a sua casa na ordem do Tab. Quem está
 /// apagado continua na árvore — o leitor tem de dizer que o botão existe e está desabilitado —
 /// mas sai da contagem, porque o Tab não o visita.
+///
+/// A contagem e o rótulo que empresta fala vêm do percurso do autor (`layout.tab_order`), não
+/// da pintura: é a casa que a prancheta do IDE escreve no desenho. A ordem da lista devolvida
+/// continua a de pintura porque a árvore da plataforma é o empilhamento da tela — quem lê com o
+/// cursor virtual ouve a tela como ela aparece, e quem navega com o Tab anda pela ordem escrita.
 pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
     let mut flat: Vec<&Widget> = Vec::new();
     crate::layout::flatten(root, &mut flat);
@@ -159,7 +164,8 @@ pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
     let mut out = Vec::with_capacity(flat.len());
     let mut rotulo_antes: Option<String> = None;
     let mut passo = 0usize;
-    for (indice, widget) in flat.iter().copied().enumerate() {
+    for indice in crate::layout::percurso_do_tab(root) {
+        let widget = flat[indice];
         let tipo = widget.kind.component_type();
         let visita = crate::interact::interactive(widget.kind) && widget.props.enabled;
         if visita {
@@ -197,6 +203,7 @@ pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
             rotulo_antes = Some(nome);
         }
     }
+    out.sort_by_key(|item| item.indice);
     out
 }
 

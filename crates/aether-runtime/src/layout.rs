@@ -81,6 +81,41 @@ pub fn flatten<'a>(widget: &'a Widget, out: &mut Vec<&'a Widget>) {
     }
 }
 
+/// Os índices do achatamento na ordem em que o Tab visita a tela. A árvore é percorrida em
+/// pré-ordem, como em `flatten`, mas os irmãos saem na ordem do `tab_order` escrito no design
+/// — a mesma regra que a prancheta do IDE numera, aplicada ao widget vivo. O número de cada
+/// peça não muda: o que muda é a casa dela na visita, não a de pintura.
+pub fn percurso_do_tab(root: &Widget) -> Vec<usize> {
+    let mut rotas: Vec<(Vec<usize>, usize)> = Vec::new();
+    let mut caminho: Vec<usize> = Vec::new();
+    coletar_rotas(root, &mut 0, &mut caminho, &mut rotas);
+    rotas.sort_by(|a, b| a.0.cmp(&b.0));
+    rotas.into_iter().map(|(_, casa)| casa).collect()
+}
+
+/// Numerar exige andar na ordem de pintura (o índice é a casa no achatamento), então a rota do
+/// autor é guardada ao lado do número em vez de mandar no percurso.
+fn coletar_rotas(
+    widget: &Widget,
+    casa: &mut usize,
+    caminho: &mut Vec<usize>,
+    out: &mut Vec<(Vec<usize>, usize)>,
+) {
+    out.push((caminho.clone(), *casa));
+    *casa += 1;
+    let chaves: Vec<Option<i32>> = widget.children.iter().map(|f| f.layout.tab_order).collect();
+    let ordem = aether_core::ordem_por_tab_order(&chaves);
+    let mut rank = vec![0usize; ordem.len()];
+    for (casa_no_grupo, filho) in ordem.iter().enumerate() {
+        rank[*filho] = casa_no_grupo;
+    }
+    for (irmao, filho) in widget.children.iter().enumerate() {
+        caminho.push(rank[irmao]);
+        coletar_rotas(filho, casa, caminho, out);
+        caminho.pop();
+    }
+}
+
 /// Índice do pai de cada componente na ordem de `flatten`; `usize::MAX` no root.
 pub fn parents_of(root: &Widget) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();

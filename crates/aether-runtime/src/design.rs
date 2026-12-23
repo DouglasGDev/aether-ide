@@ -677,6 +677,45 @@ mod tests {
         );
     }
 
+    /// O `TabOrder` escrito no `.aether` é a ordem do teclado, do anúncio e da prancheta. As
+    /// três contas têm de bater com o design model: se divergissem, o autor veria "Tab 1" num
+    /// campo e o app focaria outro.
+    #[test]
+    fn o_tab_order_do_documento_manda_no_teclado_e_na_fala() {
+        let mut doc = tela_de(
+            "Pedido",
+            vec![
+                com_texto(rotulo("Cliente_rotulo", 20.0, 20.0), "Cliente"),
+                campo("Cliente_campo", 52.0),
+                botao("Salvar", "salvar_on_click", None, None),
+            ],
+        );
+        doc.root.children[2].layout.tab_order = Some(0);
+        let esperado = nomes_da_ordem(&doc);
+        assert_eq!(esperado, vec!["Salvar", "Cliente_campo"]);
+
+        let mut probe = sonda(&[("Pedido", doc.clone())]);
+        let visitados: Vec<String> = (0..esperado.len())
+            .map(|_| {
+                probe.tab(false);
+                probe.focado().expect("o Tab foca alguma coisa")
+            })
+            .collect();
+        assert_eq!(visitados, esperado, "o teclado anda pela casa escrita");
+        assert_eq!(
+            probe.ordem_de_tab(),
+            vec!["Salvar", "Cliente"],
+            "o rótulo continua emprestando a fala a quem vem depois dele no Tab escrito"
+        );
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Salvar"));
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Salvar, botão, 1 de 2"),
+            "a casa anunciada é a do autor, não a da pintura"
+        );
+    }
+
     /// O `AccessibleName` do desenho é o que o leitor fala; sem ele a tela continua tendo nome.
     #[test]
     fn o_nome_acessivel_do_documento_chega_na_fala() {

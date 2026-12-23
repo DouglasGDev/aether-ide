@@ -524,8 +524,7 @@ impl Probe {
     }
 
     pub fn tab(&mut self, reverso: bool) -> &mut Self {
-        let flat = achatados(&self.root);
-        let fired = interact::tab_focus(&mut self.inter, &flat, &self.app, reverso);
+        let fired = interact::tab_focus(&mut self.inter, &self.root, &self.app, reverso);
         self.despachar(fired);
         self
     }

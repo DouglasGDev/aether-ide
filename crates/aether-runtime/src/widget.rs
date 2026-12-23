@@ -210,6 +210,13 @@ impl Widget {
         self
     }
 
+    /// O `TabOrder` do Delphi: a casa deste widget entre os irmãos quando o Tab percorre a
+    /// tela. Sem esta chamada, o widget fica onde foi desenhado.
+    pub fn tab_order(mut self, ordem: i32) -> Self {
+        self.layout.tab_order = Some(ordem);
+        self
+    }
+
     /// Liga o widget a um campo de fonte de dados, como `DataSource` + `DataField`.
     pub fn bind(mut self, fonte: &str, campo: &str) -> Self {
         self.bind = Some((fonte.to_string(), campo.to_string()));

@@ -437,15 +437,15 @@ pub fn wheel(
     (true, fired)
 }
 
-/// Tab/Shift+Tab move o foco entre componentes interativos na ordem de pintura.
-pub fn tab_focus(
-    inter: &mut Interaction,
-    widgets: &[&Widget],
-    app: &App,
-    reverse: bool,
-) -> Vec<Fired> {
+/// Tab/Shift+Tab move o foco pela ordem que o autor escreveu: `layout.tab_order` troca os
+/// irmãos, e quem não escreveu nada fica na ordem de pintura. É o `TabOrder` do Delphi — a
+/// mesma conta que a prancheta do IDE numera e que a árvore de acessibilidade anuncia.
+pub fn tab_focus(inter: &mut Interaction, root: &Widget, app: &App, reverse: bool) -> Vec<Fired> {
     let mut fired = Vec::new();
-    let targets: Vec<usize> = (0..widgets.len())
+    let mut widgets: Vec<&Widget> = Vec::new();
+    crate::layout::flatten(root, &mut widgets);
+    let targets: Vec<usize> = crate::layout::percurso_do_tab(root)
+        .into_iter()
         .filter(|index| pode_interagir(widgets[*index]))
         .collect();
     let Some(&first) = targets.first() else {
@@ -1447,22 +1447,56 @@ mod tests {
             .rect(0.0, 40.0, 100.0, 30.0)
             .text_value("ab")
             .on_blur(noop_handler);
-        let widgets = [&button, &input];
+        let raiz = Widget::container("Tela").children(vec![button, input]);
         let mut inter = Interaction::default();
         let mut app = App::new(HashMap::new());
         app.set_text("Edit", "abc");
-        let fired = tab_focus(&mut inter, &widgets, &app, false);
-        assert_eq!(inter.focused, Some(0));
-        assert!(fired.is_empty());
-        let fired = tab_focus(&mut inter, &widgets, &app, false);
+        app.set_text("Edit", "abc");
+        let fired = tab_focus(&mut inter, &raiz, &app, false);
         assert_eq!(inter.focused, Some(1));
+        assert!(fired.is_empty());
+        let fired = tab_focus(&mut inter, &raiz, &app, false);
+        assert_eq!(inter.focused, Some(2));
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].event, EVENT_ON_BLUR);
         assert_eq!(inter.caret, 3);
-        let fired = tab_focus(&mut inter, &widgets, &app, true);
-        assert_eq!(inter.focused, Some(0));
+        let fired = tab_focus(&mut inter, &raiz, &app, true);
+        assert_eq!(inter.focused, Some(1));
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].event, EVENT_ON_BLUR);
+    }
+
+    /// O `TabOrder` do desenho manda no teclado: o widget desenhado por último, escrito na casa
+    /// zero, é o primeiro que o Tab encontra. É a mesma ordem que a prancheta do IDE numera.
+    #[test]
+    fn o_tab_order_do_design_manda_no_teclado() {
+        let raiz = Widget::container("Tela").children(vec![
+            Widget::button("Ok").rect(0.0, 0.0, 80.0, 30.0),
+            Widget::button("Cancelar").rect(0.0, 80.0, 80.0, 30.0),
+            Widget::text_input("Edit")
+                .rect(0.0, 40.0, 100.0, 30.0)
+                .tab_order(0),
+        ]);
+        let mut inter = Interaction::default();
+        let app = App::new(HashMap::new());
+        let mut visitados = Vec::new();
+        for _ in 0..3 {
+            tab_focus(&mut inter, &raiz, &app, false);
+            visitados.push(inter.focused.unwrap());
+        }
+        assert_eq!(
+            visitados,
+            vec![3, 1, 2],
+            "o campo escrito na casa zero passa na frente dos botões desenhados antes dele"
+        );
+        tab_focus(&mut inter, &raiz, &app, false);
+        assert_eq!(inter.focused, Some(3), "o ciclo volta ao escrito zero");
+        tab_focus(&mut inter, &raiz, &app, true);
+        assert_eq!(
+            inter.focused,
+            Some(2),
+            "Shift+Tab anda ao contrário da ordem escrita"
+        );
     }
 
     #[test]

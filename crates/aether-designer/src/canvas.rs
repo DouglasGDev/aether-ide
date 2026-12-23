@@ -1578,6 +1578,32 @@ mod tests {
         );
     }
 
+    /// O número pintado é o do autor: um botão desenhado por último e escrito na casa zero
+    /// recebe o `Tab 1` da prancheta, e os demais descem — a prancheta não tem conta própria.
+    #[test]
+    fn a_prancheta_numero_pelo_tab_order_escrito() {
+        let mut ultimo = ComponentNode::new(ComponentType::Button).with_name("Cancelar");
+        ultimo.layout.tab_order = Some(0);
+        let raiz = ComponentNode::new(ComponentType::Container)
+            .with_name("Forma")
+            .with_child(ComponentNode::new(ComponentType::Button).with_name("Salvar"))
+            .with_child(ComponentNode::new(ComponentType::TextInput).with_name("Campo"))
+            .with_child(ultimo);
+        let ordem: Vec<&str> = ordem_de_tab(&raiz)
+            .iter()
+            .filter_map(|id| raiz.find(*id))
+            .map(|n| n.name.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(ordem, vec!["Cancelar", "Salvar", "Campo"]);
+        let casas = casas_de_tab(&raiz);
+        assert_eq!(
+            casas.get(&raiz.children[2].id),
+            Some(&1),
+            "quem escreveu zero leva o Tab 1"
+        );
+        assert_eq!(casas.get(&raiz.children[0].id), Some(&2));
+    }
+
     #[test]
     fn invisible_and_clipped_children_do_not_capture_pointer() {
         let mut doc = DesignDocument::default();
