@@ -1588,6 +1588,114 @@ de volta em REST com a operação declarada no manifesto, escrita de volta no OD
 que o próprio catálogo do driver devolve (`primary_keys()`), e a conferência na janela nativa das
 fases 30 a 36.
 
+### Fase 37 — Layout responsivo por flex
+
+**O que era.** O backlog das fases 34 a 36 empurrava "layout responsivo por flex" para a frente.
+Antes de escrever código, fui procurar o que já existia — e o que achei não foi uma funcionalidade
+faltando, foi um contrato pendurado. `LayoutConstraints` serializa **quatorze** campos em todo
+`.aether` gravado, e dez deles são a metade de distribuição (`min_width`, `min_height`, `max_width`,
+`max_height`, `margin`, `padding`, `flex_direction`, `justify_content`, `align_items`, `gap`). Um
+`git grep` no HEAD acha **dois leitores** dessa metade, e os dois são teste: `commands.rs:780`
+escreve `gap` só para exercitar o round-trip do RON, e `tests.rs:177` confere que o default é zero.
+Nenhum runtime, nenhum codegen, nenhum canvas e nenhum inspetor lia. Os `.padding` que aparecem em
+`scene.rs` e `canvas.rs` são o `ResolvedStyle` da cascata de estilo — outro campo, com outro dono.
+
+**A regra que a fase não pode quebrar.** Flex é opt-in. Ligá-lo em silêncio reescreveria a tela de
+quem já a desenhou com coordenadas absolutas, e o README promete que o canvas é um preview de
+design. Então `flex` cai em `false` com `#[serde(default)]`, o codegen só escreve `.layout(...)`
+quando tem flex no nó ou no pai, e `apply_anchors` só pula o filho de container flex.
+
+**O que foi feito.**
+
+1. `aether-core`: `flex: bool` e `flex_grow: f32` entram em `LayoutConstraints`, ambos com
+   `#[serde(default)]`. `flex_grow` existe porque `Percent` + `Stretch` + `justify_content` não
+   preenchem a sobra do eixo principal — é o caso "logo fixo, título ocupa o resto" do Delphi.
+2. `aether-runtime`: `Widget` ganha o campo `layout: LayoutConstraints` e o construtor
+   `.layout(...)`, e o prelude passa a exportar `AlignItems`, `Dimension`, `FlexDirection`,
+   `JustifyContent` e `LayoutConstraints` para o `ui.rs` gerado poder nomeá-los.
+3. `layout.rs` é o coração. Sete traduções (`tamanho`, `limite`, `borda`, `preenchimento`, `direcao`,
+   `justificacao`, `alinhamento`) levam o `Dimension`/`Edges`/enum do desenho para o vocabulário do
+   Taffy, e `build` passa a ter três caminhos: o root mede **a janela**; o filho de container flex
+   mede o pai pelas suas `Dimension`, com `min`/`max`, `margin` e `flex_grow`; o filho de container
+   comum continua `Position::Absolute` cravado no `(x, y)` relativo ao pai. `padding`, direção,
+   justificação, alinhamento e `gap` só entram no estilo com `flex` ligado.
+4. `layout(root, area)` recebe a janela inteira e o root passa a medir `area` em vez do desenho — é
+   isso que faz um `Percent(50)` valer metade da janela e não metade do documento. `gpu.rs` passa
+   `client_rect()` e a sonda passa a sua `area`.
+5. `apply_anchors` pula o filho cujo pai tem `flex`: âncora e flex são dois donos do mesmo
+   retângulo, e quem é filho de container flex já saiu do Taffy resolvido.
+6. `aether-codegen`: `write_widget` propaga `item` (o pai é container flex?) e `write_layout` emite
+   `.layout(LayoutConstraints { …, ..LayoutConstraints::default() })` só com o que tem dono no
+   runtime — `width`, `height`, `min_*`, `max_*`, `margin` e `flex_grow` quando o nó é item, e
+   `flex`, direção, justificação, alinhamento, `padding` e `gap` quando o nó é container. Documento
+   sem flex gera o mesmo `ui.rs` de antes.
+7. No IDE, o inspetor ganha o bloco **Flex** em Geometria — caixa "ligado", combo **Sentido** e
+   campo **Espaço** — com a dica no formato das âncoras ("Vale para o app em execução"). O canvas
+   pinta um selo `flex` no canto do container que pediu, para o autor não ligar a chave e não ver
+   nada acontecer.
+
+**O erro que um teste achou, não a leitura.** `o_filho_em_percentual_medida_a_janela_e_nao_o_desenho`
+estourou com `width: 18000.0` esperando `180.0`: o `Dimension::Percent` do desenho guarda 0 a 100
+(`Percent(50.0)` é metade) e o `from_percent` do Taffy guarda fração, de 0 a 1. Sem a divisão por
+100, um `Percent(50)` virava 5000% da janela. A correção está em `tamanho` e em `limite`, com o
+descompasso escrito no comentário — porque a próxima pessoa a ler aqueles dois sítios vai achá-lo
+errado de novo.
+
+**Provas de mutação.** Nove mutações, uma a uma, cada uma com o backup fora do repositório e o
+checksum conferido na restauração:
+
+- tirar o pulo de âncora do filho de container flex → cai `a_ancora_nao_mexe_no_filho_de_container_flex`;
+- tratar todo filho como item de flex → cai **seis**, incluindo as três que provam o caminho
+  absoluto (`child_inside_container_uses_screen_coordinates`, `nested_child_offset_is_relative_to_parent`,
+  `ancora_filha_segue_o_container_ancorado`) e `sem_flex_ligado_direcao_e_gap_nao_mexem_na_tela`;
+- tirar a divisão por 100 → cai `o_filho_em_percentual_medida_a_janela_e_nao_o_desenho`;
+- root medindo o desenho em vez da janela → cai `o_filho_em_percentual_medida_a_janela_e_nao_o_desenho`,
+  `o_filho_com_largura_auto_esticna_no_container_em_coluna` e `o_documento_com_flex_reflui_com_a_janela`;
+- codegen escrevendo `.layout` para quem não tem flex → cai `documento_sem_flex_nao_gera_ruido_de_layout`
+  e `so_escreve_o_layout_que_tem_dono_no_runtime`;
+- codegen não propagando o flex do pai para o filho → cai os dois testes de flex do codegen;
+- `#[serde(default)]` fora de `flex` → cai **quatro**, entre eles `exemplo_loja_carrega_com_dados_e_cursores`
+  e `exemplo_loja_passa_na_auditoria`, que carregam o `.aether` de verdade do repositório: o
+  backward compat não protege uma string sintética, protege um artefato do repo;
+- filho absoluto virando `Position::Relative` → cai `ancora_propaga_o_novo_tamanho_da_janela`;
+- aparar o inset do filho absoluto na largura da janela → cai **só** `a_janela_menor_que_o_desenho_nao_move_quem_nao_pediu_flex`,
+  o canto que os testes de âncora não cobriam (eles só usam janela igual e maior).
+
+**A mutação que sobreviveu, e por quê.** Tirar a guarda `if widget.layout.flex` que envolve `padding`,
+direção, justificação, alinhamento e `gap` **não derrubou nenhum teste**. Medido, não suposto: com o
+Taffy 0.17 um container cujos filhos são todos `Position::Absolute` ignora as propriedades de flex —
+direção, justificação e alinhamento não têm a quem se aplicar, `gap` não tem par, e o `padding` não
+entra no contêiner de bloco dos filhos absolutos. A guarda hoje é intenção e proteção para o dia em
+que isso mudar; `o_padding_de_um_container_sem_flex_nao_move_os_filhos` pina a metade observável
+(um documento com `padding` declarado não move os filhos) e nada além disso.
+
+**Onde a fase para de verdade.** O canvas do IDE **não** roda o flex: continua preview de design com
+coordenadas absolutas, e a única mudança nele é o selo. Duas razões medidas. `Widget` não carrega
+`ComponentId`, então devolver os rect do Taffy aos nós do documento exigiria ou colocar um id no
+`Widget` — o que atravessa codegen, sonda, `gpu.rs` e `scene.rs` — ou duplicar a tradução
+`Dimension`→Taffy no designer, criando uma segunda fonte da verdade para a mesma regra. As duas
+custam mais do que vale antes da conferência na janela nativa. Fica registrado como pendência. O que
+também não está no inspetor: `justify_content`, `align_items`, `min_*`, `max_*`, `margin` e
+`flex_grow` — só se escrevem no `.aether`. O precedente é o próprio inspetor, que já mostra
+`Largura`/`Altura` como campo só-leitura quando a dimensão não é `Px`.
+
+**Suites.** core 142, data 36, codegen 31 (+1 ignorado), IDE 74, runtime 130, designer 11,
+inspector 6, widgets 15 — **445 passes**, 0 falhas. Antes da fase eram 428; o ganho é core +1,
+codegen +3 e runtime +13 (`layout` foi de 5 para 17 e `design` de 5 para 6). Os 117 testes que já
+existiam no runtime continuaram verdes logo depois do refactor de `layout.rs`, **antes** de qualquer
+teste novo existir — que é a prova de que o caminho absoluto não se mexeu.
+
+**Nível de risco: Baixo.** Nada escreve no mundo externo e nada muda a tela de quem não pediu:
+`flex` default `false` com `#[serde(default)]`, codegen sem flex sem ruído, `apply_anchors` pulando
+só o filho de container flex. O risco que sobra é do autor e tem nome: quem ligar flex num container
+perde as coordenadas absolutas dos filhos ali dentro — o `(x, y)` continua gravado no desenho, mas o
+app em execução passa a ignorá-lo.
+
+Fica para a Fase 38: acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
+(Android/iOS), `onLongPress` no desktop, escrita de volta em REST com a operação declarada no
+manifesto, escrita de volta no ODBC pela chave primária que o próprio catálogo do driver devolve
+(`primary_keys()`), o flex no canvas do IDE e a conferência na janela nativa das fases 30 a 37.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
