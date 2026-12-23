@@ -1402,9 +1402,92 @@ e `gravar_recusa_o_que_nao_e_tabela_inteira`), toda coluna virar chave cai quatr
 `a_escrita_recusa_coluna_e_chave_que_a_fonte_nao_tem`) e apagar quem a fonte também tem cai quatro
 (`o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco`, `a_chave_casa_com_o_valor_guardado_de_outro_jeito`,
 `a_escrita_atualiza_insere_e_remove_pela_chave` e `o_valor_com_aspas_e_ponto_e_vira_dado_e_nao_sql`).
-Fica para a Fase 35: acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
+Fica para a Fase 36: acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
 (Android/iOS), layout responsivo por flex, `onLongPress` no desktop, escrita de volta em REST com a
 operação declarada no manifesto e a conferência na janela nativa das fases 30 a 34.
+
+### Fase 35 — Outros bancos de dados pelo conector ODBC
+
+**O que era.** "Banco de dados" no Aether significava SQLite e nada mais: `sqlite:arquivo.db#tabela`
+era o único conector de banco, e a pergunta do autor ("preciso de compatibilidade com outros bancos,
+não só SQLite") não tinha resposta. Delphi respondia isso com ADO/ODBC — o componente falava com o
+banco pelo driver instalado na máquina, e quem falava o SQL era o driver.
+
+**O que foi feito.**
+
+1. `odbc:<conexão>#<tabela|SELECT>` entrou na gramática do `aether_core::Conector`, entre o `sqlite:`
+   e o REST. A `<conexão>` é o nome de um DSN **ou** a string de conexão inteira
+   (`Driver={SQL Server};Server=localhost;Database=loja;Trusted_Connection=yes`), e o separador é o
+   primeiro `#` — o mesmo do `sqlite:`.
+2. A senha não entra no manifesto. `senha_literal` procura `PWD=`/`Password=` na string de conexão e
+   recusa **valor literal** com nome próprio; `%VAR%` e `${VAR}` passam, porque a expansão acontece na
+   abertura (`expandido()`), nunca na análise. O erro aponta a chave e o marcador e **não repete o
+   valor vazado** — o manifesto é clonado e versionado.
+3. O identificador do ODBC aceita o ponto, o do SQLite não. `dbo.pedidos` é como o SQL Server se
+   escreve na vida real e `pedidos.csv` é o nome que o driver de arquivo dá à tabela; `eh_selecao`
+   virou `eh_selecao(consulta, identificador)` e cada conector leva o seu predicado. Sem espaço e sem
+   `;` um token só pode ser referência de tabela, então o ponto não abre porta para escrita.
+4. Leitura sempre. A mesma `eh_selecao` do SQLite barra `DROP`/`UPDATE`/`INSERT`/`DELETE`/`PRAGMA`/
+   `attach` e qualquer `;` no meio; o reader só executa o que passou.
+5. `odbc-api` 30.1 entrou como dependência **de alvo** (`[target.'cfg(windows)'.dependencies]`) com
+   `--no-default-features --features odbc_version_3_80`: quatro pacotes (`odbc-sys`, `widestring`,
+   `atoi`, `odbc-api`), sem `prompt` (que puxaria `winit` só para caixa de mensagem) e sem `derive`.
+   Fora do Windows não há gerenciador de ODBC que abra a conexão, e forçar o unixODBC em quem só quer
+   ler um CSV seria custo sem ganho — o `odbc()` de fora do Windows recusa com nome próprio.
+6. O reader (`aether_data::odbc`) é `Environment` único do processo (`odbc_api::environment()`, um
+   `OnceLock`), `connect_with_connection_string`, `execute(&sql, (), None)` — `()` é o marcador de
+   "sem parâmetros" do odbc-api e devolve `Some(cursor)` — `column_names()`, `TextRowSet::for_cursor`
+   com lote de 500 e teto de 4096 bytes por célula, `bind_buffer` e `fetch_with_truncation_check(true)`.
+   A checagem de corte é o que separa "lido" de "lido menos o que não coube": célula acima do teto
+   para a leitura com erro nomeado em vez de chegar cortada.
+7. `Dbq=` é arquivo do banco, então entrou no caminho que já existia: `arquivo()` devolve o valor do
+   `Dbq` (o aviso "sumiu do disco" e o `conector_aviso` do IDE alcançam o `.mdb`), e `para_o_app()`
+   sobe o `Dbq` um nível igual ao do `sqlite:` — `dbq_subido` reescreve só o par `Dbq=` e deixa o
+   resto da string como está. DSN e servidor não têm arquivo e não se mexem.
+8. No IDE o braço novo é recusa com nome: o botão **gravar na origem** fica desligado com a dica
+   "O conector odbc só lê o banco de fora: a escrita de volta ainda não foi entregue", e
+   `gravar_na_origem` responde o mesmo se a origem mudar depois. A legenda do campo de origem passou a
+   listar as quatro gramáticas e a falar de segredo em geral ("Segredo fica escrito como `%VAR%`"),
+   em vez de só do token do REST. A recusa da escrita continua nomeando o que aceita:
+   "só sqlite: recebe escrita por tabela".
+
+**Onde o plano desviou.** Duas coisas, ambas contra o meu plano inicial. (a) Eu ia escrever o
+conector para "qualquer plataforma"; o `odbc-sys` não acha cabeçalho para linkar fora do Windows, então
+a dependência virou de alvo e o `odbc()` ganhou um irmão `#[cfg(not(windows))]` que recusa com nome. A
+gramática continua no `aether-core`, que é puro texto e vale em qualquer plataforma. (b) Eu ia provar o
+reader com um teste de leitura de verdade no gate normal — e não dá: o gerenciador de ODBC só mostra
+driver da mesma largura do processo, o IDE é 64 bits e nesta máquina o processo de 64 bits vê **um**
+driver (SQL Server), sem servidor atrás. O processo de 32 bits vê dezessete (texto, Access, dBase,
+Excel, Paradox, Oracle, SQL Server). O teste de leitura de verdade por isso só compila em
+`target_pointer_width = "32"`; rodei `cargo test -p aether-data --target i686-pc-windows-msvc` para
+prová-lo, e leu um CSV de verdade pelo driver texto (`campos=["id","nome"]`,
+`linhas=[[Inteiro(1), Texto("Ana")], [Inteiro(2), Texto("Beto")]]`, célula vazia virando
+`DataValue::Vazio`). **Nenhum banco vivo foi tocado**: o fixture é um CSV em diretório temporário e o
+DSN fantasma não existe. Instalei o alvo `i686-pc-windows-msvc` só para isso; ele continua instalado.
+
+**Entregável.** `aether-core` (variante `Odbc`, `fn odbc`, `senha_literal`, `dbq_de`, `dbq_subido`,
+`identificador`/`eh_identificador_odbc` e `eh_selecao` parametrizada), `aether-data` (`odbc()` nas duas
+larguras, o braço em `fonte()`, o teto de célula e o recuo da recusa de escrita) e `aether-ide` (braço
+de recusa no botão e na legenda). O `codegen` não mudou: `para_o_app().escrever()` já cobria qualquer
+variante, e o app gerado continua só de leitura.
+
+Suites verdes: core 141, data 29, codegen 28 (+1 ignorado), IDE 74, runtime 117, designer 11,
+inspector 6, widgets 15 — 421 passes. A sonda passa nos dois exemplos (`loja.aetherproj` com 0 achados
+nas 10 ações). Sete mutações provaram-se uma a uma, cada uma morta por teste nomeado: `senha_literal`
+nunca disparar cai `a_senha_do_odbc_fica_fora_do_manifesto`, tratar marcador como segredo cai o mesmo
+teste, `arquivo()` sem o `Dbq` cai `o_odbc_guarda_a_conexao_do_driver_inteira`, `para_o_app` sem subir
+o `Dbq` cai o mesmo, o identificador sem ponto cai `o_odbc_le_pelo_driver_e_recusa_escrita`,
+`at(coluna, linha)` trocado cai `o_odbc_le_o_arquivo_que_o_driver_texto_traz` e
+`fetch_with_truncation_check(false)` cai o mesmo.
+
+**Nível de risco: Médio.** É leitura pura contra um driver de terceiros, e o que segura o risco é a
+gramática já recusar escrita antes de o driver ser alcançado, a senha só como marcador, o teto de
+célula com erro em vez de corte silencioso e a dependência de alvo. O risco que sobra é do lado do
+autor: driver de 32 bits não é visto pelo IDE de 64 bits, e a mensagem do gerenciador ("Nome da fonte
+de dados não encontrado") não explica isso — fica registrado aqui e no README. Fica para a Fase 36:
+acessibilidade, empacotamento mobile, layout responsivo por flex, `onLongPress` no desktop, escrita de
+volta em REST com a operação declarada no manifesto, escrita de volta no ODBC pela chave primária que o
+próprio catálogo do driver devolve (`primary_keys()`), e a conferência na janela nativa das fases 30 a 35.
 
 ## 6. Matriz de Risco e Realismo
 

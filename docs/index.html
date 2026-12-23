@@ -862,10 +862,10 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Dados <span class="contagem">13</span></h3>
+          <h3>Dados <span class="contagem">14</span></h3>
           <ul>
             <li>Fontes estilo <code>TDataSource</code>: esquema e registros no manifesto</li>
-            <li>Conectores <code>csv:</code>, <code>sqlite:arquivo.db#tabela</code> e <code>https://api/x#data.itens</code></li>
+            <li>Conectores <code>csv:</code>, <code>sqlite:arquivo.db#tabela</code>, <code>odbc:DSN_LOJA#pedidos</code> e <code>https://api/x#data.itens</code></li>
             <li><code>%VAR%</code> do ambiente e recuo para as linhas do manifesto</li>
             <li>REST autenticado (<code>Bearer</code>) e paginado (<code>?page=*</code>) — o token nunca vai para o projeto nem para o código</li>
             <li><code>ListView</code> e <code>ComboBox</code> lendo a fonte, com cursor e roda</li>
@@ -873,6 +873,7 @@
             <li><strong>Fonte viva</strong>: prazo (<code>ttl</code>), recarga automática e estampa que preserva a edição do autor</li>
             <li><strong>Gravar na origem</strong>: o CSV é reescrito por cima com escrita temporária + <code>rename</code></li>
             <li><strong>Gravar na tabela SQLite</strong>: reconciliação pela chave primária — atualiza, insere e remove numa transação só com todo valor ligado como parâmetro; sem chave primária única o Aether recusa em vez de duplicar</li>
+            <li><strong>Outros bancos pelo ODBC</strong>: Access, SQL Server, Oracle, dBase e Paradox entram pela mesma fonte — DSN ou string de conexão inteira, senha só como <code>%VAR%</code>, leitura sempre (<code>UPDATE</code>/<code>INSERT</code>/<code>DROP</code> recusados antes de o driver ser alcançado) e célula acima do teto para a leitura em vez de chegar cortada</li>
             <li><strong>Fonte viva no app gerado</strong>: o prazo vale dentro do app — o conector reabre sozinho com a janela parada, o cursor segue o registro e a origem fora do ar deixa as linhas como estavam</li>
             <li><strong>Lista virtualizada no app</strong>: o <code>ListView</code> desenha só a fatia que cabe na caixa — 5.000 registros custam o mesmo quadro de dez</li>
             <li><strong>Suspensa com teto e rolagem</strong>: o <code>ComboBox</code> ligado à fonte mostra dez linhas e a roda rola o que passa do teto — 5.000 registros não fazem 140.000 px de suspensa</li>

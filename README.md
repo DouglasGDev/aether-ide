@@ -109,7 +109,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Suspensa do `ComboBox` com teto e rolagem: a caixa ligada à fonte mostra dez linhas e a roda rola o que passa do teto — 5.000 registros não fazem 140.000 px de suspensa, o clique devolve o índice da coluna e a sonda só escolhe o que está pintado | ✅ |
 | Suspensa do `ComboBox` dentro da janela: perto do rodapé ela vira para cima, se corta no lado que tem mais espaço e nunca sai da tela — a fatia pintada cobre a janela visível inteira, sem faixa em branco no pé da caixa durante a rolagem | ✅ |
 | Gravar na tabela SQLite: reconciliação pela chave primária — atualiza o que já está lá, insere o que a fonte trouxe e remove o que a fonte não tem, numa transação só com todo valor ligado como parâmetro; o ensaio em `READ_ONLY` conta antes de escrever e a remoção pede confirmação, sem chave primária única ou com `SELECT` na origem o Aether recusa com nome próprio | ✅ |
-| Layout responsivo por flex, acessibilidade, empacotamento mobile, escrita de volta em REST e `onLongPress` no desktop | 🚧 pendente |
+| Layout responsivo por flex, acessibilidade, empacotamento mobile, escrita de volta em REST e no ODBC (pela chave primária que o catálogo do driver devolve) e `onLongPress` no desktop | 🚧 pendente |
 
 O canvas do IDE é um **preview de design** (coordenadas absolutas, snap de 8 px); a execução real — com o renderizador wgpu próprio — acontece no projeto gerado. `onLongPress` ainda não é disparado pelo runtime desktop — chega com o toque longo da fase mobile.
 
