@@ -196,6 +196,9 @@ impl ObjectInspector {
                             None => "o Tab não passa aqui".to_string(),
                         },
                     );
+                    if !is_root {
+                        draw_tab_order(ui, hints.raiz, draft, &mut changed, &mut commit);
+                    }
 
                     panel::section(
                         ui,
@@ -1005,6 +1008,77 @@ fn draw_distribuicao(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, 
          ele do tamanho do próprio Largura/Altura; dois componentes com 1 dividem a sobra meio a \
          meio, e um com 2 contra um com 1 leva dois terços.",
     );
+}
+
+/// O `TabOrder` da Object Inspector do Delphi: a casa do componente entre os irmãos quando o
+/// Tab percorre a tela. Sem número ele fica onde foi desenhado; `numerar` escreve a casa que
+/// ele já tem, para o clique não mover nada sozinho, e o número seguinte troca de lugar. A
+/// linha de cima («2 de 4») é sempre a conta de quem percorre — a mesma da prancheta.
+fn draw_tab_order(
+    ui: &mut egui::Ui,
+    raiz: &ComponentNode,
+    draft: &mut ComponentNode,
+    changed: &mut bool,
+    commit: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        let casa_de_pintura = casa_de_pintura(raiz, draft);
+        match &mut draft.layout.tab_order {
+            Some(ordem) => {
+                let rotulo = field_label(ui, "TabOrder");
+                let resposta = ui
+                    .add(egui::DragValue::new(ordem).range(0..=64).speed(1.0))
+                    .labelled_by(rotulo.id);
+                record_edit(&resposta, changed, commit);
+                if ui
+                    .add(egui::Button::new(RichText::new("auto").size(11.0)))
+                    .clicked()
+                {
+                    draft.layout.tab_order = None;
+                    *changed = true;
+                    *commit = true;
+                }
+            }
+            None => {
+                ui.label(
+                    RichText::new("TabOrder: onde foi desenhado")
+                        .size(11.5)
+                        .color(MUTED),
+                );
+                if ui
+                    .add(egui::Button::new(RichText::new("numerar").size(11.0)))
+                    .clicked()
+                {
+                    draft.layout.tab_order = casa_de_pintura;
+                    *changed = true;
+                    *commit = true;
+                }
+            }
+        }
+    })
+    .response
+    .on_hover_text(
+        "O `TabOrder` do Delphi. Sem número, o Tab visita o componente na ordem em que ele foi \
+         desenhado; com um número, ele troca de lugar com os irmãos — zero vai para a frente, \
+         mesmo contra quem só estava lá por acaso. Quem lê com o leitor de tela ouve a casa \
+         («2 de 4») e anda pelo mesmo caminho.",
+    );
+}
+
+/// A casa que o componente ocupa hoje por ter sido desenhado nesta posição entre os irmãos.
+fn casa_de_pintura(raiz: &ComponentNode, alvo: &ComponentNode) -> Option<i32> {
+    fn procura(node: &ComponentNode, alvo: &ComponentNode) -> Option<i32> {
+        for (casa, filho) in node.children.iter().enumerate() {
+            if filho.id == alvo.id {
+                return Some(casa as i32);
+            }
+            if let Some(casa) = procura(filho, alvo) {
+                return Some(casa);
+            }
+        }
+        None
+    }
+    procura(raiz, alvo)
 }
 
 /// O editor de uma `Dimension`: o modo (`auto`, `px`, `%`) num combo curto e o número quando
@@ -2069,7 +2143,10 @@ mod tests {
         let entrada = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1280.0, 900.0),
+                // Alto o bastante para a prancheta inteira caber: quando o conteúdo passa da
+                // tela, o egui empurra a Area para cima e o retângulo lido no quadro anterior
+                // já não é o do botão que se aperta.
+                egui::vec2(1280.0, 1600.0),
             )),
             events: eventos,
             ..Default::default()
@@ -2315,6 +2392,157 @@ mod tests {
             gravado.layout.justify_content,
             JustifyContent::Center,
             "escolher «no centro» não escreveu Center no documento"
+        );
+    }
+
+    /// Tela com dois botões lado a lado para o autor numerar: a ordem do Tab é deles.
+    fn dois_botoes() -> (DesignDocument, ComponentId) {
+        let mut caixa = ComponentNode::new(ComponentType::Container).with_name("Caixa");
+        caixa
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Salvar"));
+        caixa
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Cancelar"));
+        let alvo = caixa.children[1].id;
+        (DesignDocument::new("T").with_root(caixa), alvo)
+    }
+
+    /// Numerar escreve a casa que o componente já tem por ter sido desenhado ali, então a
+    /// tela não se move com o clique — e `auto` apaga o número de volta.
+    #[test]
+    fn o_inspetor_numerar_nao_move_nada_sozinho() {
+        let ctx = egui::Context::default();
+        let (doc, id) = dois_botoes();
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        assert!(
+            pintado.iter().any(|(t, _)| t == "2 de 2"),
+            "o segundo botão não aponta a casa dele: {:?}",
+            pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        let numero = caixa_de(&pintado, "numerar");
+        aperta(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            numero.center(),
+        );
+        let gravado = gravados.last().expect("numerar não chegou ao desenho");
+        assert_eq!(gravado.layout.tab_order, Some(1));
+        assert_eq!(
+            ordem_de_tab(&doc.root).len(),
+            2,
+            "a casa escrita não mudou quantos o Tab visita"
+        );
+
+        // O número volta para a tela pelo documento, como no IDE: é dele que o inspetor relê
+        // o rascunho, e é assim que o `auto` aparece ao lado do campo.
+        let com_numero = gravado.clone();
+        let pintado = pintar(
+            &ctx,
+            &doc,
+            &com_numero,
+            &mut inspetor,
+            Vec::new(),
+            &mut gravados,
+        );
+        let apagar = caixa_de(&pintado, "auto");
+        let antes = gravados.len();
+        aperta(
+            &ctx,
+            &doc,
+            &com_numero,
+            &mut inspetor,
+            &mut gravados,
+            apagar.center(),
+        );
+        assert_eq!(
+            gravados[antes..].last().map(|n| n.layout.tab_order),
+            Some(None),
+            "o auto tinha de apagar o número"
+        );
+    }
+
+    /// Trocar a casa no inspetor troca a visita na tela — e a linha «2 de 2» vira «1 de 2»
+    /// enquanto o autor escreve, porque o número que se mostra é o do rascunho, não o do disco.
+    #[test]
+    fn escrever_o_tab_order_no_inspetor_move_o_teclado() {
+        let ctx = egui::Context::default();
+        let (doc, id) = dois_botoes();
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        aperta(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            caixa_de(&pintado, "numerar").center(),
+        );
+
+        let numerado = gravados.last().expect("numerar").clone();
+        let pintado = pintar(
+            &ctx,
+            &doc,
+            &numerado,
+            &mut inspetor,
+            Vec::new(),
+            &mut gravados,
+        );
+        let campo = caixa_de(&pintado, "1");
+        let ponto = campo.center();
+        aperta(&ctx, &doc, &numerado, &mut inspetor, &mut gravados, ponto);
+        quadro(
+            &ctx,
+            &doc,
+            &numerado,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Text("0".into())],
+        );
+        quadro(
+            &ctx,
+            &doc,
+            &numerado,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let gravado = gravados
+            .last()
+            .expect("a casa digitada não chegou ao desenho");
+        assert_eq!(gravado.layout.tab_order, Some(0), "{gravado:?}");
+
+        // A casa anunciada na própria linha acompanha o rascunho: o autor vê o efeito do número
+        // antes de fechar o inspetor.
+        let escrito = gravado.clone();
+        let pintado = pintar(
+            &ctx,
+            &doc,
+            &escrito,
+            &mut inspetor,
+            Vec::new(),
+            &mut gravados,
+        );
+        assert!(
+            pintado.iter().any(|(t, _)| t == "1 de 2"),
+            "escrito zero, o inspetor ainda diz a casa antiga: {:?}",
+            pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
     }
 

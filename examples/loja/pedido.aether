@@ -397,6 +397,7 @@
                     justify_content: Start,
                     align_items: Stretch,
                     gap: 0.0,
+                    tab_order: Some(3),
                 ),
                 children: [],
                 events: [
