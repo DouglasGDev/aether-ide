@@ -239,9 +239,11 @@ fn tela_com_rascunho<'a>(
         return Cow::Borrowed(alvo);
     }
     let mut tela = root.clone();
-    substituir_no(&mut tela, alvo)
-        .then_some(Cow::Owned(tela))
-        .unwrap_or(Cow::Borrowed(root))
+    if substituir_no(&mut tela, alvo) {
+        Cow::Owned(tela)
+    } else {
+        Cow::Borrowed(root)
+    }
 }
 
 fn substituir_no(node: &mut ComponentNode, alvo: &ComponentNode) -> bool {

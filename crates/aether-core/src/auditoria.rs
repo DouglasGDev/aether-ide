@@ -5,9 +5,12 @@
 //! É a leitura estática do desenho. A mesma pergunta sobre cor e navegação, respondida
 //! no código que roda de verdade, fica em `aether_runtime::probe`.
 
+use std::collections::HashMap;
+
 use crate::{
-    AppProject, Color, ComponentNode, ComponentType, DesignDocument, EventHandler, NavMode,
-    RUNTIME_EVENTS, StyleResolver, aceita_ligacao, data_binds, nav_flows, supported_events_for,
+    AppProject, Color, ComponentId, ComponentNode, ComponentType, DesignDocument, EventHandler,
+    NavMode, RUNTIME_EVENTS, StyleResolver, aceita_ligacao, data_binds, focavel_por_tab, nav_flows,
+    nomes_acessiveis, supported_events_for, tem_fala_propriia,
 };
 
 /// Peso do achado: `Bloqueiro` impede gerar e navegar, `Aviso` informa sem impedir.
@@ -246,7 +249,8 @@ pub fn auditar_com_projeto(doc: &DesignDocument, projeto: Option<&AppProject>) -
     let mut rel = Relatorio::default();
     let resolver = StyleResolver::new(&doc.theme, &doc.styles, doc.mode);
     let papel = papel_inicial(&resolver);
-    varrer(doc, &doc.root, &resolver, projeto, papel, &mut rel);
+    let falas = nomes_acessiveis(&doc.root);
+    varrer(doc, &doc.root, &resolver, projeto, papel, &falas, &mut rel);
 
     // Os destinos e as ligações passam pelos mesmos juízos que o manifesto usa.
     let fluxos = nav_flows(doc);
@@ -332,6 +336,7 @@ fn varrer(
     resolver: &StyleResolver,
     projeto: Option<&AppProject>,
     fundo_do_pai: [f32; 4],
+    falas: &HashMap<ComponentId, String>,
     rel: &mut Relatorio,
 ) {
     let nome = rotulo_do_componente(node);
@@ -401,8 +406,29 @@ fn varrer(
 
     auditar_eventos(doc, node, &nome, projeto, rel);
 
+    // Um controle que o Tab visita precisa de um nome que não seja o do código. A precedência é
+    // a de `acessibilidade`: se o que sobra é o nome interno, quem não vê a tela ouve "Cliente_campo".
+    if node.visible
+        && focavel_por_tab(&node.component_type)
+        && !tem_fala_propriia(&node.component_type)
+        && node.accessible_name.is_none()
+        && falas.get(&node.id).map(String::as_str) == node.name.as_deref()
+    {
+        let interno = node.name.as_deref().unwrap_or("");
+        rel.achados.push(Achado {
+            gravidade: Gravidade::Aviso,
+            codigo: "sem-nome-para-o-leitor",
+            tela: doc.name.clone(),
+            componente: nome.clone(),
+            descricao: format!(
+                "o leitor de tela fala \"{interno}\", o nome interno do componente: escreva um Nome \
+                 para o leitor, ou um texto que venha antes dele na ordem do Tab"
+            ),
+        });
+    }
+
     for child in &node.children {
-        varrer(doc, child, resolver, projeto, fundo, rel);
+        varrer(doc, child, resolver, projeto, fundo, falas, rel);
     }
 }
 
@@ -764,6 +790,70 @@ mod tests {
             cursor,
         });
         node
+    }
+
+    /// O achado de acessibilidade por código, para não casar texto do aviso.
+    fn a11y_de(doc: &DesignDocument) -> Vec<String> {
+        auditar(doc)
+            .achados
+            .into_iter()
+            .filter(|a| a.codigo == "sem-nome-para-o-leitor")
+            .map(|a| a.componente)
+            .collect()
+    }
+
+    /// Nomear o controle é o que faz o leitor de tela falar uma pessoa em vez de um
+    /// identificador. A auditoria aponta quem ficou sem, e só quem o Tab visita.
+    #[test]
+    fn um_controle_focavel_sem_fala_propria_precisa_de_nome() {
+        let mut doc = DesignDocument::new("Pedido");
+        doc.root
+            .children
+            .push(componente(ComponentType::TextInput, "Cliente_campo"));
+        doc.root
+            .children
+            .push(componente(ComponentType::Slider, "Volume"));
+        doc.root
+            .children
+            .push(componente(ComponentType::Text, "Titulo"));
+        assert_eq!(
+            a11y_de(&doc),
+            vec!["Cliente_campo".to_string(), "Volume".to_string()],
+            "o texto tem fala própria e não precisa de nome escrito"
+        );
+
+        // O texto que vem antes no Tab empresta a fala: resolvido, não é mais achado.
+        let mut rotulo = componente(ComponentType::Text, "Cliente_rotulo");
+        rotulo
+            .properties
+            .set("text", crate::PropertyValue::String("Cliente".into()));
+        doc.root.children.insert(0, rotulo);
+        assert_eq!(
+            a11y_de(&doc),
+            vec!["Volume".to_string()],
+            "o rótulo de antes nomeia o campo de edição"
+        );
+
+        // Escrito pelo autor, ou apagado da tela, sai da lista.
+        let mut nomeado = componente(ComponentType::Slider, "Volume");
+        nomeado.accessible_name = Some("Volume do vídeo".into());
+        doc.root
+            .children
+            .retain(|n| n.component_type != ComponentType::Slider);
+        doc.root.children.push(nomeado);
+        assert!(a11y_de(&doc).is_empty(), "{:?}", a11y_de(&doc));
+    }
+
+    #[test]
+    fn o_apagado_nao_e_audita_do_tab() {
+        let mut doc = DesignDocument::new("Pedido");
+        let mut oculto = componente(ComponentType::ComboBox, "Estado");
+        oculto.visible = false;
+        doc.root.children.push(oculto);
+        assert!(
+            a11y_de(&doc).is_empty(),
+            "quem não aparece na tela não visita ninguém"
+        );
     }
 
     /// Projeto íntegro: a ação empilha a tela, posta a fonte e o destino sabe voltar.

@@ -161,6 +161,7 @@
                     fonte: "pedido",
                     campo: "itens",
                 )),
+                accessible_name: Some("Quantidade do pedido"),
             ),
             (
                 id: (10),
@@ -410,6 +411,7 @@
                     fonte: "pedido",
                     campo: "cliente",
                 )),
+                accessible_name: Some("Lista de pedidos"),
             ),
             (
                 id: (21),
