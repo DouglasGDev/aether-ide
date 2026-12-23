@@ -1,8 +1,9 @@
 use aether_core::{
-    Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp, DataBind, DataSource,
-    DataValue, DesignDocument, Dimension, EventHandler, FlexDirection, NavMode, NavTarget,
-    PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant, aceita_ligacao,
-    builtin_utility_suggestions, class_names, document_utility_suggestions, format_class_list,
+    AccessibleRole, Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp,
+    DataBind, DataSource, DataValue, DesignDocument, Dimension, EventHandler, FlexDirection,
+    NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
+    aceita_ligacao, builtin_utility_suggestions, casa_na_tela, class_names,
+    document_utility_suggestions, format_class_list, nome_na_tela, ordem_de_tab, papel_acessivel,
     parse_class_list, supported_events_for,
 };
 use aether_widgets::panel::{self, Tone};
@@ -27,6 +28,9 @@ pub struct StyleHints<'a> {
     resolver: StyleResolver<'a>,
     extras: Vec<String>,
     presets: Vec<String>,
+    /// A tela inteira. O rascunho isolado não sabe quem vem antes dele no Tab nem quantos têm
+    /// casa — é pela raiz que a acessibilidade responde as duas coisas enquanto se edita.
+    raiz: &'a ComponentNode,
 }
 
 impl<'a> StyleHints<'a> {
@@ -35,6 +39,7 @@ impl<'a> StyleHints<'a> {
             resolver: StyleResolver::new(&doc.theme, &doc.styles, doc.mode),
             extras: document_utility_suggestions(&doc.theme),
             presets: class_names(&doc.styles),
+            raiz: &doc.root,
         }
     }
 
@@ -154,6 +159,43 @@ impl ObjectInspector {
                     });
                     changed |= response.changed();
                     commit |= response.changed();
+
+                    panel::section(
+                        ui,
+                        "acessibilidade",
+                        Some("o que o leitor de tela fala e em que ordem o Tab chega"),
+                    );
+                    let label = field_label(ui, "Nome para o leitor");
+                    let mut escrito = draft.accessible_name.clone().unwrap_or_default();
+                    let resposta =
+                        text_field(ui, &mut escrito, "accessible_name").labelled_by(label.id);
+                    let novo = (!escrito.trim().is_empty()).then(|| escrito.trim().to_string());
+                    if draft.accessible_name != novo && (resposta.changed() || resposta.lost_focus())
+                    {
+                        draft.accessible_name = novo;
+                        changed = true;
+                        commit |= resposta.lost_focus();
+                    }
+                    panel::key_value(
+                        ui,
+                        "O leitor fala",
+                        &format!(
+                            "{fala}, {rotulo}",
+                            fala = nome_na_tela(hints.raiz, draft),
+                            rotulo = rotulo_do_papel(papel_acessivel(&draft.component_type))
+                        ),
+                    );
+                    panel::key_value(
+                        ui,
+                        "Ordem do Tab",
+                        &match casa_na_tela(hints.raiz, draft) {
+                            Some(casa) => format!(
+                                "{casa} de {total}",
+                                total = ordem_de_tab(hints.raiz).len()
+                            ),
+                            None => "o Tab não passa aqui".to_string(),
+                        },
+                    );
 
                     panel::section(
                         ui,
@@ -566,6 +608,16 @@ fn draw_component_header(ui: &mut Ui, node: &ComponentNode) {
             ui.label(RichText::new(kind).size(11.0).color(MUTED));
         });
     });
+}
+
+/// A palavra que se ouve junto do nome. Container e ScrollView não têm fala própria; dizer
+/// "sem papel próprio" é mais honesto que deixar a linha de leitura em branco.
+fn rotulo_do_papel(papel: AccessibleRole) -> &'static str {
+    if papel.rotulo().is_empty() {
+        "sem papel próprio"
+    } else {
+        papel.rotulo()
+    }
 }
 
 fn field_label(ui: &mut Ui, label: &str) -> Response {
@@ -1627,6 +1679,115 @@ mod tests {
             token,
             Some("bg-blue-600"),
             "apertar a sugestão não escreveu o token no desenho"
+        );
+    }
+
+    /// A seção de acessibilidade do inspetor lê o rascunho, não o arquivo: o nome que se digita
+    /// muda a fala pintada no mesmo quadro, e a casa do Tab vem dos vizinhos reais da tela.
+    #[test]
+    fn o_inspetor_escreve_o_nome_que_o_leitor_fala() {
+        let mut rotulo = ComponentNode::new(ComponentType::Text).with_name("Cliente_rotulo");
+        rotulo
+            .properties
+            .set("text", PropertyValue::String("Cliente".into()));
+        let mut campo = ComponentNode::new(ComponentType::TextInput).with_name("Cliente_campo");
+        campo.layout.y = 60.0;
+        let campo_id = campo.id;
+        let doc = DesignDocument::new("Pedido").with_root(
+            ComponentNode::new(ComponentType::Container)
+                .with_name("Forma")
+                .with_child(rotulo)
+                .with_child(campo),
+        );
+        let hints = StyleHints::new(&doc);
+        assert_eq!(
+            hints.raiz.id, doc.root.id,
+            "o inspetor lê a tela do documento"
+        );
+        let alvo = doc.root.find(campo_id).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut inspetor = ObjectInspector::default();
+        let mut entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut gravados: Vec<ComponentNode> = Vec::new();
+        let mut pintar = |events: Vec<egui::Event>| {
+            entrada.events = events;
+            let saida = ctx.run(entrada.clone(), |ctx| {
+                egui::Area::new(egui::Id::new("inspetor"))
+                    .fixed_pos(egui::pos2(20.0, 20.0))
+                    .show(ctx, |ui| {
+                        ui.set_width(340.0);
+                        gravados.extend(inspetor.draw(ui, Some(alvo), false, &hints));
+                    });
+            });
+            textos_pintados(&saida.shapes)
+        };
+        let _ = pintar(Vec::new());
+        let pintados = pintar(Vec::new());
+        assert!(
+            pintados.iter().any(|(t, _)| t == "Cliente, campo de texto"),
+            "sem nome escrito a fala tinha de vir do rótulo de antes: {pintados:?}"
+        );
+        assert!(
+            pintados.iter().any(|(t, _)| t == "1 de 1"),
+            "a casa do Tab não apareceu na tela"
+        );
+
+        let rótulo = pintados
+            .iter()
+            .find(|(t, _)| t == "Nome para o leitor")
+            .map(|(_, c)| *c)
+            .expect("a seção de acessibilidade não pintou o campo do nome");
+        let ponto = egui::pos2(rótulo.center().x, rótulo.max.y + 12.0);
+        pintar(vec![egui::Event::PointerMoved(ponto)]);
+        pintar(vec![botao(ponto, true)]);
+        pintar(vec![botao(ponto, false)]);
+        let ditado = pintar(
+            "Nome do cliente"
+                .chars()
+                .map(|c| egui::Event::Text(c.to_string()))
+                .collect(),
+        );
+        assert!(
+            ditado
+                .iter()
+                .any(|(t, _)| t == "Nome do cliente, campo de texto"),
+            "o nome digitado não mudou a fala na hora: {ditado:?}"
+        );
+        pintar(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let gravado = gravados.last().expect("Enter não devolveu o rascunho");
+        assert_eq!(
+            gravado.accessible_name.as_deref(),
+            Some("Nome do cliente"),
+            "o que o autor escreveu não chegou ao documento"
+        );
+    }
+
+    #[test]
+    fn o_papel_de_cada_controle_e_o_que_se_ouve() {
+        assert_eq!(
+            rotulo_do_papel(papel_acessivel(&ComponentType::TextInput)),
+            "campo de texto"
+        );
+        assert_eq!(
+            rotulo_do_papel(papel_acessivel(&ComponentType::Memo)),
+            "área de texto"
+        );
+        assert_eq!(
+            rotulo_do_papel(papel_acessivel(&ComponentType::Container)),
+            "sem papel próprio"
         );
     }
 
