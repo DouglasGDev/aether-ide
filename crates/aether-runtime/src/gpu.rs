@@ -20,7 +20,7 @@ use winit::window::{Window, WindowId};
 use crate::{
     app::{App, ScreenFn, seed_state},
     interact::{self, Fired, Interaction},
-    layout::{RectF, flatten, layout},
+    layout::{RectF, flatten},
     router::Router,
     scene::{self, Scene, Shape},
     vivo::{Despertar, Vivas},
@@ -370,13 +370,11 @@ impl Runner {
         )
     }
 
-    /// Retângulos do design já com as âncoras aplicadas, pais, e os retângulos com scroll.
+    /// Os rect da tela como a janela os vê (âncora e flex pela mesma conta de
+    /// [`crate::layout::resolve_na_janela`]), os pais, e os rect com o scroll aplicado.
     fn rects(&self) -> (Vec<RectF>, Vec<usize>, Vec<RectF>) {
-        let flat = widgets_of(&self.root);
         let area = self.client_rect();
-        let design = layout(&self.root, area);
-        let parents = crate::layout::parents_of(&self.root);
-        let raw = crate::layout::apply_anchors(&design, &parents, &flat, area);
+        let (raw, parents) = crate::layout::resolve_na_janela(&self.root, area);
         let scrolled = crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls);
         (raw, parents, scrolled)
     }

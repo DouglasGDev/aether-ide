@@ -1,4 +1,8 @@
-use aether_core::{Anchors, Color, ComponentType, StyleDecl, StyleState};
+use aether_core::{Anchors, Color, ComponentId, ComponentType, StyleDecl, StyleState};
+
+/// Widget que não veio de um documento — o case de um teste ou o `ui.rs` gerado. O contador
+/// de ids do design começa em 1, então 0 nunca colide com um componente real.
+const SEM_ID: ComponentId = ComponentId(0);
 
 /// Função de evento chamada pelo runtime. Handlers gerados vivem no
 /// `handlers.rs` do projeto do usuário e recebem o [`App`] mutável.
@@ -102,6 +106,11 @@ pub struct Widget {
     /// Layout do design. Só `layout.flex` muda o caminho do Taffy: um container com
     /// flex ligado distribui os filhos por flex em vez de posicioná-los no `(x, y)`.
     pub layout: aether_core::LayoutConstraints,
+    /// O componente do documento que originou este widget, quando ele veio de um `.aether`.
+    /// É por aqui que a prévia do IDE devolve um rect do Taffy para o nó certo da árvore, sem
+    /// depender de nome (o design permite `Ok`, `Ok_copia`, `Ok_copia2`). Widget de código
+    /// gerado não tem: o id vale só para a ponte desenho→runtime.
+    pub id: aether_core::ComponentId,
     /// Ligação `(fonte, campo)` do design; o runtime escreve o valor da linha atual.
     pub bind: Option<(String, String)>,
     /// Cascata resolvida por [`crate::StyleContext::resolve`]; consultada por frame.
@@ -124,6 +133,7 @@ impl Widget {
             classes: Vec::new(),
             anchors: Anchors::default(),
             layout: aether_core::LayoutConstraints::default(),
+            id: SEM_ID,
             bind: None,
             style: StyleState::default(),
         }
@@ -291,6 +301,12 @@ impl Widget {
     }
     pub fn children(mut self, children: Vec<Widget>) -> Self {
         self.children = children;
+        self
+    }
+
+    /// O componente do documento que originou este widget.
+    pub fn id(mut self, id: ComponentId) -> Self {
+        self.id = id;
         self
     }
 

@@ -9,7 +9,7 @@ use aether_core::Color;
 use crate::app::{App, ScreenFn, seed_state};
 use crate::data::Dataset;
 use crate::interact::{self, Fired, Interaction};
-use crate::layout::{RectF, flatten, layout, parents_of};
+use crate::layout::{RectF, flatten, parents_of};
 use crate::router::Router;
 use crate::scene::{Scene, TextSpec};
 use crate::style::StyleContext;
@@ -50,15 +50,8 @@ fn achatados(root: &Widget) -> Vec<&Widget> {
     out
 }
 
-fn retangulos(
-    root: &Widget,
-    flat: &[&Widget],
-    area: RectF,
-    scrolls: &[(usize, f32)],
-) -> Vec<RectF> {
-    let design = layout(root, area);
-    let pais = parents_of(root);
-    let ancorado = crate::layout::apply_anchors(&design, &pais, flat, area);
+fn retangulos(root: &Widget, area: RectF, scrolls: &[(usize, f32)]) -> Vec<RectF> {
+    let (ancorado, pais) = crate::layout::resolve_na_janela(root, area);
     crate::layout::apply_scroll(&ancorado, &pais, scrolls)
 }
 
@@ -180,7 +173,7 @@ impl Probe {
 
     pub fn cena(&self) -> Scene {
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         crate::scene::build(&self.root, &flat, &rects, &self.app, &self.inter)
     }
 
@@ -188,7 +181,7 @@ impl Probe {
     pub fn retangulo(&self, widget: &str) -> Option<RectF> {
         let flat = achatados(&self.root);
         let index = flat.iter().position(|w| w.name == widget)?;
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         Some(rects[index])
     }
 
@@ -282,7 +275,7 @@ impl Probe {
     pub fn passear(&mut self, widget: &str) -> &mut Self {
         let ponto = self.ponto(widget);
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ponto);
         self.despachar(fired);
         self
@@ -295,7 +288,7 @@ impl Probe {
 
     fn pressionar_em(&mut self, ponto: (f32, f32)) -> &mut Self {
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let fired = interact::pointer_down(&mut self.inter, &flat, &rects, &mut self.app, ponto);
         self.despachar(fired);
         self
@@ -308,7 +301,7 @@ impl Probe {
 
     fn soltar_em(&mut self, ponto: (f32, f32)) -> &mut Self {
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let pais = parents_of(&self.root);
         let fired =
             interact::pointer_up(&mut self.inter, &flat, &rects, &pais, &mut self.app, ponto);
@@ -360,7 +353,7 @@ impl Probe {
     fn popup_da(&self, widget: &str) -> Option<(RectF, usize)> {
         let flat = achatados(&self.root);
         let index = flat.iter().position(|w| w.name == widget)?;
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let total = crate::app::contagem_da_caixa(flat[index], &self.app);
         Some((interact::popup_rect(&rects[index], total, rects[0]), total))
     }
@@ -436,7 +429,7 @@ impl Probe {
     pub fn arrastar_ate(&mut self, widget: &str, ate: (f32, f32)) -> &mut Self {
         self.pressionar(widget);
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ate);
         self.despachar(fired);
         self.soltar_em(ate)
@@ -451,7 +444,7 @@ impl Probe {
     /// aberta de um ComboBox, que não é o retângulo do componente.
     pub fn rodar_no_ponto(&mut self, ponto: (f32, f32), delta: f32) -> &mut Self {
         let flat = achatados(&self.root);
-        let rects = retangulos(&self.root, &flat, self.area, &self.inter.scrolls);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let pais = parents_of(&self.root);
         let (_, fired) = interact::wheel(
             &mut self.inter,

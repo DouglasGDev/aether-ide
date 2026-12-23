@@ -25,7 +25,10 @@ pub use app::{
     App, NavAction, ScreenFn, run, run_project, run_project_data, run_project_vivo, run_styled,
 };
 pub use data::Dataset;
-pub use design::{fontes_do_projeto, router_dos_desenhos, tela_do_documento, widget_do_componente};
+pub use design::{
+    fontes_do_projeto, retangulos_do_documento, router_dos_desenhos, tela_do_documento,
+    widget_do_componente,
+};
 pub use probe::Probe;
 pub use router::{Router, TelaFn};
 pub use state::ComponentState;

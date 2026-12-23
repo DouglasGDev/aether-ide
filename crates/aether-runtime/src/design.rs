@@ -5,15 +5,17 @@
 //! um desenho que o autor ainda não compilou — com o [`crate::Probe`] no lugar da
 //! janela.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use aether_core::{
-    Color, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler, NavMode,
-    PropertyValue, RUNTIME_EVENTS, supported_events_for,
+    Color, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
+    NavMode, PropertyValue, RUNTIME_EVENTS, supported_events_for,
 };
 
 use crate::action::AcaoDeclarada;
 use crate::data::Dataset;
+use crate::layout::{RectF, flatten, resolve_na_janela};
 use crate::router::{Router, TelaFn};
 use crate::style::StyleContext;
 use crate::widget::Widget;
@@ -64,6 +66,7 @@ pub fn widget_do_componente(node: &ComponentNode, doc: &DesignDocument) -> Widge
         w.anchors = node.anchors;
     }
     w.layout = node.layout.clone();
+    w.id = node.id;
     if !node.classes.is_empty() {
         let classes: Vec<&str> = node.classes.iter().map(String::as_str).collect();
         w = w.classes(&classes);
@@ -93,6 +96,21 @@ pub fn widget_do_componente(node: &ComponentNode, doc: &DesignDocument) -> Widge
 pub fn tela_do_documento(doc: &DesignDocument) -> (Widget, StyleContext) {
     let contexto = StyleContext::new(doc.theme.clone(), doc.styles.clone(), doc.mode);
     (widget_do_componente(&doc.root, doc), contexto)
+}
+
+/// Os retângulos de cada componente do documento, como o app os veria numa janela do
+/// tamanho de `area`: flex distribuído, âncoras acompanhando a borda, neto no canto do
+/// container. É a ponte que faz a prancheta do IDE desenhar a tela responsiva em vez das
+/// coordenadas gravadas no arquivo.
+///
+/// Vem keyed por [`ComponentId`] porque nome de componente se repete de propósito no design
+/// (`Ok`, `Ok_copia`, `Ok_copia2`) e o rect precisa voltar para o nó certo da árvore.
+pub fn retangulos_do_documento(doc: &DesignDocument, area: RectF) -> HashMap<ComponentId, RectF> {
+    let root = widget_do_componente(&doc.root, doc);
+    let (rects, _) = resolve_na_janela(&root, area);
+    let mut flat: Vec<&Widget> = Vec::new();
+    flatten(&root, &mut flat);
+    flat.iter().zip(rects).map(|(w, r)| (w.id, r)).collect()
 }
 
 /// Registro de telas a partir dos desenhos abertos, sem codegen no meio.
@@ -474,6 +492,59 @@ mod tests {
             vec!["novo".to_string(), "pago".into(), "entregue".into()]
         );
         assert!(!w.find("Oculto").expect("texto").props.enabled);
+    }
+
+    /// O caminho que o IDE percorre a cada moldura da prancheta: documento → rect do app por
+    /// [`ComponentId`]. Nome de componente se repete de propósito no desenho, e um mapa por nome
+    /// entregaria a um rótulo o retângulo do irmão — os dois desenhariam no mesmo lugar. Vem
+    /// também a conta da janela, não a do arquivo: a barra ancorada estica aqui e só aqui.
+    #[test]
+    fn a_ponte_do_ide_devolve_o_rect_da_janela_keyed_por_id() {
+        use crate::layout::RectF;
+        use aether_core::Anchors;
+
+        let mut barra = ComponentNode::new(ComponentType::Container).with_name("Barra");
+        barra.layout = LayoutConstraints {
+            x: 0.0,
+            y: 0.0,
+            width: Dimension::Px(200.0),
+            height: Dimension::Px(60.0),
+            ..LayoutConstraints::default()
+        };
+        barra.anchors = Anchors {
+            left: true,
+            top: true,
+            right: true,
+            bottom: false,
+        };
+        let um = rotulo("Marca", 20.0, 20.0);
+        let dois = rotulo("Marca", 200.0, 20.0);
+        let ids = (um.id, dois.id);
+        barra.children.push(um);
+        barra.children.push(dois);
+        let desenhado = Dimension::Px(200.0);
+        let doc = tela_de("Pedido", vec![barra]);
+        let mapa = retangulos_do_documento(&doc, RectF::new(0.0, 0.0, 560.0, 840.0));
+
+        assert_eq!(
+            mapa.len(),
+            4,
+            "raiz, barra e os dois rótulos, cada um com o seu"
+        );
+        assert_eq!(
+            mapa[&doc.root.children[0].id].width, 400.0,
+            "colada nas laterais, a barra acompanhou a janela"
+        );
+        assert_eq!(
+            doc.root.children[0].layout.width, desenhado,
+            "e o documento continuou nos 200 px gravados no arquivo"
+        );
+        assert_ne!(ids.0, ids.1, "nós gêmeos têm ids diferentes");
+        assert_eq!(mapa[&ids.0].x, 20.0);
+        assert_eq!(
+            mapa[&ids.1].x, 200.0,
+            "o segundo 'Marca' não herdou o canto do primeiro"
+        );
     }
 
     /// O caminho que o IDE e a sonda percorrem: documento → widget → Taffy. Os testes

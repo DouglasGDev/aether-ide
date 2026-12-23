@@ -238,8 +238,12 @@ struct Pai {
 /// Monta o node do Taffy para um widget.
 ///
 /// `pai.flex` diz se o widget é um item de flex: nesse caso ele mede o pai pelas suas
-/// `Dimension`, em vez de se cravar no `(x, y)` do design. `area` é o retângulo real da
-/// janela, usado só no root — é por ele que o flex da tela acompanha o redimensionamento.
+/// `Dimension`, em vez de se cravar no `(x, y)` do design. `area` é o retângulo que o root
+/// recebe — o documento numa passada, a janela na outra.
+///
+/// `base` é o tamanho que cada node absoluto recebe em vez da `(largura, altura)` desenhada:
+/// na passada da janela ele vem da conta das âncoras, para um container esticado nas laterais
+/// distribuir os filhos pela largura nova. `None` é a passada do documento.
 ///
 /// O `(x, y)` do design é **local ao pai**: o canvas grava assim, e o codegen escreve o
 /// mesmo valor na tela do arquivo. Um node absoluto já nasce dentro do bloco de posição do
@@ -251,7 +255,12 @@ fn build(
     area: RectF,
     pai: Pai,
     montagem: &mut Montagem,
+    base: Option<&[RectF]>,
 ) -> NodeId {
+    let indice = montagem.nodes.len();
+    // O node absoluto só troca de tamanho quem a conta das âncoras esticou; item de flex já
+    // mede o pai pelas `Dimension` do design e neto de flex herda da caixa do Taffy.
+    let caixa = base.map(|b| b[indice]);
     let mut style = if pai.indice == NO_PARENT {
         Style {
             position: Position::Relative,
@@ -290,8 +299,8 @@ fn build(
                 bottom: LengthPercentageAuto::AUTO,
             },
             size: Size {
-                width: Dimension::from_length(widget.width),
-                height: Dimension::from_length(widget.height),
+                width: Dimension::from_length(caixa.map_or(widget.width, |c| c.width)),
+                height: Dimension::from_length(caixa.map_or(widget.height, |c| c.height)),
             },
             ..Default::default()
         }
@@ -309,7 +318,6 @@ fn build(
         };
     }
     let node = tree.new_leaf(style).expect("node Taffy");
-    let indice = montagem.nodes.len();
     montagem.nodes.push(node);
     montagem.parents.push(pai.indice);
     for child in &widget.children {
@@ -322,17 +330,21 @@ fn build(
                 flex: widget.layout.flex,
             },
             montagem,
+            base,
         );
         tree.add_child(node, child_node).expect("child Taffy");
     }
     node
 }
 
-/// Roda o layout e devolve um rect por componente, na mesma ordem de `flatten`.
-/// `area` é o retângulo real (a janela) e é o espaço disponível do root — é por ele
-/// que o flex acompanha o redimensionamento em vez de ficar preso ao desenho.
+/// Roda o layout na área do desenho e devolve um rect por componente, na mesma ordem de
+/// `flatten`. É a tela como o autor a gravou no arquivo.
 /// Se o Taffy falhar, cai no retângulo declarado no design.
 pub fn layout(root: &Widget, area: RectF) -> Vec<RectF> {
+    medir(root, area, None)
+}
+
+fn medir(root: &Widget, area: RectF, base: Option<&[RectF]>) -> Vec<RectF> {
     let mut flat: Vec<&Widget> = Vec::new();
     flatten(root, &mut flat);
     let fallback: Vec<RectF> = flat
@@ -353,6 +365,7 @@ pub fn layout(root: &Widget, area: RectF) -> Vec<RectF> {
             flex: false,
         },
         &mut montagem,
+        base,
     );
     let available = Size {
         width: AvailableSpace::Definite(area.width),
@@ -387,12 +400,50 @@ pub fn layout(root: &Widget, area: RectF) -> Vec<RectF> {
         .collect()
 }
 
+/// A área que o autor desenhou: o retângulo do próprio root. É a base que as âncoras
+/// comparam quando a janela muda — medidas já na área da janela, a conta não teria base.
+pub fn area_do_desenho(root: &Widget) -> RectF {
+    RectF::new(0.0, 0.0, root.width.max(1.0), root.height.max(1.0))
+}
+
+/// Os retângulos da tela como o app os vê numa janela de `area`, mais o índice do pai de
+/// cada componente na ordem de `flatten`. É o caminho único do `gpu`, da sonda e da prévia
+/// do IDE — uma regra só, para os três desenharem a mesma tela.
+///
+/// Duas passadas de Taffy porque âncora e flex pedem bases diferentes: as **âncoras**
+/// partem dos rects do documento (raiz do tamanho desenhado) e esticam até a janela, enquanto
+/// o **flex** precisa medir a janela para distribuir. Quem é filho de container flex fica com
+/// o rect do Taffy — os dois dono do mesmo retângulo brigariam.
+pub fn resolve_na_janela(root: &Widget, area: RectF) -> (Vec<RectF>, Vec<usize>) {
+    let pais = parents_of(root);
+    let desenho = area_do_desenho(root);
+    let design = layout(root, desenho);
+    if desenho == area {
+        return (design, pais);
+    }
+    let mut flat: Vec<&Widget> = Vec::with_capacity(design.len());
+    flatten(root, &mut flat);
+    let mut out = apply_anchors(&design, &pais, &flat, area);
+    // Segunda passada com a caixa que a âncora esticou: um container colado nas laterais
+    // distribui os itens pela largura nova, não pela desenhada.
+    let vivo = medir(root, area, Some(&out));
+    // Quem tem um antepassado direto de container flex vive num rect do Taffy, e os
+    // absolutos dentro dele acompanham a caixa nova — por isso a regra desce pela árvore.
+    let mut do_taffy = vec![false; pais.len()];
+    for (indice, pai) in pais.iter().enumerate().skip(1) {
+        do_taffy[indice] = flat[*pai].layout.flex || do_taffy[*pai];
+        if do_taffy[indice] {
+            out[indice] = vivo[indice];
+        }
+    }
+    (out, pais)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::widget::Widget;
     use aether_core::Anchors;
-
     /// A área do design é o próprio retângulo do root: é o tamanho de documento que
     /// os testes de âncora usam antes de pedir uma janela maior.
     fn area_de(widget: &Widget) -> RectF {
@@ -411,7 +462,7 @@ mod tests {
     }
 
     /// O root passou a medir a janela em vez do desenho. Num container sem flex os filhos
-    /// são absolutos e não deveriam sentir a troca — mas um janela **menor** que o desenho
+    /// são absolutos e não deveriam sentir a troca — mas uma janela **menor** que o desenho
     /// é o canto que os testes de âncora nunca cobriram (eles só usam janela igual e
     /// maior), e é onde uma tela que o autor desenhou em 360×640 poderia se mover sozinha.
     #[test]
@@ -511,6 +562,169 @@ mod tests {
         assert_eq!(largo[1], RectF::new(40.0, 40.0, 400.0, 120.0));
         // 440 (borda da caixa esticada) - 60 (largura) - 20 (folga) = 360.
         assert_eq!(largo[2], RectF::new(360.0, 60.0, 60.0, 30.0));
+    }
+
+    /// A conta inteira do app, pela porta que o `gpu` e a sonda usam. Foi aqui que a fase
+    /// anterior quebrou as âncoras sem querer: quando o root passou a medir a janela, o rect
+    /// de base do documento virou o próprio `area` e a conta de borda virou identidade — a
+    /// tela gerada acompanhava o flex, mas ficava parada no resto.
+    #[test]
+    fn a_janela_estica_quem_tem_ancora_pela_conta_do_app() {
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .children(vec![
+                Widget::button("Rodape")
+                    .rect(20.0, 580.0, 320.0, 40.0)
+                    .anchors(Anchors {
+                        left: true,
+                        top: false,
+                        right: true,
+                        bottom: true,
+                    }),
+                Widget::text("Rotulo").rect(20.0, 20.0, 80.0, 20.0),
+            ]);
+        let (na_janela, pais) = resolve_na_janela(&root, RectF::new(0.0, 0.0, 560.0, 840.0));
+        assert_eq!(pais.len(), 3);
+        assert_eq!(na_janela[0], RectF::new(0.0, 0.0, 560.0, 840.0));
+        assert_eq!(na_janela[1], RectF::new(20.0, 780.0, 520.0, 40.0));
+        // Sem âncora, o rótulo continua onde foi desenhado.
+        assert_eq!(na_janela[2], RectF::new(20.0, 20.0, 80.0, 20.0));
+    }
+
+    /// Janela igual ao desenho é o caminho de uma passada só: a tela sai exatamente como o
+    /// documento, e é isso que deixa a prancheta em coordenadas absolutas quando não há prévia.
+    #[test]
+    fn a_janela_do_tamanho_do_desenho_deixa_a_tela_no_desenho() {
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .children(vec![
+                Widget::button("Rodape")
+                    .rect(20.0, 580.0, 320.0, 40.0)
+                    .anchors(Anchors {
+                        left: true,
+                        top: false,
+                        right: true,
+                        bottom: true,
+                    }),
+            ]);
+        let (mesmo, _) = resolve_na_janela(&root, area_de(&root));
+        assert_eq!(mesmo, layout(&root, area_de(&root)));
+    }
+
+    /// O flex de um container aninhado resolve contra a janela. A barra tem âncora left+right,
+    /// então a passada de âncora a estica de 200 para 400, e o item de 50% mede a barra
+    /// esticada — as duas contas precisam compor, uma depois da outra.
+    #[test]
+    fn o_flex_de_um_container_aninhado_resolve_contra_a_janela() {
+        let item = |nome: &str| {
+            Widget::button(nome)
+                .rect(0.0, 0.0, 90.0, 30.0)
+                .layout(aether_core::LayoutConstraints {
+                    width: percentual(50.0),
+                    height: px(30.0),
+                    ..Default::default()
+                })
+        };
+        let barra = |nome: &str, ancorada: bool| {
+            let mut w = Widget::container(nome)
+                .rect(40.0, 100.0, 200.0, 60.0)
+                .layout(aether_core::LayoutConstraints {
+                    flex: true,
+                    flex_direction: aether_core::FlexDirection::Column,
+                    ..Default::default()
+                })
+                .children(vec![item("Item")]);
+            if ancorada {
+                w = w.anchors(Anchors {
+                    left: true,
+                    top: false,
+                    right: true,
+                    bottom: false,
+                });
+            }
+            w
+        };
+        let raiz_de = |barra: Widget| {
+            Widget::container("Root")
+                .rect(0.0, 0.0, 360.0, 640.0)
+                .children(vec![barra])
+        };
+        // Barra absoluta: 200 px nos dois tamanhos de janela, o item fica em 100.
+        let root = raiz_de(barra("Barra", false));
+        let no_desenho = resolve_na_janela(&root, area_de(&root)).0;
+        let na_janela = resolve_na_janela(&root, RectF::new(0.0, 0.0, 560.0, 640.0)).0;
+        assert_eq!(no_desenho[2], RectF::new(40.0, 100.0, 100.0, 30.0));
+        assert_eq!(na_janela[2], RectF::new(40.0, 100.0, 100.0, 30.0));
+        // Barra ancorada nas laterais: a janela de 560 soma 200 px à caixa de 200 e o item de
+        // 50% acompanha a largura nova — é a passada de âncora servindo de base ao flex.
+        let root = raiz_de(barra("Barra", true));
+        let na_janela = resolve_na_janela(&root, RectF::new(0.0, 0.0, 560.0, 640.0)).0;
+        assert_eq!(na_janela[1], RectF::new(40.0, 100.0, 400.0, 60.0));
+        assert_eq!(na_janela[2], RectF::new(40.0, 100.0, 200.0, 30.0));
+    }
+
+    /// Âncora e flex no mesmo componente: quem é item de container flex fica com o rect do
+    /// Taffy, porque a passada de âncora parte do documento e anularia a distribuição.
+    #[test]
+    fn o_filho_flex_vence_a_propria_ancora_na_conta_do_app() {
+        let item = Widget::button("Item")
+            .rect(0.0, 0.0, 120.0, 40.0)
+            .anchors(Anchors {
+                left: true,
+                top: false,
+                right: true,
+                bottom: false,
+            })
+            .layout(aether_core::LayoutConstraints {
+                width: percentual(50.0),
+                height: px(40.0),
+                ..Default::default()
+            });
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![item]);
+        let na_janela = resolve_na_janela(&root, RectF::new(0.0, 0.0, 560.0, 640.0)).0;
+        // 50% da janela (280), não a caixa esticada pela âncora (560 - 120 = 440).
+        assert_eq!(na_janela[1], RectF::new(0.0, 0.0, 280.0, 40.0));
+    }
+
+    /// Absolute dentro de item de flex: a `Caixa` não ligou flex, mas mora num rect que o
+    /// Taffy decidiu — ela desceu para baixo do `Topo` em vez de ficar no `(0, 0)` desenhado.
+    /// Se o filho dela continuasse na conta do documento, se descolava da própria caixa.
+    #[test]
+    fn absoluto_dentro_de_item_de_flex_acompanha_a_caixa_nova() {
+        let dentro = Widget::button("Dentro").rect(10.0, 10.0, 60.0, 30.0);
+        let medida = |w: f32, h: f32| aether_core::LayoutConstraints {
+            width: px(w),
+            height: px(h),
+            ..Default::default()
+        };
+        let caixa = Widget::container("Caixa")
+            .rect(0.0, 0.0, 120.0, 50.0)
+            .layout(medida(120.0, 50.0))
+            .children(vec![dentro]);
+        let topo = Widget::text("Topo")
+            .rect(0.0, 0.0, 120.0, 60.0)
+            .layout(medida(120.0, 60.0));
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                gap: 20.0,
+                ..Default::default()
+            })
+            .children(vec![topo, caixa]);
+        let na_janela = resolve_na_janela(&root, area_de(&root)).0;
+        assert_eq!(na_janela[1], RectF::new(0.0, 0.0, 120.0, 60.0));
+        // A caixa desce 80 px (o Topo + o gap) mesmo com o desenho mandando ela para o topo.
+        assert_eq!(na_janela[2], RectF::new(0.0, 80.0, 120.0, 50.0));
+        assert_eq!(na_janela[3], RectF::new(10.0, 90.0, 60.0, 30.0));
     }
 
     fn px(valor: f32) -> aether_core::Dimension {
