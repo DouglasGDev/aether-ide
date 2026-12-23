@@ -1,10 +1,10 @@
 use aether_core::{
-    AccessibleRole, Color, ComponentId, ComponentNode, ComponentType, CursorAction, CursorOp,
-    DataBind, DataSource, DataValue, DesignDocument, Dimension, EventHandler, FlexDirection,
-    NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS, ResolvedStyle, StyleResolver, Variant,
-    aceita_ligacao, builtin_utility_suggestions, casa_na_tela, class_names,
-    document_utility_suggestions, format_class_list, nome_na_tela, ordem_de_tab, papel_acessivel,
-    parse_class_list, supported_events_for,
+    AccessibleRole, AlignItems, Color, ComponentId, ComponentNode, ComponentType, CursorAction,
+    CursorOp, DataBind, DataSource, DataValue, DesignDocument, Dimension, EventHandler,
+    FlexDirection, JustifyContent, NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS,
+    ResolvedStyle, StyleResolver, Variant, aceita_ligacao, builtin_utility_suggestions,
+    casa_na_tela, class_names, document_utility_suggestions, format_class_list, nome_na_tela,
+    ordem_de_tab, papel_acessivel, parse_class_list, supported_events_for,
 };
 use aether_widgets::panel::{self, Tone};
 use aether_widgets::ui::{
@@ -206,6 +206,17 @@ impl ObjectInspector {
                         panel::empty_state(ui, "A raiz é a própria tela.");
                     } else {
                         draw_geometry(ui, draft, &mut changed, &mut commit);
+                    }
+                    if pai_distribui(hints.raiz, draft) {
+                        panel::section(
+                            ui,
+                            "distribuição",
+                            Some(
+                                "o pai distribui os filhos por flex: estes números valem para o \
+                                 app, em px ou %",
+                            ),
+                        );
+                        draw_distribuicao(ui, draft, &mut changed, &mut commit);
                     }
 
                     let mut content = Vec::new();
@@ -778,6 +789,28 @@ fn draw_flex(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: 
                         }
                     }
                 });
+            if troca(
+                ui,
+                "flex_justifica",
+                "Distribui",
+                justificacao_texto(node.layout.justify_content),
+                JUSTIFICAS,
+                &mut node.layout.justify_content,
+            ) {
+                *changed = true;
+                *commit = true;
+            }
+            if troca(
+                ui,
+                "flex_alinha",
+                "Alinha",
+                alinhamento_texto(node.layout.align_items),
+                ALINHAMENTOS,
+                &mut node.layout.align_items,
+            ) {
+                *changed = true;
+                *commit = true;
+            }
             let rotulo_espaco = field_label(ui, "Espaço");
             let resposta = ui
                 .add(
@@ -792,11 +825,71 @@ fn draw_flex(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: 
     .response
     .on_hover_text(
         "Delphi: o container distribui os filhos em vez de deixá-los na posição do desenho. \
-         Sentido é o eixo (linha empilha ao lado, coluna empilha embaixo) e espaço é o \
-         intervalo entre os filhos. Com flex ligado os filhos medem o pai em Largura/Altura \
-         — px, % ou automático — e a tela acompanha o redimensionamento da janela. \
-         Vale para o app em execução.",
+         Sentido é o eixo (linha empilha ao lado, coluna empilha embaixo), distribui é a sobra do \
+         eixo (no começo, no fim, no centro ou repartida entre os filhos), alinha é o cruzamento \
+         (esticar, topo, base ou centro) e espaço é o intervalo. Com flex ligado os filhos medem \
+         o pai em Largura/Altura — px, % ou automático — e a tela acompanha o redimensionamento \
+         da janela. Vale para o app em execução.",
     );
+}
+
+const JUSTIFICAS: &[(JustifyContent, &str)] = &[
+    (JustifyContent::Start, "no começo"),
+    (JustifyContent::End, "no fim"),
+    (JustifyContent::Center, "no centro"),
+    (JustifyContent::SpaceBetween, "repartida entre"),
+    (JustifyContent::SpaceAround, "folga em volta"),
+    (JustifyContent::SpaceEvenly, "folga igual"),
+];
+
+const ALINHAMENTOS: &[(AlignItems, &str)] = &[
+    (AlignItems::Stretch, "esticar"),
+    (AlignItems::Start, "no topo"),
+    (AlignItems::End, "na base"),
+    (AlignItems::Center, "no centro"),
+    (AlignItems::Baseline, "na linha de base"),
+];
+
+/// Um combo curto para os valores fechados do layout: rótulo, texto da escolha atual, e a
+/// lista. Devolve `true` quando o autor marcou outra — quem chama registra a mudança e fecha
+/// o rascunho, como fazem os combos de sentido acima.
+fn troca<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: &str,
+    titulo: &str,
+    atual: &'static str,
+    opcoes: &[(T, &'static str)],
+    valor: &mut T,
+) -> bool {
+    field_label(ui, titulo);
+    let mut marcou = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(120.0)
+        .selected_text(RichText::new(atual).size(11.5))
+        .show_ui(ui, |ui| {
+            for (opcao, rotulo) in opcoes {
+                if ui.selectable_value(valor, *opcao, *rotulo).changed() {
+                    marcou = true;
+                }
+            }
+        });
+    marcou
+}
+
+fn justificacao_texto(valor: JustifyContent) -> &'static str {
+    JUSTIFICAS
+        .iter()
+        .find(|(opcao, _)| *opcao == valor)
+        .map(|(_, rotulo)| *rotulo)
+        .unwrap_or("no começo")
+}
+
+fn alinhamento_texto(valor: AlignItems) -> &'static str {
+    ALINHAMENTOS
+        .iter()
+        .find(|(opcao, _)| *opcao == valor)
+        .map(|(_, rotulo)| *rotulo)
+        .unwrap_or("esticar")
 }
 
 fn sentido_texto(valor: FlexDirection) -> &'static str {
@@ -806,6 +899,166 @@ fn sentido_texto(valor: FlexDirection) -> &'static str {
         FlexDirection::RowReverse => "linha invertida",
         FlexDirection::ColumnReverse => "coluna invertida",
     }
+}
+
+/// O pai deste componente distribui os filhos por flex? É a única pergunta que decide se
+/// limite, margem e crescimento existem: fora de um container flex o filho fica no `(x, y)`
+/// do desenho e o Taffy nem olha para estes números.
+///
+/// Olha o documento gravado, não o rascunho: quem edita o flex do pai perde o rascunho ao
+/// trocar de componente, então os dois nunca estão em edição ao mesmo tempo.
+fn pai_distribui(raiz: &ComponentNode, alvo: &ComponentNode) -> bool {
+    fn procura(node: &ComponentNode, alvo: ComponentId) -> Option<bool> {
+        for child in &node.children {
+            if child.id == alvo {
+                return Some(node.layout.flex);
+            }
+            if let Some(resposta) = procura(child, alvo) {
+                return Some(resposta);
+            }
+        }
+        None
+    }
+    procura(raiz, alvo.id).unwrap_or(false)
+}
+
+/// O número que entra quando o autor tira um limite do `auto`: a medida que o componente já
+/// tem, ou um valor que não fecha a caixa quando ela foi desenhada em `%` ou automática.
+fn semente(dim: &Dimension, padrao: f32) -> f32 {
+    match dim {
+        Dimension::Px(valor) => *valor,
+        _ => padrao,
+    }
+}
+
+/// Limite, margem e crescimento de um componente dentro do pai flex — o `Constraints` e o
+/// `Align` do Delphi, que hoje só se escreviam à mão no `.aether`.
+fn draw_distribuicao(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: &mut bool) {
+    let largura = semente(&node.layout.width, 160.0);
+    let altura = semente(&node.layout.height, 32.0);
+    for (id, titulo, valor, piso) in [
+        (
+            "min_width",
+            "Largura mínima",
+            &mut node.layout.min_width,
+            largura,
+        ),
+        (
+            "max_width",
+            "Largura máxima",
+            &mut node.layout.max_width,
+            (largura * 4.0).max(480.0),
+        ),
+        (
+            "min_height",
+            "Altura mínima",
+            &mut node.layout.min_height,
+            altura,
+        ),
+        (
+            "max_height",
+            "Altura máxima",
+            &mut node.layout.max_height,
+            (altura * 6.0).max(240.0),
+        ),
+    ] {
+        campo_medida(ui, id, titulo, valor, piso, changed, commit);
+    }
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, "Margem");
+        let bordas = &mut node.layout.margin;
+        for (letra, lado) in [
+            ("c", &mut bordas.top),
+            ("b", &mut bordas.bottom),
+            ("d", &mut bordas.right),
+            ("e", &mut bordas.left),
+        ] {
+            let resposta = ui.add(
+                egui::DragValue::new(lado)
+                    .range(-200.0..=600.0)
+                    .speed(0.5)
+                    .prefix(letra),
+            );
+            record_edit(&resposta, changed, commit);
+        }
+    })
+    .response
+    .on_hover_text(
+        "Margem em px de cada lado do componente dentro do pai: c cima, b baixo, d direita, \
+         e esquerda. É o espaço que o flex respeita entre o vizinho e este aqui.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        let rotulo = field_label(ui, "Cresce");
+        let resposta = ui
+            .add(
+                egui::DragValue::new(&mut node.layout.flex_grow)
+                    .range(0.0..=10.0)
+                    .speed(0.25),
+            )
+            .labelled_by(rotulo.id);
+        record_edit(&resposta, changed, commit);
+        ui.label(RichText::new("da sobra do eixo").size(11.0).color(MUTED));
+    })
+    .response
+    .on_hover_text(
+        "O `flex-grow` do CSS: quanto este componente ocupa da sobra do eixo do pai. Zero deixa \
+         ele do tamanho do próprio Largura/Altura; dois componentes com 1 dividem a sobra meio a \
+         meio, e um com 2 contra um com 1 leva dois terços.",
+    );
+}
+
+/// O editor de uma `Dimension`: o modo (`auto`, `px`, `%`) num combo curto e o número quando
+/// ele existe. Sair do `auto` semeia com a medida que o componente já tem, senão trocar de
+/// modo apagaria a caixa que o autor acabou de desenhar.
+fn campo_medida(
+    ui: &mut Ui,
+    id: &str,
+    titulo: &str,
+    valor: &mut Dimension,
+    semente: f32,
+    changed: &mut bool,
+    commit: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.push_id(id, |ui| {
+            field_label(ui, titulo);
+            let modo = match valor {
+                Dimension::Auto => "auto",
+                Dimension::Px(_) => "px",
+                Dimension::Percent(_) => "%",
+            };
+            let mut novo_modo = modo;
+            let mut escolheu = false;
+            egui::ComboBox::from_id_salt("modo")
+                .width(54.0)
+                .selected_text(RichText::new(modo).size(11.5))
+                .show_ui(ui, |ui| {
+                    for opcao in ["auto", "px", "%"] {
+                        if ui.selectable_value(&mut novo_modo, opcao, opcao).clicked() {
+                            escolheu = true;
+                        }
+                    }
+                });
+            if escolheu {
+                *valor = match novo_modo {
+                    "px" => Dimension::Px(semente),
+                    "%" => Dimension::Percent(50.0),
+                    _ => Dimension::Auto,
+                };
+                *changed = true;
+                *commit = true;
+                return;
+            }
+            if let Dimension::Px(numero) | Dimension::Percent(numero) = valor {
+                let resposta = ui.add(
+                    egui::DragValue::new(numero)
+                        .range(0.0..=if modo == "%" { 100.0 } else { 4096.0 })
+                        .suffix(if modo == "%" { "%" } else { " px" }),
+                );
+                record_edit(&resposta, changed, commit);
+            }
+        });
+    });
 }
 
 fn property_name(key: &str) -> String {
@@ -1788,6 +2041,280 @@ mod tests {
         assert_eq!(
             rotulo_do_papel(papel_acessivel(&ComponentType::Container)),
             "sem papel próprio"
+        );
+    }
+
+    /// A tela de trabalho: um botão de 120×32 dentro de um container que distribui — ou não.
+    fn tela_caixa(flex: bool) -> (DesignDocument, ComponentId) {
+        let mut filho = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        filho.layout.width = Dimension::Px(120.0);
+        filho.layout.height = Dimension::Px(32.0);
+        let id = filho.id;
+        let mut caixa = ComponentNode::new(ComponentType::Container).with_name("Caixa");
+        caixa.layout.flex = flex;
+        let doc = DesignDocument::new("T").with_root(caixa.with_child(filho));
+        (doc, id)
+    }
+
+    /// Pinta o inspetor sobre o documento e devolve o que escreveu na tela.
+    fn pintar(
+        ctx: &egui::Context,
+        doc: &DesignDocument,
+        alvo: &ComponentNode,
+        inspetor: &mut ObjectInspector,
+        eventos: Vec<egui::Event>,
+        gravados: &mut Vec<ComponentNode>,
+    ) -> Vec<(String, egui::Rect)> {
+        let hints = StyleHints::new(doc);
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 900.0),
+            )),
+            events: eventos,
+            ..Default::default()
+        };
+        let saida = ctx.run(entrada, |ctx| {
+            egui::Area::new(egui::Id::new("inspetor"))
+                .fixed_pos(egui::pos2(20.0, 20.0))
+                .show(ctx, |ui| {
+                    ui.set_width(340.0);
+                    gravados.extend(inspetor.draw(ui, Some(alvo), false, &hints));
+                });
+        });
+        textos_pintados(&saida.shapes)
+    }
+
+    /// O retângulo de quem pintou `texto`, ou o pânico — sem o campo na tela o teste abaixo
+    /// não tem o que apertar.
+    fn caixa_de(pintado: &[(String, egui::Rect)], texto: &str) -> egui::Rect {
+        pintado
+            .iter()
+            .find(|(t, _)| t == texto)
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| {
+                panic!(
+                    "o inspetor não pintou «{texto}»: {:?}",
+                    pintado.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+                )
+            })
+    }
+
+    /// Move o cursor e aperta: os dois quadros que o egui precisa para chamar isto de clique.
+    fn aperta(
+        ctx: &egui::Context,
+        doc: &DesignDocument,
+        alvo: &ComponentNode,
+        inspetor: &mut ObjectInspector,
+        gravados: &mut Vec<ComponentNode>,
+        ponto: egui::Pos2,
+    ) {
+        quadro(
+            ctx,
+            doc,
+            alvo,
+            inspetor,
+            gravados,
+            vec![egui::Event::PointerMoved(ponto)],
+        );
+        quadro(ctx, doc, alvo, inspetor, gravados, vec![botao(ponto, true)]);
+        quadro(
+            ctx,
+            doc,
+            alvo,
+            inspetor,
+            gravados,
+            vec![botao(ponto, false)],
+        );
+    }
+
+    fn quadro(
+        ctx: &egui::Context,
+        doc: &DesignDocument,
+        alvo: &ComponentNode,
+        inspetor: &mut ObjectInspector,
+        gravados: &mut Vec<ComponentNode>,
+        eventos: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        pintar(ctx, doc, alvo, inspetor, eventos, gravados)
+    }
+
+    /// O pai é quem decide: limite, margem e crescimento só existem para quem vive dentro de
+    /// um container flex. Num desenho todo absoluto o Taffy nem olha estes números, e mostrar
+    /// o campo seria prometer o que a tela não faz.
+    #[test]
+    fn a_distribuicao_e_dos_filhos_de_quem_distribui() {
+        let ctx = egui::Context::default();
+        let (doc, id) = tela_caixa(false);
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        for ausente in ["Largura mínima", "Altura máxima", "Margem", "Cresce"] {
+            assert!(
+                !pintado.iter().any(|(t, _)| t == ausente),
+                "o inspetor oferece {ausente} a quem tem pai absoluto"
+            );
+        }
+
+        let (doc, id) = tela_caixa(true);
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        for presente in [
+            "DISTRIBUIÇÃO",
+            "Largura mínima",
+            "Largura máxima",
+            "Altura mínima",
+            "Altura máxima",
+            "Margem",
+            "Cresce",
+        ] {
+            assert!(
+                pintado.iter().any(|(t, _)| t == presente),
+                "filho de container flex sem o campo {presente}: {:?}",
+                pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// Margem é um lado de cada vez: apertar o `c` e digitar 8 move a borda de cima e deixa as
+    /// outras três onde o autor as deixou.
+    #[test]
+    fn a_margem_escreve_so_no_lado_marcado() {
+        let ctx = egui::Context::default();
+        let (doc, id) = tela_caixa(true);
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let campo = caixa_de(&pintado, "c0.0");
+        let ponto = campo.center();
+        aperta(&ctx, &doc, alvo, &mut inspetor, &mut gravados, ponto);
+        quadro(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Text("8".into())],
+        );
+        quadro(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let gravado = gravados.last().expect("a margem não chegou ao desenho");
+        assert_eq!(
+            gravado.layout.margin.top, 8.0,
+            "{:?}",
+            gravado.layout.margin
+        );
+        assert_eq!(
+            (
+                gravado.layout.margin.left,
+                gravado.layout.margin.right,
+                gravado.layout.margin.bottom
+            ),
+            (0.0, 0.0, 0.0),
+            "mexer num lado mexeu nos outros"
+        );
+    }
+
+    /// Tirar um limite do `auto` semeia com a medida que o componente já tem: trocar de modo
+    /// não pode fechar a caixa que o autor acabou de desenhar.
+    #[test]
+    fn o_modo_do_limite_pega_a_medida_que_o_componente_tem() {
+        let ctx = egui::Context::default();
+        let (doc, id) = tela_caixa(true);
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        assert_eq!(alvo.layout.min_width, Dimension::Auto);
+        let combo = caixa_de(&pintado, "auto");
+        aperta(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            combo.center(),
+        );
+        // O segundo quadro é o que abre a suspensa; a escolha mora nela.
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let opcao = caixa_de(&pintado, "px");
+        let ponto = opcao.center();
+        aperta(&ctx, &doc, alvo, &mut inspetor, &mut gravados, ponto);
+        let gravado = gravados.last().expect("o modo não chegou ao desenho");
+        assert_eq!(
+            gravado.layout.min_width,
+            Dimension::Px(120.0),
+            "sair do auto não semeou com a largura do componente: {:?}",
+            gravado.layout.min_width
+        );
+    }
+
+    /// `Distribui` e `Alinha` são as duas palavras do flex que faltavam no inspetor: o autor
+    /// escolhe em texto e o documento guarda o valor que o Taffy entende.
+    #[test]
+    fn o_inspetor_escolhe_como_o_pai_distribui_os_filhos() {
+        let ctx = egui::Context::default();
+        let mut caixa = ComponentNode::new(ComponentType::Container).with_name("Caixa");
+        caixa.layout.flex = true;
+        caixa
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Ok"));
+        let id = caixa.id;
+        let doc = DesignDocument::new("T").with_root(
+            ComponentNode::new(ComponentType::Container)
+                .with_name("Forma")
+                .with_child(caixa),
+        );
+        let alvo = doc.root.find(id).unwrap();
+
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        assert_eq!(alvo.layout.justify_content, JustifyContent::Start);
+        assert!(
+            pintado.iter().any(|(t, _)| t == "Alinha"),
+            "o container com flex ligado não oferece alinha: {:?}",
+            pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        let combo = caixa_de(&pintado, "no começo");
+        aperta(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            combo.center(),
+        );
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let opcao = caixa_de(&pintado, "no centro");
+        let ponto = opcao.center();
+        aperta(&ctx, &doc, alvo, &mut inspetor, &mut gravados, ponto);
+        let gravado = gravados.last().expect("a escolha não chegou ao desenho");
+        assert_eq!(
+            gravado.layout.justify_content,
+            JustifyContent::Center,
+            "escolher «no centro» não escreveu Center no documento"
         );
     }
 
