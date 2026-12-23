@@ -123,6 +123,9 @@ fn write_widget(
     if let Some(nome) = &node.accessible_name {
         out.push_str(&format!("{inner}.accessible_name({})\n", rust_string(nome)));
     }
+    if let Some(ordem) = node.layout.tab_order {
+        out.push_str(&format!("{inner}.tab_order({ordem})\n"));
+    }
     write_properties(node, &inner, out);
     if !node.visible {
         out.push_str(&format!("{inner}.enabled(false)\n"));
@@ -2003,6 +2006,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(!ui.contains(".layout("), "{ui}");
         assert!(!ui.contains("LayoutConstraints"), "{ui}");
         assert!(!ui.contains(".accessible_name("), "{ui}");
+        assert!(!ui.contains(".tab_order("), "{ui}");
     }
 
     /// Propriedade de container só se escreve quando o container é flex; propriedade de
@@ -2333,5 +2337,21 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             "{ui}"
         );
         assert_eq!(ui.matches(".accessible_name(").count(), 1, "{ui}");
+    }
+
+    /// A casa escrita no `TabOrder` do inspeto vai para o widget gerado — e só ela: um
+    /// documento sem números não ganha linha.
+    #[test]
+    fn o_tab_order_vai_para_o_widget_so_quem_tem() {
+        let mut doc = DesignDocument::new("Tela");
+        let mut ok = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        ok.layout.tab_order = Some(0);
+        doc.root.children.push(ok);
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Cancelar"));
+        let ui = ui_source(&doc);
+        assert!(ui.contains(".tab_order(0)"), "{ui}");
+        assert_eq!(ui.matches(".tab_order(").count(), 1, "{ui}");
     }
 }
