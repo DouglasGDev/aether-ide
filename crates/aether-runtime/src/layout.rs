@@ -238,13 +238,16 @@ struct Pai {
 /// Monta o node do Taffy para um widget.
 ///
 /// `pai.flex` diz se o widget é um item de flex: nesse caso ele mede o pai pelas suas
-/// `Dimension`, em vez de se cravar no `(x, y)` do design. `origem` é o canto do pai e
-/// `area` é o retângulo real da janela, usado só no root — é por ele que o flex da tela
-/// acompanha o redimensionamento.
+/// `Dimension`, em vez de se cravar no `(x, y)` do design. `area` é o retângulo real da
+/// janela, usado só no root — é por ele que o flex da tela acompanha o redimensionamento.
+///
+/// O `(x, y)` do design é **local ao pai**: o canvas grava assim, e o codegen escreve o
+/// mesmo valor na tela do arquivo. Um node absoluto já nasce dentro do bloco de posição do
+/// pai no Taffy, então o inset é o próprio `(x, y)` — subtrair o canto do pai empurrava o
+/// neto de volta para a origem de um nível acima.
 fn build(
     tree: &mut TaffyTree,
     widget: &Widget,
-    origem: (f32, f32),
     area: RectF,
     pai: Pai,
     montagem: &mut Montagem,
@@ -281,8 +284,8 @@ fn build(
         Style {
             position: Position::Absolute,
             inset: Rect {
-                left: LengthPercentageAuto::from_length(widget.x - origem.0),
-                top: LengthPercentageAuto::from_length(widget.y - origem.1),
+                left: LengthPercentageAuto::from_length(widget.x),
+                top: LengthPercentageAuto::from_length(widget.y),
                 right: LengthPercentageAuto::AUTO,
                 bottom: LengthPercentageAuto::AUTO,
             },
@@ -313,7 +316,6 @@ fn build(
         let child_node = build(
             tree,
             child,
-            (widget.x, widget.y),
             area,
             Pai {
                 indice,
@@ -345,7 +347,6 @@ pub fn layout(root: &Widget, area: RectF) -> Vec<RectF> {
     let root_node = build(
         &mut tree,
         root,
-        (0.0, 0.0),
         area,
         Pai {
             indice: NO_PARENT,
@@ -432,8 +433,12 @@ mod tests {
         assert_eq!(rect, RectF::new(180.0, 56.0, 180.0, 32.0));
     }
 
+    /// `(x, y)` do design é local ao pai: é assim que o canvas grava um componente solto
+    /// dentro de um container e é assim que o codegen escreve a tela gerada. O neto herda o
+    /// canto do container — a conta antiga subtraía o canto do pai uma vez a mais e despencava
+    /// o botão para a origem do nível de cima.
     #[test]
-    fn nested_child_offset_is_relative_to_parent() {
+    fn neto_herda_o_canto_do_container() {
         let root = Widget::container("Root")
             .rect(0.0, 0.0, 360.0, 640.0)
             .children(vec![
@@ -442,7 +447,7 @@ mod tests {
                     .children(vec![Widget::button("Btn").rect(100.0, 150.0, 80.0, 30.0)]),
             ]);
         let rect = rect_of(&root, "Btn");
-        assert_eq!(rect, RectF::new(100.0, 150.0, 80.0, 30.0));
+        assert_eq!(rect, RectF::new(140.0, 190.0, 80.0, 30.0));
     }
 
     fn anchors_de(design: &[RectF], root: &Widget, area: RectF) -> Vec<RectF> {
@@ -477,10 +482,14 @@ mod tests {
         assert_eq!(igual, design);
     }
 
+    /// O `(x, y)` do design é local ao pai — é assim que o canvas coloca um componente dentro
+    /// de um container. No desenho o neto herda o canto da caixa (40+120, 40+20); a caixa
+    /// estica de 200 para 400 com left+right e o botão, ancorado só à direita, acompanha a
+    /// borda continuando a 20 px dela.
     #[test]
     fn ancora_filha_segue_o_container_ancorado() {
         let dentro = Widget::button("Dentro")
-            .rect(180.0, 100.0, 60.0, 30.0)
+            .rect(120.0, 20.0, 60.0, 30.0)
             .anchors(Anchors {
                 right: true,
                 ..Default::default()
@@ -497,10 +506,11 @@ mod tests {
             .rect(0.0, 0.0, 360.0, 640.0)
             .children(vec![caixa]);
         let design = layout(&root, area_de(&root));
+        assert_eq!(design[2], RectF::new(160.0, 60.0, 60.0, 30.0));
         let largo = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 640.0));
         assert_eq!(largo[1], RectF::new(40.0, 40.0, 400.0, 120.0));
-        // Botão a 20 px da borda direita da caixa: 440-60 = 380.
-        assert_eq!(largo[2], RectF::new(380.0, 100.0, 60.0, 30.0));
+        // 440 (borda da caixa esticada) - 60 (largura) - 20 (folga) = 360.
+        assert_eq!(largo[2], RectF::new(360.0, 60.0, 60.0, 30.0));
     }
 
     fn px(valor: f32) -> aether_core::Dimension {
