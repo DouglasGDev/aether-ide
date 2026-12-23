@@ -1696,6 +1696,140 @@ Fica para a Fase 38: acessibilidade (leitor de tela e ordem de Tab anunciada), e
 manifesto, escrita de volta no ODBC pela chave primária que o próprio catálogo do driver devolve
 (`primary_keys()`), o flex no canvas do IDE e a conferência na janela nativa das fases 30 a 37.
 
+### Fase 38 — O flex e a âncora resolvidos na prancheta do IDE
+
+**O que era.** A Fase 37 parou no canvas e registrou por quê: `Widget` não carregava
+`ComponentId`, então devolver os rect do Taffy aos nós do documento exigia colocar um id no
+`Widget` (atravessando codegen, sonda, `gpu.rs` e `scene.rs`) ou duplicar a tradução
+`Dimension`→Taffy no designer. Ficou como pendência e o autor continuou vendo no canvas as
+coordenadas gravadas no arquivo: ligava `flex` no inspetor, nada se mexia na prancheta, e a tela
+responsiva só aparecia depois de gerar e abrir o app.
+
+**O que foi feito.**
+
+1. `layout.rs` ganha **uma porta para a conta da janela**: `resolve_na_janela(root, area)` devolve
+   `(Vec<RectF>, Vec<pais>)` e é o caminho do `gpu`, da sonda e da prancheta. Duas passadas de
+   Taffy, porque âncora e flex pedem bases diferentes — as âncoras partem dos rects do documento
+   (`area_do_desenho`: o retângulo do próprio root) e esticam até a janela; o flex precisa medir a
+   janela para distribuir. Entre elas, a segunda passada recebe `base` com a caixa que a âncora
+   esticou, para o container colado nas laterais distribuir os itens pela largura nova. Quem tem um
+   antepassado direto de container flex fica com o rect do Taffy: `do_taffy[i] =
+   flat[pai].layout.flex || do_taffy[pai]`, descendo pela árvore porque os absolutos dentro de um
+   flex acompanham a caixa nova. Janela igual ao desenho é o caminho de uma passada só.
+2. `Widget` ganha `id: ComponentId` com o construtor `.id(...)`, preenchido em `widget_do_componente`
+   a partir do nó do documento. Widget de `ui.rs` gerado leva `SEM_ID = 0` — o contador do design
+   começa em 1, então nunca colide.
+3. `design.rs` exporta `retangulos_do_documento(doc, area) -> HashMap<ComponentId, RectF>`: é a
+   ponte que o IDE chama, keyed por id porque nome de componente se repete de propósito no desenho
+   (`Ok`, `Ok_copia`, `Ok_copia2`) — um mapa por nome entregaria a um rótulo o retângulo do irmão.
+4. `aether-designer` **continua sem depender de `aether-runtime`**. O `draw` recebe
+   `&dyn Fn(Vec2) -> HashMap<ComponentId, BoxF>`; quem liga a conta ao runtime é o IDE, em
+   `chrome.rs`. Assim o designer não herda wgpu e a regra de layout não se duplica.
+5. No canvas: uma **alça no canto inferior direito do form**, que só aparece quando o documento
+   reage a janela (`reage_a_janela`: `flex` ou âncora em qualquer nó). Arrastar põe `previa` com a
+   forma nova — px de tela divididos pelo zoom, snap de 8 px, clamp entre 120 e 2560 — e
+   `Esc` volta ao arquivo. Em prévia, `Resolvido.tudo` faz cada nó ser pintado pelo rect do layout
+   em vez do `(x, y)`; fora de prévia, só os filhos de container flex.
+6. Em prévia a prancheta **para de escrever no desenho**: mover, esticar a alça do componente e
+   soltar peça da paleta ficam bloqueados, porque ali o rect é consequência do layout e não
+   intenção do autor — e o que se arrastaria seria um número que o arquivo não guarda. O hit-test, a
+   seleção e o duplo clique que abre o handler batem onde o layout pintou. O chip da barra superior
+   mostra a moldura em prévia com a dica do `Esc`. O documento não se mexe: `target_width` e
+   `target_height` continuam os gravados.
+
+**A âncora tinha parado de andar, e não foi a prancheta que descobriu — foi o teste.** Quando a
+Fase 37 fez o root medir a janela, o `gpu` passou a chamar `layout(&root, client_rect)` e depois
+`apply_anchors(&design, &pais, &flat, area)` com **esse mesmo** retângulo como base. A conta de
+borda compara `design_pai` com `atual_pai`; sendo os dois a janela, o delta é zero e a função vira
+identidade. Resultado: no app gerado, o flex acompanhava o redimensionamento e a barra com
+left+right ficava quieta. `a_janela_estica_quem_tem_ancora_pela_conta_do_app` pina a conta inteira
+pela porta do app, e a mutação de usar a área da janela como base do desenho cai nela.
+
+**Um defeito que veio do primeiro commit do runtime.** O inset do node absoluto era
+`widget.x - origem.0`, com `origem` sendo o canto do pai. Como o filho já nasce dentro do bloco de
+posição do pai no Taffy, a subtração cancelava o deslocamento do container: o neto saía exatamente
+no número gravado, como se ele fosse raiz. O canvas grava **local ao pai** — `insert_at` faz
+`(pointer - parent.rect.min) / scale` e o arrasto limita contra `parent.size()` —, então as duas
+telas divergiam pelo canto do container. `git log -S` mostra a subtração no `8750d57`, o commit que
+nasceu o layout; o que a Fase 37 fez foi herdar o teste que assinava o valor errado — ele se chamava
+`nested_child_offset_is_relative_to_parent` e afirmava `(100, 150)` para uma peça desenhada a
+`(100, 150)` dentro de uma caixa em `(40, 40)`, ou seja, o nome prometia a relação ao pai e a
+asserção registrava o resultado de anulá-la. Agora o teste se chama `neto_herda_o_canto_do_container`
+e pede `(140, 190)`; o de âncora filha trabalha em coordenada local.
+
+**Provas de mutação.** Uma a uma, cada uma com o teste que a matou nomeado — e o nome é sempre o do
+teste que falhou na corrida, não o que pareceu cobertura:
+
+- base das âncoras vindo da janela em vez do desenho (o caminho exato da Fase 37:
+  `layout(root, area)` antes de `apply_anchors`) → caem `a_janela_estica_quem_tem_ancora_pela_conta_do_app`
+  **e** `o_flex_de_um_container_aninhado_resolve_contra_a_janela`;
+- segunda passada sem a caixa que a âncora esticou (`medir(root, area, None)`) → cai
+  `o_flex_de_um_container_aninhado_resolve_contra_a_janela`;
+- overlay `do_taffy` sem a herança (`flat[pai].layout.flex` sozinho, o antepassado ignorado) →
+  **sobreviveu** a primeira tentativa: `absoluto_dentro_de_item_de_flex_acompanha_a_caixa_nova` roda
+  com `area == desenho`, sai pelo retorno antecipado e nunca vê as duas passadas compositoram. O
+  teste que a mata é `o_neto_absoluto_acompanha_a_caixa_que_o_flex_empurrou`, escrito depois de medir
+  a sobrevivência — com a janela mais alta que o desenho é justamente onde a herança se paga;
+- filho absoluto virando `Position::Relative` → caem `a_janela_estica_quem_tem_ancora_pela_conta_do_app`
+  e `ancora_propaga_o_novo_tamanho_da_janela`;
+- ponte keyed por nome em vez de id → cai `a_ponte_do_ide_devolve_o_rect_da_janela_keyed_por_id`
+  (o documento tem dois rótulos `Marca` de propósito);
+- retrato da janela caindo para a área do desenho em `retangulos_do_documento` → cai o mesmo teste,
+  que é o único do repo passando janela maior que o desenho;
+- `Resolvido.tudo = false` no canvas → cai `na_previa_o_aperta_bate_onde_o_layout_pintou`;
+- portão de custo sempre aberto (pedir a conta em todo quadro) → caem
+  `a_alca_nao_existe_onde_a_tela_e_toda_absoluta` **e** `arrastar_a_alca_do_canto_poe_a_prancheta_na_janela_nova`,
+  que exige zero pedidos antes do arrasto;
+- deixar de bloquear o arrasto em prévia → cai `na_previa_arrastar_um_componente_nao_reescreve_o_arquivo`;
+- deixar de bloquear a paleta em prévia → cai `na_previa_a_paleta_nao_insere_no_arquivo`;
+- alça sempre visível (sem `reage_a_janela`) → cai `a_alca_nao_existe_onde_a_tela_e_toda_absoluta`;
+- `Esc` sem limpar `previa` → cai `arrastar_a_alca_do_canto_poe_a_prancheta_na_janela_nova`;
+- arrasto da alça em px de tela sem dividir pelo zoom → cai `a_alca_arrasta_em_px_de_tela_e_grava_em_px_de_design`;
+- alça que não solta no `button_released` → cai `na_previa_o_aperta_bate_onde_o_layout_pintou`;
+- medir a tela **depois** de tratar o input (ordem dentro do `draw`) → cai
+  `arrastar_a_alca_do_canto_poe_a_prancheta_na_janela_nova`, que é o borrachudo: a moldura precisa
+  ser a forma nova no mesmo quadro em que os rect são pedidos.
+
+Sobreviveu de propósito uma: o clamp `PREVIA_MAX` de 2560 px não tem teste. É cinto de segurança
+contra uma moldura absurda arrastada para fora da tela, não uma regra de que alguém vá depender;
+pinná-lo seria um teste do número, não do comportamento.
+
+**O custo, medido.** A prancheta pintando a conta do app custa zero onde não há conta a fazer:
+`precisa_de_conta` é `previa || tem_flex`, e um documento todo absoluto e sem âncora não dispara
+nenhuma chamada da closure — provado por `a_alca_nao_existe_onde_a_tela_e_toda_absoluta`, que também
+confere que a alça não aparece. O `doc.clone` que alimenta a closure só acontece quando
+`precisa_de_conta`, porque o `draw` mexe no documento e a conta precisa de um retrato congelado dele.
+
+**As suítes.** core 142, data 36, codegen 31 (+1 ignorado), IDE 74, runtime **137**, designer **20**,
+inspector 6, widgets 15 — **461 passes**, 0 falhas. Antes da fase: 445. O ganho é runtime +7 —
+`neto_herda_o_canto_do_container` (renomeado, com a asserção corrigida),
+`a_janela_estica_quem_tem_ancora_pela_conta_do_app`,
+`a_janela_do_tamanho_do_desenho_deixa_a_tela_no_desenho`,
+`o_flex_de_um_container_aninhado_resolve_contra_a_janela`,
+`absoluto_dentro_de_item_de_flex_acompanha_a_caixa_nova`,
+`o_filho_flex_vence_a_propria_ancora_na_conta_do_app`, mais a ponte em `design.rs`
+(`a_ponte_do_ide_devolve_o_rect_da_janela_keyed_por_id`) — e designer +9. Os seis testes novos do
+canvas rodam a prancheta **em processo**, com
+`egui::RawInput` e um relógio próprio: nenhum deles injeta tecla ou clique no sistema operacional e
+nenhum abre janela — o que a regra da máquina proíbe é tocar o desktop do usuário, não o egui
+dentro de `cargo test`. O relógio importa: o contador de clique do egui só olha o tempo
+(`max_double_click_delay` 0,3 s, `triple` em 0,6 s) e não a distância, então dois apertos a 1/60 s
+de diferença viram triplo clique e o duplo nunca dispara — os testes de dupla avançam o relógio 1 s.
+
+**Nível de risco: Baixo, com um nome.** Nada escreve no mundo externo. Mas a correção do inset muda
+o que um app **já gerado** desenha: quem tinha peça dentro de um container deslocado e compensou o
+salto à mão (desenhando o filho na coordenada absoluta que o runtime devolvia) vai ver a peça descer
+e andar para a direita pelo canto do container. Nenhum `.aether` do repositório paga esse preço — os
+quatro documentos de exemplo têm `children` só no root, que está em `(0, 0)`, e por isso mesmo o
+defeito sobreviveu desde o primeiro commit sem aparecer.
+
+Fica para a Fase 39: acessibilidade (leitor de tela e ordem de Tab anunciada), empacotamento mobile
+(Android/iOS), `onLongPress` no desktop, escrita de volta em REST com a operação declarada no
+manifesto, escrita de volta no ODBC pela chave primária que o próprio catálogo do driver devolve
+(`primary_keys()`), o helper de 32 bits para o IDE de 64 bits alcançar drivers de 32 bits, os campos
+de distribuição que só se escrevem no `.aether` (`justify_content`, `align_items`, `min_*`, `max_*`,
+`margin`, `flex_grow`) e a conferência na janela nativa das fases 30 a 38.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
