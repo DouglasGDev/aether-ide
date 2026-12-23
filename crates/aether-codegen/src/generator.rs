@@ -1,6 +1,7 @@
 use aether_core::{
-    AppProject, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension, EventHandler,
-    NavMode, PropertyValue, RUNTIME_EVENTS, supported_events_for,
+    AlignItems, AppProject, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension,
+    Edges, EventHandler, FlexDirection, JustifyContent, NavMode, PropertyValue, RUNTIME_EVENTS,
+    supported_events_for,
 };
 use std::collections::HashSet;
 
@@ -74,7 +75,7 @@ fn build_ui_source(doc: &DesignDocument) -> String {
 /// Corpo de `fn build()`: a árvore de widgets com retângulos, estilo e eventos.
 fn build_body(doc: &DesignDocument, prefixes: &std::collections::BTreeMap<u64, String>) -> String {
     let mut out = String::new();
-    write_widget(&doc.root, 1, doc, prefixes, &mut out);
+    write_widget(&doc.root, 1, doc, prefixes, false, &mut out);
     out
 }
 
@@ -83,6 +84,7 @@ fn write_widget(
     depth: usize,
     doc: &DesignDocument,
     prefixes: &std::collections::BTreeMap<u64, String>,
+    item: bool,
     out: &mut String,
 ) {
     let indent = "    ".repeat(depth);
@@ -101,6 +103,7 @@ fn write_widget(
         float(w),
         float(h)
     ));
+    write_layout(node, &inner, out, item);
     if node.anchors.is_some() {
         let a = node.anchors;
         out.push_str(&format!(
@@ -132,7 +135,7 @@ fn write_widget(
     if !node.children.is_empty() {
         out.push_str(&format!("{inner}.children(vec![\n"));
         for child in &node.children {
-            write_widget(child, depth + 2, doc, prefixes, out);
+            write_widget(child, depth + 2, doc, prefixes, node.layout.flex, out);
             out.truncate(out.len() - 1);
             out.push_str(",\n");
         }
@@ -163,6 +166,94 @@ fn rect_of(node: &ComponentNode, doc: &DesignDocument) -> (f32, f32, f32, f32) {
         Dimension::Auto => 40.0,
     };
     (node.layout.x, node.layout.y, width, height)
+}
+
+fn dimensao(valor: Dimension) -> String {
+    match valor {
+        Dimension::Px(numero) => format!("Dimension::Px({})", float(numero)),
+        Dimension::Percent(percentual) => format!("Dimension::Percent({})", float(percentual)),
+        Dimension::Auto => "Dimension::Auto".to_string(),
+    }
+}
+
+fn bordas(valor: Edges) -> String {
+    format!(
+        "Edges {{ top: {}, right: {}, bottom: {}, left: {} }}",
+        float(valor.top),
+        float(valor.right),
+        float(valor.bottom),
+        float(valor.left)
+    )
+}
+
+/// Emite `.layout(...)` com o que o flex precisa ler. Sem flex no nó e sem flex no
+/// pai nada é escrito: um documento desenhado antes desta fase continua gerando o
+/// mesmo `ui.rs` de antes, e o app gerado não ganha ruído por recurso que não pediu.
+///
+/// `item` diz se o pai é container flex: só nesse caso `width`, `height`, `margin` e
+/// limites têm dono no runtime — fora dele quem posiciona é o `.rect` acima.
+fn write_layout(node: &ComponentNode, inner: &str, out: &mut String, item: bool) {
+    let d = &node.layout;
+    let mut campos: Vec<String> = Vec::new();
+    if item {
+        if d.width != Dimension::Auto {
+            campos.push(format!("width: {}", dimensao(d.width)));
+        }
+        if d.height != Dimension::Auto {
+            campos.push(format!("height: {}", dimensao(d.height)));
+        }
+        if d.min_width != Dimension::Auto {
+            campos.push(format!("min_width: {}", dimensao(d.min_width)));
+        }
+        if d.min_height != Dimension::Auto {
+            campos.push(format!("min_height: {}", dimensao(d.min_height)));
+        }
+        if d.max_width != Dimension::Auto {
+            campos.push(format!("max_width: {}", dimensao(d.max_width)));
+        }
+        if d.max_height != Dimension::Auto {
+            campos.push(format!("max_height: {}", dimensao(d.max_height)));
+        }
+        if d.margin != Edges::zero() {
+            campos.push(format!("margin: {}", bordas(d.margin)));
+        }
+        if d.flex_grow != 0.0 {
+            campos.push(format!("flex_grow: {}", float(d.flex_grow)));
+        }
+    }
+    if d.flex {
+        campos.push("flex: true".to_string());
+        if d.flex_direction != FlexDirection::default() {
+            campos.push(format!(
+                "flex_direction: FlexDirection::{:?}",
+                d.flex_direction
+            ));
+        }
+        if d.justify_content != JustifyContent::default() {
+            campos.push(format!(
+                "justify_content: JustifyContent::{:?}",
+                d.justify_content
+            ));
+        }
+        if d.align_items != AlignItems::default() {
+            campos.push(format!("align_items: AlignItems::{:?}", d.align_items));
+        }
+        if d.padding != Edges::zero() {
+            campos.push(format!("padding: {}", bordas(d.padding)));
+        }
+        if d.gap != 0.0 {
+            campos.push(format!("gap: {}", float(d.gap)));
+        }
+    }
+    if campos.is_empty() {
+        return;
+    }
+    let separador = format!("\n{inner}    ");
+    let corpo = campos.join(&separador);
+    out.push_str(&format!(
+        "{inner}.layout(LayoutConstraints {{\n{inner}    {corpo},\n\
+         {inner}    ..LayoutConstraints::default()\n{inner}}})\n"
+    ));
 }
 
 fn write_properties(node: &ComponentNode, inner: &str, out: &mut String) {
@@ -1877,6 +1968,62 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(
             ui.contains(".anchors(Anchors { left: true, top: false, right: false, bottom: true })")
         );
+    }
+
+    /// O flex só existe no app gerado se chegar no `ui.rs`: o runtime lê o layout do
+    /// widget, e o widget vem deste arquivo.
+    #[test]
+    fn o_flex_do_desenho_vai_para_o_codigo_gerado() {
+        let mut doc = DesignDocument::new("Tela");
+        doc.root.layout.flex = true;
+        doc.root.layout.flex_direction = FlexDirection::Column;
+        doc.root.layout.gap = 8.0;
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Botão");
+        botao.layout.width = Dimension::Percent(100.0);
+        botao.layout.height = Dimension::Px(44.0);
+        doc.root.children.push(botao);
+        let ui = ui_source(&doc);
+        assert!(ui.contains("flex: true"), "{ui}");
+        assert!(ui.contains("flex_direction: FlexDirection::Column"), "{ui}");
+        assert!(ui.contains("gap: 8.0"), "{ui}");
+        // O botão é item de flex: o percentual vai inteiro, não o 360 já resolvido.
+        assert!(ui.contains("width: Dimension::Percent(100.0)"), "{ui}");
+        assert!(ui.contains("height: Dimension::Px(44.0)"), "{ui}");
+        assert!(ui.contains("..LayoutConstraints::default()"), "{ui}");
+    }
+
+    /// Documento desenhado antes desta fase não tem flex em nenhum nó: o `ui.rs` dele
+    /// não pode ganhar uma linha por causa dela, senão todo app gerado muda de forma.
+    #[test]
+    fn documento_sem_flex_nao_gera_ruido_de_layout() {
+        let ui = ui_source(&sample_doc());
+        assert!(!ui.contains(".layout("), "{ui}");
+        assert!(!ui.contains("LayoutConstraints"), "{ui}");
+    }
+
+    /// Propriedade de container só se escreve quando o container é flex; propriedade de
+    /// item só se escreve quando o item está dentro de um. Fora disso quem posiciona é
+    /// o `.rect`, e o runtime ignora o `layout`.
+    #[test]
+    fn so_escreve_o_layout_que_tem_dono_no_runtime() {
+        let mut doc = DesignDocument::new("Tela");
+        doc.root.layout.flex = true;
+        let mut painel = ComponentNode::new(ComponentType::Container).with_name("Painel");
+        painel.layout.width = Dimension::Px(200.0);
+        painel.layout.height = Dimension::Px(80.0);
+        let mut dentro = ComponentNode::new(ComponentType::Button).with_name("Dentro");
+        dentro.layout.width = Dimension::Px(60.0);
+        dentro.layout.height = Dimension::Px(30.0);
+        painel.children.push(dentro);
+        doc.root.children.push(painel);
+        let ui = ui_source(&doc);
+        assert!(ui.contains("flex: true"), "{ui}");
+        // O painel é item do root flex, então leva a dimensão.
+        assert!(ui.contains("width: Dimension::Px(200.0)"), "{ui}");
+        // Row é o padrão do design: repeti-lo no código gerado seria ruído.
+        assert!(!ui.contains("flex_direction"), "{ui}");
+        // O painel não ligou flex: o botão dentro dele não tem dono para a dimensão.
+        assert!(!ui.contains("width: Dimension::Px(60.0)"), "{ui}");
     }
 
     #[test]
