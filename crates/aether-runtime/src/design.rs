@@ -63,6 +63,7 @@ pub fn widget_do_componente(node: &ComponentNode, doc: &DesignDocument) -> Widge
     if node.anchors.is_some() {
         w.anchors = node.anchors;
     }
+    w.layout = node.layout.clone();
     if !node.classes.is_empty() {
         let classes: Vec<&str> = node.classes.iter().map(String::as_str).collect();
         w = w.classes(&classes);
@@ -473,5 +474,46 @@ mod tests {
             vec!["novo".to_string(), "pago".into(), "entregue".into()]
         );
         assert!(!w.find("Oculto").expect("texto").props.enabled);
+    }
+
+    /// O caminho que o IDE e a sonda percorrem: documento → widget → Taffy. Os testes
+    /// de `layout` provam o flex em widget montado à mão; este prova que ele chega ao
+    /// app pelo documento, que é o que o `Ctrl+G` e o `F5` de verdade entregam.
+    #[test]
+    fn o_documento_com_flex_reflui_com_a_janela() {
+        use crate::layout::{RectF, flatten, layout};
+
+        let um = rotulo("Um", 0.0, 0.0);
+        let mut dois = rotulo("Dois", 0.0, 0.0);
+        dois.layout.width = Dimension::Percent(50.0);
+        let mut doc = tela_de("Tela", vec![um, dois]);
+        doc.root.layout = LayoutConstraints {
+            flex: true,
+            flex_direction: aether_core::FlexDirection::Column,
+            gap: 6.0,
+            ..LayoutConstraints::default()
+        };
+        let (arvore, _) = tela_do_documento(&doc);
+        let mut flat = Vec::new();
+        flatten(&arvore, &mut flat);
+        let de = |rects: &[RectF], nome: &str| {
+            let index = flat
+                .iter()
+                .position(|w| w.name == nome)
+                .expect("componente");
+            rects[index]
+        };
+
+        let estreita = layout(&arvore, RectF::new(0.0, 0.0, 360.0, 640.0));
+        let larga = layout(&arvore, RectF::new(0.0, 0.0, 720.0, 640.0));
+
+        // Column empilha: o segundo filho começa depois do primeiro (28) mais o gap.
+        assert_eq!(de(&estreita, "Dois").y, 34.0);
+        // Largura fixa não se mexe: o flex não reescreve o que o desenho cravou.
+        assert_eq!(de(&estreita, "Um").width, 160.0);
+        assert_eq!(de(&larga, "Um").width, 160.0);
+        // Metade da janela, nas duas janelas — é isto que "responsivo" quer dizer.
+        assert_eq!(de(&estreita, "Dois").width, 180.0);
+        assert_eq!(de(&larga, "Dois").width, 360.0);
     }
 }

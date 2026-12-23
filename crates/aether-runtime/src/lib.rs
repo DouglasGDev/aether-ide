@@ -36,8 +36,9 @@ pub use widget::{Widget, WidgetKind};
 
 pub mod prelude {
     pub use aether_core::{
-        Anchors, BoxF, Color, DataValue, Edges, FieldType, FontWeight, ResolvedStyle, Shadow,
-        StyleSheet, StyleState, Theme, ThemeMode, Variant,
+        AlignItems, Anchors, BoxF, Color, DataValue, Dimension, Edges, FieldType, FlexDirection,
+        FontWeight, JustifyContent, LayoutConstraints, ResolvedStyle, Shadow, StyleSheet,
+        StyleState, Theme, ThemeMode, Variant,
     };
 
     pub use crate::action::AcaoDeclarada;

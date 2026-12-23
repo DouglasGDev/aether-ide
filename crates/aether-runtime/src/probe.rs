@@ -56,7 +56,7 @@ fn retangulos(
     area: RectF,
     scrolls: &[(usize, f32)],
 ) -> Vec<RectF> {
-    let design = layout(root);
+    let design = layout(root, area);
     let pais = parents_of(root);
     let ancorado = crate::layout::apply_anchors(&design, &pais, flat, area);
     crate::layout::apply_scroll(&ancorado, &pais, scrolls)

@@ -373,9 +373,10 @@ impl Runner {
     /// Retângulos do design já com as âncoras aplicadas, pais, e os retângulos com scroll.
     fn rects(&self) -> (Vec<RectF>, Vec<usize>, Vec<RectF>) {
         let flat = widgets_of(&self.root);
-        let design = layout(&self.root);
+        let area = self.client_rect();
+        let design = layout(&self.root, area);
         let parents = crate::layout::parents_of(&self.root);
-        let raw = crate::layout::apply_anchors(&design, &parents, &flat, self.client_rect());
+        let raw = crate::layout::apply_anchors(&design, &parents, &flat, area);
         let scrolled = crate::layout::apply_scroll(&raw, &parents, &self.inter.scrolls);
         (raw, parents, scrolled)
     }

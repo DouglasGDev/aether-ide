@@ -14,10 +14,19 @@ pub struct LayoutConstraints {
     pub max_height: Dimension,
     pub margin: Edges,
     pub padding: Edges,
+    /// Liga o flex deste container: os filhos são distribuídos pelo Taffy em vez de
+    /// posicionados por coordenadas absolutas. Falso por padrão — ligar em silêncio
+    /// reescreveria a tela de quem já a desenhou.
+    #[serde(default)]
+    pub flex: bool,
     pub flex_direction: FlexDirection,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub gap: f32,
+    /// Quanto este item cresce para ocupar a sobra do eixo principal, como `flex-grow`.
+    /// Zero por padrão: o item fica do tamanho que o próprio `width`/`height` dá.
+    #[serde(default)]
+    pub flex_grow: f32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -151,10 +160,12 @@ impl Default for LayoutConstraints {
             max_height: Dimension::Auto,
             margin: Edges::zero(),
             padding: Edges::zero(),
+            flex: false,
             flex_direction: FlexDirection::default(),
             justify_content: JustifyContent::default(),
             align_items: AlignItems::default(),
             gap: 0.0,
+            flex_grow: 0.0,
         }
     }
 }

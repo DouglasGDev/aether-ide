@@ -3,10 +3,15 @@
 //! O design usa coordenadas absolutas, então cada componente vira um node
 //! `Position::Absolute` no Taffy; os filhos recebem inset relativo ao node
 //! pai porque o pai posicionado vira containing block.
+//!
+//! A exceção é um container com `layout.flex` ligado: ele vira um flex container e
+//! os filhos deixam de ser absolutos, passando a medir o pai em `Dimension`
+//! (`Px`, `Percent`, `Auto`) em vez do número que o codegen resolveu no desenho. É o
+//! que faz a tela responder ao redimensionamento da janela.
 
 use taffy::prelude::*;
 
-use aether_core::BoxF;
+use aether_core::{BoxF, Dimension as Dimensao, Edges};
 
 use crate::widget::Widget;
 
@@ -120,6 +125,7 @@ const NO_PARENT: usize = usize::MAX;
 /// Aplica as âncoras do design: `design` são os rects no tamanho do documento e
 /// `root_atual` é a área real (a janela). O root sempre preenche a área; os
 /// demais seguem as bordas marcadas no pai já resolvido — por isso a pré-ordem.
+/// Filho de container flex fica de fora: o rect dele já saiu do Taffy.
 pub fn apply_anchors(
     design: &[RectF],
     parents: &[usize],
@@ -133,6 +139,11 @@ pub fn apply_anchors(
     out[0] = root_atual;
     for index in 1..out.len() {
         let parent = parents[index];
+        // Âncora e flex são dois donos do mesmo retângulo; quem é filho de container
+        // flex já foi resolvido pelo Taffy e não volta para a conta das bordas.
+        if widgets[parent].layout.flex {
+            continue;
+        }
         let caixa = BoxF::from(design[index]);
         let design_pai = BoxF::from(design[parent]);
         let atual_pai = BoxF::from(out[parent]);
@@ -141,42 +152,185 @@ pub fn apply_anchors(
     }
     out
 }
+/// Tamanho do Taffy a partir do `Dimension` do design. É o que faz um filho flex
+/// medir o pai em vez de ficar preso ao número que o codegen resolveu no desenho.
+/// O design guarda percentual de 0 a 100 (`Percent(50.0)` é metade); o Taffy guarda
+/// fração, daí a divisão.
+fn tamanho(valor: Dimensao) -> Dimension {
+    match valor {
+        Dimensao::Px(numero) => Dimension::from_length(numero),
+        Dimensao::Percent(percentual) => Dimension::from_percent(percentual / 100.0),
+        Dimensao::Auto => Dimension::AUTO,
+    }
+}
+
+/// Min e max aceitam comprimento ou percentual; `Auto` aqui é o próprio limite do Taffy.
+fn limite(valor: Dimensao) -> LengthPercentageAuto {
+    match valor {
+        Dimensao::Px(numero) => LengthPercentageAuto::from_length(numero),
+        Dimensao::Percent(percentual) => LengthPercentageAuto::from_percent(percentual / 100.0),
+        Dimensao::Auto => LengthPercentageAuto::AUTO,
+    }
+}
+
+fn borda(m: Edges) -> Rect<LengthPercentageAuto> {
+    Rect {
+        top: LengthPercentageAuto::from_length(m.top),
+        right: LengthPercentageAuto::from_length(m.right),
+        bottom: LengthPercentageAuto::from_length(m.bottom),
+        left: LengthPercentageAuto::from_length(m.left),
+    }
+}
+
+fn preenchimento(p: Edges) -> Rect<LengthPercentage> {
+    Rect {
+        top: LengthPercentage::from_length(p.top),
+        right: LengthPercentage::from_length(p.right),
+        bottom: LengthPercentage::from_length(p.bottom),
+        left: LengthPercentage::from_length(p.left),
+    }
+}
+
+fn direcao(valor: aether_core::FlexDirection) -> FlexDirection {
+    match valor {
+        aether_core::FlexDirection::Row => FlexDirection::Row,
+        aether_core::FlexDirection::Column => FlexDirection::Column,
+        aether_core::FlexDirection::RowReverse => FlexDirection::RowReverse,
+        aether_core::FlexDirection::ColumnReverse => FlexDirection::ColumnReverse,
+    }
+}
+
+fn justificacao(valor: aether_core::JustifyContent) -> JustifyContent {
+    match valor {
+        aether_core::JustifyContent::Start => JustifyContent::START,
+        aether_core::JustifyContent::End => JustifyContent::END,
+        aether_core::JustifyContent::Center => JustifyContent::CENTER,
+        aether_core::JustifyContent::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+        aether_core::JustifyContent::SpaceAround => JustifyContent::SPACE_AROUND,
+        aether_core::JustifyContent::SpaceEvenly => JustifyContent::SPACE_EVENLY,
+    }
+}
+
+fn alinhamento(valor: aether_core::AlignItems) -> AlignItems {
+    match valor {
+        aether_core::AlignItems::Stretch => AlignItems::STRETCH,
+        aether_core::AlignItems::Start => AlignItems::START,
+        aether_core::AlignItems::End => AlignItems::END,
+        aether_core::AlignItems::Center => AlignItems::CENTER,
+        aether_core::AlignItems::Baseline => AlignItems::BASELINE,
+    }
+}
+
+/// O estado que a montagem acumula: um node Taffy por widget e o índice do pai de cada
+/// um, na mesma ordem de `flatten` — é assim que `layout` devolve um rect por componente.
+struct Montagem {
+    nodes: Vec<NodeId>,
+    parents: Vec<usize>,
+}
+
+/// O que o pai entrega ao filho: o índice dele na montagem e se ele é container flex.
+/// `NO_PARENT` marca o root, que é quem mede a janela.
+struct Pai {
+    indice: usize,
+    flex: bool,
+}
+
+/// Monta o node do Taffy para um widget.
+///
+/// `pai.flex` diz se o widget é um item de flex: nesse caso ele mede o pai pelas suas
+/// `Dimension`, em vez de se cravar no `(x, y)` do design. `origem` é o canto do pai e
+/// `area` é o retângulo real da janela, usado só no root — é por ele que o flex da tela
+/// acompanha o redimensionamento.
 fn build(
     tree: &mut TaffyTree,
     widget: &Widget,
-    origin: (f32, f32),
-    nodes: &mut Vec<NodeId>,
-    parents: &mut Vec<usize>,
-    parent: usize,
+    origem: (f32, f32),
+    area: RectF,
+    pai: Pai,
+    montagem: &mut Montagem,
 ) -> NodeId {
-    let style = Style {
-        position: Position::Absolute,
-        inset: Rect {
-            left: LengthPercentageAuto::from_length(widget.x - origin.0),
-            top: LengthPercentageAuto::from_length(widget.y - origin.1),
-            right: LengthPercentageAuto::AUTO,
-            bottom: LengthPercentageAuto::AUTO,
-        },
-        size: Size {
-            width: Dimension::from_length(widget.width),
-            height: Dimension::from_length(widget.height),
-        },
-        ..Default::default()
+    let mut style = if pai.indice == NO_PARENT {
+        Style {
+            position: Position::Relative,
+            size: Size {
+                width: Dimension::from_length(area.width),
+                height: Dimension::from_length(area.height),
+            },
+            ..Default::default()
+        }
+    } else if pai.flex {
+        Style {
+            position: Position::Relative,
+            size: Size {
+                width: tamanho(widget.layout.width),
+                height: tamanho(widget.layout.height),
+            },
+            min_size: Size {
+                width: limite(widget.layout.min_width),
+                height: limite(widget.layout.min_height),
+            },
+            max_size: Size {
+                width: limite(widget.layout.max_width),
+                height: limite(widget.layout.max_height),
+            },
+            margin: borda(widget.layout.margin),
+            flex_grow: widget.layout.flex_grow,
+            ..Default::default()
+        }
+    } else {
+        Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: LengthPercentageAuto::from_length(widget.x - origem.0),
+                top: LengthPercentageAuto::from_length(widget.y - origem.1),
+                right: LengthPercentageAuto::AUTO,
+                bottom: LengthPercentageAuto::AUTO,
+            },
+            size: Size {
+                width: Dimension::from_length(widget.width),
+                height: Dimension::from_length(widget.height),
+            },
+            ..Default::default()
+        }
     };
+    // As propriedades do container só valem com flex ligado: fora disso o padding e o
+    // gap continuariam mudando a tela de documento que nunca pediu flex.
+    if widget.layout.flex {
+        style.padding = preenchimento(widget.layout.padding);
+        style.flex_direction = direcao(widget.layout.flex_direction);
+        style.justify_content = justificacao(widget.layout.justify_content);
+        style.align_items = alinhamento(widget.layout.align_items);
+        style.gap = Size {
+            width: LengthPercentage::from_length(widget.layout.gap),
+            height: LengthPercentage::from_length(widget.layout.gap),
+        };
+    }
     let node = tree.new_leaf(style).expect("node Taffy");
-    let index = nodes.len();
-    nodes.push(node);
-    parents.push(parent);
+    let indice = montagem.nodes.len();
+    montagem.nodes.push(node);
+    montagem.parents.push(pai.indice);
     for child in &widget.children {
-        let child_node = build(tree, child, (widget.x, widget.y), nodes, parents, index);
+        let child_node = build(
+            tree,
+            child,
+            (widget.x, widget.y),
+            area,
+            Pai {
+                indice,
+                flex: widget.layout.flex,
+            },
+            montagem,
+        );
         tree.add_child(node, child_node).expect("child Taffy");
     }
     node
 }
 
 /// Roda o layout e devolve um rect por componente, na mesma ordem de `flatten`.
+/// `area` é o retângulo real (a janela) e é o espaço disponível do root — é por ele
+/// que o flex acompanha o redimensionamento em vez de ficar preso ao desenho.
 /// Se o Taffy falhar, cai no retângulo declarado no design.
-pub fn layout(root: &Widget) -> Vec<RectF> {
+pub fn layout(root: &Widget, area: RectF) -> Vec<RectF> {
     let mut flat: Vec<&Widget> = Vec::new();
     flatten(root, &mut flat);
     let fallback: Vec<RectF> = flat
@@ -184,39 +338,45 @@ pub fn layout(root: &Widget) -> Vec<RectF> {
         .map(|w| RectF::new(w.x, w.y, w.width, w.height))
         .collect();
     let mut tree = TaffyTree::new();
-    let mut nodes: Vec<NodeId> = Vec::with_capacity(flat.len());
-    let mut parents: Vec<usize> = Vec::with_capacity(flat.len());
+    let mut montagem = Montagem {
+        nodes: Vec::with_capacity(flat.len()),
+        parents: Vec::with_capacity(flat.len()),
+    };
     let root_node = build(
         &mut tree,
         root,
         (0.0, 0.0),
-        &mut nodes,
-        &mut parents,
-        NO_PARENT,
+        area,
+        Pai {
+            indice: NO_PARENT,
+            flex: false,
+        },
+        &mut montagem,
     );
     let available = Size {
-        width: AvailableSpace::Definite(root.width),
-        height: AvailableSpace::Definite(root.height),
+        width: AvailableSpace::Definite(area.width),
+        height: AvailableSpace::Definite(area.height),
     };
-    if tree.compute_layout(root_node, available).is_err() || nodes.len() != flat.len() {
+    if tree.compute_layout(root_node, available).is_err() || montagem.nodes.len() != flat.len() {
         return fallback;
     }
     // O Taffy reporta cada location relativa ao containing block; acumula a
     // origem do pai para chegar às coordenadas de tela.
-    let mut origins: Vec<(f32, f32)> = Vec::with_capacity(nodes.len());
-    for (index, node) in nodes.iter().enumerate() {
+    let mut origins: Vec<(f32, f32)> = Vec::with_capacity(montagem.nodes.len());
+    for (index, node) in montagem.nodes.iter().enumerate() {
         let layout = tree.layout(*node).expect("layout Taffy");
-        let parent_origin = if parents[index] == NO_PARENT {
+        let parent_origin = if montagem.parents[index] == NO_PARENT {
             (0.0, 0.0)
         } else {
-            origins[parents[index]]
+            origins[montagem.parents[index]]
         };
         origins.push((
             parent_origin.0 + layout.location.x,
             parent_origin.1 + layout.location.y,
         ));
     }
-    nodes
+    montagem
+        .nodes
         .iter()
         .zip(&origins)
         .map(|(node, origin)| {
@@ -232,15 +392,14 @@ mod tests {
     use crate::widget::Widget;
     use aether_core::Anchors;
 
+    /// A área do design é o próprio retângulo do root: é o tamanho de documento que
+    /// os testes de âncora usam antes de pedir uma janela maior.
+    fn area_de(widget: &Widget) -> RectF {
+        RectF::new(0.0, 0.0, widget.width, widget.height)
+    }
+
     fn rect_of(widget: &Widget, name: &str) -> RectF {
-        let mut flat = Vec::new();
-        flatten(widget, &mut flat);
-        let rects = layout(widget);
-        let index = flat
-            .iter()
-            .position(|w| w.name == name)
-            .expect("componente");
-        rects[index]
+        rect_of_na(widget, name, area_de(widget))
     }
 
     #[test]
@@ -248,6 +407,20 @@ mod tests {
         let root = Widget::container("Root").rect(0.0, 0.0, 360.0, 640.0);
         let rect = rect_of(&root, "Root");
         assert_eq!(rect, RectF::new(0.0, 0.0, 360.0, 640.0));
+    }
+
+    /// O root passou a medir a janela em vez do desenho. Num container sem flex os filhos
+    /// são absolutos e não deveriam sentir a troca — mas um janela **menor** que o desenho
+    /// é o canto que os testes de âncora nunca cobriram (eles só usam janela igual e
+    /// maior), e é onde uma tela que o autor desenhou em 360×640 poderia se mover sozinha.
+    #[test]
+    fn a_janela_menor_que_o_desenho_nao_move_quem_nao_pediu_flex() {
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .children(vec![Widget::button("Um").rect(200.0, 500.0, 120.0, 40.0)]);
+        let no_desenho = rect_of(&root, "Um");
+        let na_janela_menor = rect_of_na(&root, "Um", RectF::new(0.0, 0.0, 180.0, 320.0));
+        assert_eq!(no_desenho, na_janela_menor);
     }
 
     #[test]
@@ -292,7 +465,7 @@ mod tests {
         let root = Widget::container("Root")
             .rect(0.0, 0.0, 360.0, 640.0)
             .children(vec![rodape, rotulo]);
-        let design = layout(&root);
+        let design = layout(&root, area_de(&root));
         let maior = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 840.0));
         assert_eq!(maior[0], RectF::new(0.0, 0.0, 560.0, 840.0));
         // left+right esticam, bottom desce junto com a janela.
@@ -323,10 +496,307 @@ mod tests {
         let root = Widget::container("Root")
             .rect(0.0, 0.0, 360.0, 640.0)
             .children(vec![caixa]);
-        let design = layout(&root);
+        let design = layout(&root, area_de(&root));
         let largo = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 640.0));
         assert_eq!(largo[1], RectF::new(40.0, 40.0, 400.0, 120.0));
         // Botão a 20 px da borda direita da caixa: 440-60 = 380.
         assert_eq!(largo[2], RectF::new(380.0, 100.0, 60.0, 30.0));
+    }
+
+    fn px(valor: f32) -> aether_core::Dimension {
+        aether_core::Dimension::Px(valor)
+    }
+
+    fn percentual(valor: f32) -> aether_core::Dimension {
+        aether_core::Dimension::Percent(valor)
+    }
+
+    fn rect_of_na(widget: &Widget, name: &str, area: RectF) -> RectF {
+        let mut flat = Vec::new();
+        flatten(widget, &mut flat);
+        let rects = layout(widget, area);
+        let index = flat
+            .iter()
+            .position(|w| w.name == name)
+            .expect("componente");
+        rects[index]
+    }
+
+    /// O `x`/`y` do design é o que o caminho absoluto obedece; dentro do flex é o
+    /// Taffy que posiciona, então o valor declarado não pode aparecer no rect.
+    #[test]
+    fn o_container_flex_empilha_os_filhos_com_gap() {
+        let um = Widget::button("Um").rect(0.0, 0.0, 360.0, 100.0).layout(
+            aether_core::LayoutConstraints {
+                width: px(360.0),
+                height: px(100.0),
+                ..Default::default()
+            },
+        );
+        let dois = Widget::button("Dois")
+            .rect(900.0, 900.0, 360.0, 100.0)
+            .layout(aether_core::LayoutConstraints {
+                width: px(360.0),
+                height: px(100.0),
+                ..Default::default()
+            });
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                gap: 8.0,
+                ..Default::default()
+            })
+            .children(vec![um, dois]);
+        assert_eq!(rect_of(&root, "Um"), RectF::new(0.0, 0.0, 360.0, 100.0));
+        assert_eq!(rect_of(&root, "Dois"), RectF::new(0.0, 108.0, 360.0, 100.0));
+    }
+
+    /// É este teste que dá sentido a "responsivo": o percentual é medido contra a
+    /// janela atual, não contra o 360×640 que o documento tinha quando foi desenhado.
+    #[test]
+    fn o_filho_em_percentual_medida_a_janela_e_nao_o_desenho() {
+        let filho = Widget::button("Filho").rect(0.0, 0.0, 180.0, 60.0).layout(
+            aether_core::LayoutConstraints {
+                width: percentual(50.0),
+                height: px(60.0),
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        let estreita = rect_of_na(&root, "Filho", RectF::new(0.0, 0.0, 360.0, 640.0));
+        let larga = rect_of_na(&root, "Filho", RectF::new(0.0, 0.0, 720.0, 640.0));
+        assert_eq!(estreita.width, 180.0, "{estreita:?}");
+        assert_eq!(larga.width, 360.0, "{larga:?}");
+    }
+
+    /// `align_items` é `Stretch` no padrão do design: um filho de largura `Auto`
+    /// preenche a coluna, que é o jeito Delphi de um painel ter botões de largura total.
+    #[test]
+    fn o_filho_com_largura_auto_esticna_no_container_em_coluna() {
+        let filho = Widget::button("Filho").rect(0.0, 0.0, 120.0, 40.0).layout(
+            aether_core::LayoutConstraints {
+                height: px(40.0),
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        assert_eq!(
+            rect_of_na(&root, "Filho", RectF::new(0.0, 0.0, 360.0, 640.0)).width,
+            360.0
+        );
+        assert_eq!(
+            rect_of_na(&root, "Filho", RectF::new(0.0, 0.0, 720.0, 640.0)).width,
+            720.0
+        );
+    }
+
+    #[test]
+    fn o_space_between_afasta_os_filhos_na_linha() {
+        let um = Widget::button("Um").rect(0.0, 0.0, 60.0, 40.0).layout(
+            aether_core::LayoutConstraints {
+                width: px(60.0),
+                height: px(40.0),
+                ..Default::default()
+            },
+        );
+        let dois = Widget::button("Dois")
+            .rect(900.0, 900.0, 60.0, 40.0)
+            .layout(aether_core::LayoutConstraints {
+                width: px(60.0),
+                height: px(40.0),
+                ..Default::default()
+            });
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Row,
+                justify_content: aether_core::JustifyContent::SpaceBetween,
+                ..Default::default()
+            })
+            .children(vec![um, dois]);
+        assert_eq!(rect_of(&root, "Um").x, 0.0);
+        assert_eq!(rect_of(&root, "Dois").x, 300.0);
+    }
+
+    #[test]
+    fn o_padding_do_container_flex_empurra_os_filhos() {
+        let filho = Widget::button("Filho").rect(0.0, 0.0, 360.0, 50.0).layout(
+            aether_core::LayoutConstraints {
+                width: px(360.0),
+                height: px(50.0),
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                padding: aether_core::Edges {
+                    top: 12.0,
+                    ..aether_core::Edges::zero()
+                },
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        assert_eq!(rect_of(&root, "Filho").y, 12.0);
+    }
+
+    /// Âncora e flex são dois donos do mesmo retângulo. Quem é filho de container
+    /// flex já veio do Taffy, e a âncora declarada no desenho não pode esticá-lo.
+    #[test]
+    fn a_ancora_nao_mexe_no_filho_de_container_flex() {
+        let filho = Widget::button("Filho")
+            .rect(120.0, 580.0, 120.0, 40.0)
+            .anchors(Anchors {
+                left: true,
+                right: true,
+                bottom: true,
+                top: false,
+            })
+            .layout(aether_core::LayoutConstraints {
+                width: px(120.0),
+                height: px(40.0),
+                ..Default::default()
+            });
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        let design = layout(&root, area_de(&root));
+        let maior = anchors_de(&design, &root, RectF::new(0.0, 0.0, 560.0, 840.0));
+        assert_eq!(maior[1], RectF::new(0.0, 0.0, 120.0, 40.0));
+    }
+
+    /// O flex é opt-in: um documento que nunca pediu flex continua absoluto mesmo
+    /// com `flex_direction` e `gap` escritos no arquivo, que é o estado de todo
+    /// `.aether` gravado antes desta fase.
+    #[test]
+    fn sem_flex_ligado_direcao_e_gap_nao_mexem_na_tela() {
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex_direction: aether_core::FlexDirection::Column,
+                gap: 40.0,
+                ..Default::default()
+            })
+            .children(vec![Widget::button("Um").rect(10.0, 20.0, 60.0, 30.0)]);
+        assert_eq!(rect_of(&root, "Um"), RectF::new(10.0, 20.0, 60.0, 30.0));
+    }
+
+    /// `padding` é o campo que a guarda realmente protege. O design o grava em todo
+    /// documento — inclusive em quem nunca pediu flex — e num container de filhos
+    /// absolutos ele entraria no estilo e moveria a tela que o autor desenhou no lugar.
+    /// Direção e gap não pegam em filho absoluto; padding pega.
+    #[test]
+    fn o_padding_de_um_container_sem_flex_nao_move_os_filhos() {
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                padding: aether_core::Edges::all(24.0),
+                ..Default::default()
+            })
+            .children(vec![Widget::button("Um").rect(10.0, 20.0, 60.0, 30.0)]);
+        assert_eq!(rect_of(&root, "Um"), RectF::new(10.0, 20.0, 60.0, 30.0));
+    }
+
+    /// `max_width` é o freio do stretch: sem ele um filho de largura `Auto` preenche
+    /// a janela inteira, com ele para no teto declarado no desenho.
+    #[test]
+    fn o_max_width_corta_o_filho_que_esticaria() {
+        let filho = Widget::button("Filho").rect(0.0, 0.0, 120.0, 40.0).layout(
+            aether_core::LayoutConstraints {
+                height: px(40.0),
+                max_width: px(200.0),
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        assert_eq!(
+            rect_of_na(&root, "Filho", RectF::new(0.0, 0.0, 360.0, 640.0)).width,
+            200.0
+        );
+    }
+
+    /// `flex_grow` é o que ocupa a sobra do eixo principal: sem ele um item de
+    /// largura `Auto` vale zero e a linha sobra vazia ao lado do item fixo.
+    #[test]
+    fn o_flex_grow_ocupa_a_sobra_da_linha() {
+        let fixo = Widget::button("Fixo").rect(0.0, 0.0, 100.0, 40.0).layout(
+            aether_core::LayoutConstraints {
+                width: px(100.0),
+                height: px(40.0),
+                ..Default::default()
+            },
+        );
+        let livre = Widget::button("Livre").rect(0.0, 0.0, 0.0, 40.0).layout(
+            aether_core::LayoutConstraints {
+                height: px(40.0),
+                flex_grow: 1.0,
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Row,
+                ..Default::default()
+            })
+            .children(vec![fixo, livre]);
+        assert_eq!(rect_of(&root, "Fixo"), RectF::new(0.0, 0.0, 100.0, 40.0));
+        assert_eq!(rect_of(&root, "Livre"), RectF::new(100.0, 0.0, 260.0, 40.0));
+    }
+
+    #[test]
+    fn a_margem_do_item_filho_afasta_do_pai() {
+        let filho = Widget::button("Filho").rect(0.0, 0.0, 360.0, 50.0).layout(
+            aether_core::LayoutConstraints {
+                width: px(360.0),
+                height: px(50.0),
+                margin: aether_core::Edges {
+                    top: 10.0,
+                    ..aether_core::Edges::zero()
+                },
+                ..Default::default()
+            },
+        );
+        let root = Widget::container("Root")
+            .rect(0.0, 0.0, 360.0, 640.0)
+            .layout(aether_core::LayoutConstraints {
+                flex: true,
+                flex_direction: aether_core::FlexDirection::Column,
+                ..Default::default()
+            })
+            .children(vec![filho]);
+        assert_eq!(rect_of(&root, "Filho"), RectF::new(0.0, 10.0, 360.0, 50.0));
     }
 }

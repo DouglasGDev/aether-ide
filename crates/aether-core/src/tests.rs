@@ -870,3 +870,41 @@ fn exemplo_loja_carrega_com_dados_e_cursores() {
     );
     assert_eq!(movimentos, 4, "confirmar posta e os cursores dos botões");
 }
+
+/// Todo `.aether` gravado antes da fase do flex não tem `flex` nem `flex_grow`. Sem
+/// `#[serde(default)]` esses documentos deixariam de abrir — que é justamente o que a
+/// fase não pode fazer, porque o flex é opt-in e ligá-lo em silêncio reescreveria a
+/// tela de quem já a desenhou.
+#[test]
+fn documento_antigo_abre_sem_os_campos_do_flex() {
+    let antigo = "(
+        x: 0.0,
+        y: 0.0,
+        width: Px(360.0),
+        height: Px(640.0),
+        min_width: Auto,
+        min_height: Auto,
+        max_width: Auto,
+        max_height: Auto,
+        margin: (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0),
+        padding: (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0),
+        flex_direction: Row,
+        justify_content: Start,
+        align_items: Stretch,
+        gap: 0.0,
+    )";
+    let l: LayoutConstraints = ron::from_str(antigo).expect("documento antigo");
+    assert!(
+        !l.flex,
+        "flex ligado em silêncio reescreveria a tela do autor"
+    );
+    assert_eq!(l.flex_grow, 0.0);
+    // O que se grava de volta carrega os campos novos, para o arquivo não perder o flex.
+    let volta = ron::to_string(&l).expect("round trip");
+    let de_volta: LayoutConstraints = ron::from_str(&volta).expect("round trip");
+    assert_eq!(de_volta, l);
+    assert!(
+        volta.contains("flex:"),
+        "o campo novo sumiu ao gravar: {volta}"
+    );
+}

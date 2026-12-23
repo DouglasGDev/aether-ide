@@ -99,6 +99,9 @@ pub struct Widget {
     pub classes: Vec<String>,
     /// Âncoras do design; `Anchors::default()` deixa o widget no lugar.
     pub anchors: Anchors,
+    /// Layout do design. Só `layout.flex` muda o caminho do Taffy: um container com
+    /// flex ligado distribui os filhos por flex em vez de posicioná-los no `(x, y)`.
+    pub layout: aether_core::LayoutConstraints,
     /// Ligação `(fonte, campo)` do design; o runtime escreve o valor da linha atual.
     pub bind: Option<(String, String)>,
     /// Cascata resolvida por [`crate::StyleContext::resolve`]; consultada por frame.
@@ -120,6 +123,7 @@ impl Widget {
             acao: Vec::new(),
             classes: Vec::new(),
             anchors: Anchors::default(),
+            layout: aether_core::LayoutConstraints::default(),
             bind: None,
             style: StyleState::default(),
         }
@@ -182,6 +186,13 @@ impl Widget {
     /// Âncoras estilo Delphi: como o widget se comporta quando o pai muda de tamanho.
     pub fn anchors(mut self, value: Anchors) -> Self {
         self.anchors = value;
+        self
+    }
+
+    /// O layout do design. Com `flex` ligado este container distribui os filhos pelo
+    /// Taffy, e cada filho lê do próprio `layout` o tamanho, a margem e os limites.
+    pub fn layout(mut self, value: aether_core::LayoutConstraints) -> Self {
+        self.layout = value;
         self
     }
 
