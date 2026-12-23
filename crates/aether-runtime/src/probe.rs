@@ -491,6 +491,38 @@ impl Probe {
         self
     }
 
+    /// O nome do componente com foco no teclado, ou `None` antes do primeiro Tab.
+    pub fn focado(&self) -> Option<String> {
+        let indice = self.inter.focused?;
+        achatados(&self.root)
+            .get(indice)
+            .map(|widget| widget.name.clone())
+    }
+
+    /// O que o leitor de tela fala do controle focado agora: `Salvar, botão, 2 de 4`.
+    /// É a conta da árvore de acessibilidade, conferida aqui sem abrir janela.
+    pub fn anuncio(&self) -> Option<String> {
+        let indice = self.inter.focused?;
+        crate::a11y::anuncio(&self.root, &self.app, indice)
+    }
+
+    /// As peças que o Tab visita, na ordem em que visita — a mesma ordem que a prancheta
+    /// pinta e que a árvore de acessibilidade entrega ao leitor de tela.
+    pub fn ordem_de_tab(&self) -> Vec<String> {
+        let mut itens: Vec<_> = crate::a11y::itens(&self.root, &self.app)
+            .into_iter()
+            .filter(|item| item.passo > 0)
+            .collect();
+        itens.sort_by_key(|item| item.passo);
+        itens.iter().map(|item| item.nome.clone()).collect()
+    }
+
+    /// A árvore de acessibilidade da tela atual, no formato da plataforma.
+    pub fn arvore(&self) -> accesskit::TreeUpdate {
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        crate::a11y::arvore("", &self.root, &rects, &self.app, self.inter.focused)
+    }
+
     pub fn tab(&mut self, reverso: bool) -> &mut Self {
         let flat = achatados(&self.root);
         let fired = interact::tab_focus(&mut self.inter, &flat, &self.app, reverso);
@@ -1319,5 +1351,143 @@ mod tests {
             "a linha cortada pelo pé da caixa foi a escolhida"
         );
         assert_eq!(probe.mensagem(), Some("escolhi"));
+    }
+
+    fn sem_handler(_: &mut App) {}
+
+    /// A tela de cadastro do README: rótulo, campo, botão, caixa e um botão apagado.
+    fn tela_formulario() -> (Widget, StyleContext) {
+        let root = Widget::container("Raiz")
+            .rect(0.0, 0.0, 320.0, 260.0)
+            .children(vec![
+                Widget::text("Cliente_rotulo")
+                    .rect(16.0, 16.0, 120.0, 20.0)
+                    .text_value("Cliente"),
+                Widget::text_input("Cliente")
+                    .rect(16.0, 44.0, 220.0, 28.0)
+                    .placeholder("nome do cliente")
+                    .on_change(sem_handler),
+                Widget::button("SalvarBtn")
+                    .rect(16.0, 88.0, 110.0, 32.0)
+                    .text_value("Salvar")
+                    .on_click(sem_handler),
+                Widget::check_box("Termos")
+                    .rect(16.0, 132.0, 200.0, 24.0)
+                    .text_value("Aceito os termos")
+                    .on_click(sem_handler),
+                Widget::button("ExcluirBtn")
+                    .rect(16.0, 172.0, 110.0, 32.0)
+                    .text_value("Excluir")
+                    .enabled(false)
+                    .on_click(sem_handler),
+            ]);
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    /// O que se ouve percorrendo a tela com o Tab, na tela de verdade — não a conta da
+    /// função isolada: é o caminho do teclado que anuncia.
+    #[test]
+    fn o_tab_percorre_a_tela_anunciando_cada_controle() {
+        let (root, ctx) = tela_formulario();
+        let mut probe = Probe::tela(root, &ctx);
+        assert_eq!(
+            probe.anuncio(),
+            None,
+            "antes do primeiro Tab não há o que falar"
+        );
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Cliente"));
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Cliente, campo de texto, 1 de 3")
+        );
+        probe.tab(false);
+        assert_eq!(probe.anuncio().as_deref(), Some("Salvar, botão, 2 de 3"));
+        probe.tab(false);
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Aceito os termos, caixa de seleção, 3 de 3, desmarcado")
+        );
+        // Fecha o ciclo e volta: o apagado não entra, e o Shift+Tab anda para trás.
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Cliente"));
+        probe.tab(true);
+        assert_eq!(probe.focado().as_deref(), Some("Termos"));
+        probe.tab(true);
+        assert_eq!(probe.focado().as_deref(), Some("SalvarBtn"));
+        assert_eq!(
+            probe.ordem_de_tab(),
+            vec!["Cliente", "Salvar", "Aceito os termos"]
+        );
+    }
+
+    /// O que se digita é o valor do campo — a fala vem depois do nome, e o nome continua o
+    /// rótulo que o autor desenhou acima dele.
+    #[test]
+    fn o_que_se_digita_e_anunciado_como_valor_do_campo() {
+        let (root, ctx) = tela_formulario();
+        let mut probe = Probe::tela(root, &ctx);
+        probe.tab(false);
+        probe.teclar("Ana");
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Cliente, campo de texto, 1 de 3: Ana")
+        );
+        let arvore = probe.arvore();
+        let casa = crate::a11y::no_da_casa(2);
+        let node = &arvore
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == casa)
+            .expect("o campo tem nó")
+            .1;
+        assert_eq!(node.value(), Some("Ana"));
+        assert_eq!(node.label(), Some("Cliente"));
+        assert_eq!(arvore.focus, casa, "o leitor foca a casa do campo");
+    }
+
+    /// O botão apagado perde o Tab mas não perde o nó: quem não vê precisa saber que ele
+    /// existe e que não dá para apertar agora.
+    #[test]
+    fn o_apagado_continua_na_arvore_com_a_fala_de_esta_desabilitado() {
+        let (root, ctx) = tela_formulario();
+        let probe = Probe::tela(root, &ctx);
+        let arvore = probe.arvore();
+        let casa = crate::a11y::no_da_casa(5);
+        let node = &arvore.nodes.iter().find(|(id, _)| *id == casa).unwrap().1;
+        assert_eq!(node.role(), accesskit::Role::Button);
+        assert_eq!(node.label(), Some("Excluir"));
+        assert!(node.is_disabled());
+        assert_eq!(node.position_in_set(), None);
+        assert!(probe.retangulo("ExcluirBtn").is_some());
+    }
+
+    /// A mensagem que o handler escreve é o "registro salvo" que hoje só existe em pixels.
+    #[test]
+    fn a_mensagem_do_handler_ganha_uma_casa_de_status_na_arvore() {
+        let mut probe = sonda();
+        assert!(
+            !probe
+                .arvore()
+                .nodes
+                .iter()
+                .any(|(id, _)| *id == crate::a11y::STATUS)
+        );
+        probe.clicar("Nota");
+        probe.enter();
+        assert_eq!(probe.mensagem(), Some("enviou a nota"));
+        let arvore = probe.arvore();
+        let status = &arvore
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == crate::a11y::STATUS)
+            .expect("a mensagem vira nó")
+            .1;
+        assert_eq!(status.role(), accesskit::Role::Status);
+        assert_eq!(
+            status.value(),
+            probe.mensagem(),
+            "a árvore fala a mesma frase da barra"
+        );
     }
 }

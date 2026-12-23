@@ -67,6 +67,7 @@ pub fn widget_do_componente(node: &ComponentNode, doc: &DesignDocument) -> Widge
     }
     w.layout = node.layout.clone();
     w.id = node.id;
+    w.accessible_name = node.accessible_name.clone();
     if !node.classes.is_empty() {
         let classes: Vec<&str> = node.classes.iter().map(String::as_str).collect();
         w = w.classes(&classes);
@@ -586,5 +587,129 @@ mod tests {
         // Metade da janela, nas duas janelas — é isto que "responsivo" quer dizer.
         assert_eq!(de(&estreita, "Dois").width, 180.0);
         assert_eq!(de(&larga, "Dois").width, 360.0);
+    }
+
+    fn com_texto(mut node: ComponentNode, texto: &str) -> ComponentNode {
+        node.properties
+            .set("text", PropertyValue::String(texto.into()));
+        node
+    }
+
+    fn campo(nome: &str, y: f32) -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::TextInput).with_name(nome);
+        node.layout = LayoutConstraints {
+            x: 20.0,
+            y,
+            width: Dimension::Px(200.0),
+            height: Dimension::Px(28.0),
+            ..LayoutConstraints::default()
+        };
+        node
+    }
+
+    fn caixa(nome: &str, texto: &str, y: f32) -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::CheckBox).with_name(nome);
+        node.layout = LayoutConstraints {
+            x: 20.0,
+            y,
+            width: Dimension::Px(200.0),
+            height: Dimension::Px(24.0),
+            ..LayoutConstraints::default()
+        };
+        node.properties
+            .set("text", PropertyValue::String(texto.into()));
+        node
+    }
+
+    /// Os nomes do documento na ordem do Tab do design model — o número que a prancheta pinta.
+    fn nomes_da_ordem(doc: &DesignDocument) -> Vec<String> {
+        let mut mapa = HashMap::new();
+        fn mapear(node: &ComponentNode, out: &mut HashMap<aether_core::ComponentId, String>) {
+            out.insert(node.id, node.name.clone().unwrap_or_default());
+            for filho in &node.children {
+                mapear(filho, out);
+            }
+        }
+        mapear(&doc.root, &mut mapa);
+        aether_core::ordem_de_tab(&doc.root)
+            .iter()
+            .map(|id| mapa[id].clone())
+            .collect()
+    }
+
+    /// A prancheta numera pelo design model e o app anda pelo widget vivo. Se as duas contas
+    /// divergirem, o autor vê "Tab 2" numa peça e o teclado foca outra.
+    #[test]
+    fn a_ordem_do_app_e_a_ordem_que_a_prancheta_numero() {
+        let mut fantasma = botao("Fantasma", "fantasma_on_click", None, None);
+        fantasma.visible = false;
+        let doc = tela_de(
+            "Pedido",
+            vec![
+                com_texto(rotulo("Cliente_rotulo", 20.0, 20.0), "Cliente"),
+                campo("Cliente_campo", 52.0),
+                botao("Salvar", "salvar_on_click", None, None),
+                caixa("Termos", "Aceito os termos", 160.0),
+                fantasma,
+            ],
+        );
+        let esperado = nomes_da_ordem(&doc);
+        assert_eq!(esperado, vec!["Cliente_campo", "Salvar", "Termos"]);
+
+        let mut probe = sonda(&[("Pedido", doc.clone())]);
+        let visitados: Vec<String> = (0..esperado.len())
+            .map(|_| {
+                probe.tab(false);
+                probe.focado().expect("o Tab foca alguma coisa")
+            })
+            .collect();
+        assert_eq!(visitados, esperado, "o teclado visita na ordem numerada");
+        probe.tab(false);
+        assert_eq!(
+            probe.focado().as_deref(),
+            Some("Cliente_campo"),
+            "depois do último, o Tab recomeça o ciclo sem parar no apagado"
+        );
+        // A árvore entrega os mesmos três, só que chamados pelo nome que o leitor fala.
+        assert_eq!(
+            probe.ordem_de_tab(),
+            vec!["Cliente", "Salvar", "Aceito os termos"]
+        );
+    }
+
+    /// O `AccessibleName` do desenho é o que o leitor fala; sem ele a tela continua tendo nome.
+    #[test]
+    fn o_nome_acessivel_do_documento_chega_na_fala() {
+        let mut doc = tela_de(
+            "Pedido",
+            vec![botao("Ok", "ok_on_click", None, None), campo("Campo", 90.0)],
+        );
+        doc.root.children[0].accessible_name = Some("Confirmar o pedido".into());
+        let (arvore, ctx) = tela_do_documento(&doc);
+        let mut probe = Probe::tela(arvore, &ctx);
+        probe.tab(false);
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Confirmar o pedido, botão, 1 de 2")
+        );
+        probe.tab(false);
+        assert_eq!(
+            probe.anuncio().as_deref(),
+            Some("Campo, campo de texto, 2 de 2"),
+            "sem rótulo de antes e sem nome escrito, sobra o nome do componente"
+        );
+    }
+
+    /// Widget gerado e documento falam o mesmo nome: é a ponte que faz a prévia do IDE
+    /// coincidir com o app.
+    #[test]
+    fn o_widget_do_documento_carrega_o_nome_acessivel() {
+        let mut node = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        node.accessible_name = Some("Confirmar".into());
+        let doc = tela_de("Pedido", vec![node.clone()]);
+        let w = widget_do_componente(&doc.root.children[0], &doc);
+        assert_eq!(w.accessible_name.as_deref(), Some("Confirmar"));
+        let sem = widget_do_componente(&rotulo("Titulo", 0.0, 0.0), &doc);
+        assert_eq!(sem.accessible_name, None);
     }
 }

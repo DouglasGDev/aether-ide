@@ -140,6 +140,30 @@ pub fn nome_acessivel(p: &NomeA11y) -> String {
     .unwrap_or_default()
 }
 
+/// Quais tipos têm fala própria — a legenda é o nome do controle. Os que não têm
+/// (`TextInput`, `Memo`, `ComboBox`, `ListView`, `Slider`…) recebem o nome de fora: o que o
+/// autor escreveu, o rótulo que vem antes no Tab, ou o nome do componente.
+pub fn tem_fala_propriia(kind: &ComponentType) -> bool {
+    matches!(
+        kind,
+        ComponentType::Button
+            | ComponentType::CheckBox
+            | ComponentType::RadioButton
+            | ComponentType::Switch
+            | ComponentType::GroupBox
+            | ComponentType::Text
+    )
+}
+
+/// Quais tipos pegam emprestado o rótulo que vem antes deles na ordem do Tab. Botão e caixa
+/// não precisam: já se chamam pelo próprio texto.
+pub fn empresta_o_rotulo(kind: &ComponentType) -> bool {
+    matches!(
+        kind,
+        ComponentType::TextInput | ComponentType::Memo | ComponentType::ComboBox
+    )
+}
+
 /// A propriedade que tem o texto do próprio componente — a legenda de um botão, o rótulo de
 /// uma caixa. Campo de edição e área de texto não têm: o que está nelas é o valor, e chamar
 /// todo campo de "seu nome" seria pior que não chamá-lo.
@@ -216,12 +240,9 @@ fn recolher(
         escrito: node.accessible_name.as_deref(),
         legenda: legenda.as_deref(),
         // Só os campos que não têm fala própria pegam o rótulo emprestado.
-        rotulo_antes: matches!(
-            node.component_type,
-            ComponentType::TextInput | ComponentType::Memo | ComponentType::ComboBox
-        )
-        .then_some(anterior.as_deref())
-        .flatten(),
+        rotulo_antes: empresta_o_rotulo(&node.component_type)
+            .then_some(anterior.as_deref())
+            .flatten(),
         dica: placeholder_do_no(node),
         nome: node.name.as_deref().unwrap_or(""),
     });

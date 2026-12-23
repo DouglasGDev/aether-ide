@@ -4,6 +4,7 @@
 //! os backends mobile chegam nas próximas fases. O API pública (`Widget`,
 //! `App`, `run`) é o contrato que o código gerado usa.
 
+pub mod a11y;
 pub mod action;
 pub mod app;
 pub mod data;
@@ -20,6 +21,7 @@ pub mod validar;
 pub mod vivo;
 pub mod widget;
 
+pub use a11y::{Item, anuncio, arvore, itens, nome_do_widget, papel_da_plataforma};
 pub use action::{AcaoDeclarada, atender_evento};
 pub use app::{
     App, NavAction, ScreenFn, run, run_project, run_project_data, run_project_vivo, run_styled,

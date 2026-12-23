@@ -106,6 +106,9 @@ pub struct Widget {
     /// Layout do design. Só `layout.flex` muda o caminho do Taffy: um container com
     /// flex ligado distribui os filhos por flex em vez de posicioná-los no `(x, y)`.
     pub layout: aether_core::LayoutConstraints,
+    /// O `AccessibleName` do desenho: o que o leitor de tela fala por cima do texto do
+    /// controle. Vazio é o caso normal — o nome vem do que está escrito na tela.
+    pub accessible_name: Option<String>,
     /// O componente do documento que originou este widget, quando ele veio de um `.aether`.
     /// É por aqui que a prévia do IDE devolve um rect do Taffy para o nó certo da árvore, sem
     /// depender de nome (o design permite `Ok`, `Ok_copia`, `Ok_copia2`). Widget de código
@@ -133,6 +136,7 @@ impl Widget {
             classes: Vec::new(),
             anchors: Anchors::default(),
             layout: aether_core::LayoutConstraints::default(),
+            accessible_name: None,
             id: SEM_ID,
             bind: None,
             style: StyleState::default(),
@@ -307,6 +311,12 @@ impl Widget {
     /// O componente do documento que originou este widget.
     pub fn id(mut self, id: ComponentId) -> Self {
         self.id = id;
+        self
+    }
+
+    /// O nome que o leitor de tela fala, por cima do texto do controle.
+    pub fn accessible_name(mut self, value: &str) -> Self {
+        self.accessible_name = Some(value.to_string());
         self
     }
 

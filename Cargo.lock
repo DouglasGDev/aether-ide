@@ -187,6 +187,8 @@ dependencies = [
 name = "aether-runtime"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "accesskit_winit",
  "aether-core",
  "arboard",
  "glyphon",
