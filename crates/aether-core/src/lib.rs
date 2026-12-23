@@ -1,3 +1,4 @@
+pub mod acessibilidade;
 pub mod align;
 pub mod auditoria;
 pub mod commands;
@@ -14,6 +15,7 @@ pub mod style;
 #[cfg(test)]
 mod tests;
 
+pub use acessibilidade::*;
 pub use align::*;
 pub use commands::*;
 pub use connector::*;

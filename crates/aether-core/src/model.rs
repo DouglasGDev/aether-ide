@@ -67,6 +67,10 @@ pub struct ComponentNode {
     /// Ligação a um campo de fonte de dados (`DataSource` + `DataField` do Delphi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_bind: Option<crate::DataBind>,
+    /// `AccessibleName` do Delphi: o que o leitor de tela fala, por cima do texto do
+    /// controle. Sem ele, o nome vem do próprio componente — ver `acessibilidade`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessible_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +116,7 @@ impl ComponentNode {
             classes: Vec::new(),
             anchors: Anchors::default(),
             data_bind: None,
+            accessible_name: None,
         }
     }
 
@@ -183,6 +188,12 @@ impl ComponentNode {
 
     pub fn with_child(mut self, child: ComponentNode) -> Self {
         self.children.push(child);
+        self
+    }
+
+    /// O nome que o leitor de tela fala, como `AccessibleName` no Delphi.
+    pub fn with_accessible_name(mut self, name: &str) -> Self {
+        self.accessible_name = Some(name.to_string());
         self
     }
 

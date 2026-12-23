@@ -1,0 +1,241 @@
+//! O que o leitor de tela fala de cada componente e em que ordem o Tab o visita.
+//!
+//! É a conta do design model, sem AccessKit no meio: o runtime traduz estes papéis para a
+//! árvore de acessibilidade da janela, o inspetor escreve o nome que o autor escolheu e a
+//! prancheta pinta o número do Tab. Um dono só para as três telas — se a ordem divergisse,
+//! o autor veria um número no designer e o app focaria outro.
+
+use std::collections::HashMap;
+
+use crate::{ComponentId, ComponentNode, ComponentType, PropertyValue};
+
+/// O papel do controle na voz do leitor. Mapeado 1:1 em `aether_runtime::a11y`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessibleRole {
+    /// A raiz da tela.
+    Window,
+    /// Caixa de grupo: agrupa e anuncia o que agrupa.
+    Grouping,
+    /// Texto que se lê, não se aperta.
+    LabelText,
+    Button,
+    CheckBox,
+    RadioButton,
+    Switch,
+    Slider,
+    /// Caixa de seleção de uma lista suspensa.
+    ComboBox,
+    /// Campo de texto de linha única.
+    TextInput,
+    /// Campo de texto de várias linhas.
+    MultilineTextInput,
+    /// A lista de registros do `ListView`.
+    ListBox,
+    ProgressBar,
+    Image,
+    /// Container sem papel próprio: o leitor atravessa, não anuncia.
+    Generic,
+}
+
+impl AccessibleRole {
+    /// A palavra que se ouve junto do nome. Em português porque é o que fala um app feito
+    /// aqui; a árvore de acessibilidade leva o papel da plataforma, não esta string.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Self::Window => "janela",
+            Self::Grouping => "grupo",
+            Self::LabelText => "texto",
+            Self::Button => "botão",
+            Self::CheckBox => "caixa de seleção",
+            Self::RadioButton => "botão de opção",
+            Self::Switch => "interruptor",
+            Self::Slider => "controle deslizante",
+            Self::ComboBox => "caixa de combinação",
+            Self::TextInput => "campo de texto",
+            Self::MultilineTextInput => "área de texto",
+            Self::ListBox => "lista",
+            Self::ProgressBar => "barra de progresso",
+            Self::Image => "imagem",
+            Self::Generic => "",
+        }
+    }
+}
+
+/// O papel de um tipo de componente. Container e ScrollView são `Generic`: anunciar caixa a
+/// cada container enche a fala de ruído que o autor não pediu.
+pub fn papel_acessivel(kind: &ComponentType) -> AccessibleRole {
+    match kind {
+        ComponentType::Container | ComponentType::ScrollView => AccessibleRole::Generic,
+        ComponentType::GroupBox => AccessibleRole::Grouping,
+        ComponentType::Text => AccessibleRole::LabelText,
+        ComponentType::Button => AccessibleRole::Button,
+        ComponentType::TextInput => AccessibleRole::TextInput,
+        ComponentType::Memo => AccessibleRole::MultilineTextInput,
+        ComponentType::CheckBox => AccessibleRole::CheckBox,
+        ComponentType::RadioButton => AccessibleRole::RadioButton,
+        ComponentType::Switch => AccessibleRole::Switch,
+        ComponentType::Slider => AccessibleRole::Slider,
+        ComponentType::ComboBox => AccessibleRole::ComboBox,
+        ComponentType::ListView => AccessibleRole::ListBox,
+        ComponentType::ProgressBar => AccessibleRole::ProgressBar,
+        ComponentType::Image => AccessibleRole::Image,
+        ComponentType::Custom(_) => AccessibleRole::Generic,
+    }
+}
+
+/// Quem o Tab visita. É o conjunto que o runtime aceita no teclado; invisível e apagado saem
+/// depois, porque quem tem o estado é quem desenha.
+pub fn focavel_por_tab(kind: &ComponentType) -> bool {
+    matches!(
+        kind,
+        ComponentType::Button
+            | ComponentType::CheckBox
+            | ComponentType::RadioButton
+            | ComponentType::Switch
+            | ComponentType::TextInput
+            | ComponentType::ComboBox
+            | ComponentType::ListView
+            | ComponentType::Slider
+    )
+}
+
+/// As peças de onde sai o nome. Separar a coleta da precedência é o que faz o inspetor (que
+/// lê o documento) e o runtime (que lê o widget vivo, com o texto digitado) falarem o mesmo
+/// nome sem copiar a regra.
+#[derive(Debug, Default)]
+pub struct NomeA11y<'a> {
+    /// O nome escrito pelo autor no inspetor.
+    pub escrito: Option<&'a str>,
+    /// O texto que o controle tem em si — a legenda do botão, o rótulo da caixa.
+    pub legenda: Option<&'a str>,
+    /// O rótulo que vem antes dele na ordem do Tab, como o Windows rotula um campo de
+    /// edição pelo texto que o antecede.
+    pub rotulo_antes: Option<&'a str>,
+    /// A dica do campo vazio (`placeholder`).
+    pub dica: Option<&'a str>,
+    /// O nome do componente no designer; último recurso, e por isso nunca vazio na tela.
+    pub nome: &'a str,
+}
+
+fn preenchido(texto: Option<&str>) -> Option<&str> {
+    let texto = texto?.trim();
+    (!texto.is_empty()).then_some(texto)
+}
+
+/// A precedência do nome: o que o autor escreveu → a legenda do controle → o rótulo de antes
+/// → a dica → o nome do componente. Um controle sem nome é invisível para quem não vê a tela,
+/// então sempre sobra alguma coisa.
+pub fn nome_acessivel(p: &NomeA11y) -> String {
+    [
+        preenchido(p.escrito),
+        preenchido(p.legenda),
+        preenchido(p.rotulo_antes),
+        preenchido(p.dica),
+        preenchido(Some(p.nome)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_string)
+    .next()
+    .unwrap_or_default()
+}
+
+/// A propriedade que tem o texto do próprio componente — a legenda de um botão, o rótulo de
+/// uma caixa. Campo de edição e área de texto não têm: o que está nelas é o valor, e chamar
+/// todo campo de "seu nome" seria pior que não chamá-lo.
+pub fn legenda_por_chave(node: &ComponentNode) -> Option<&str> {
+    let chaves: &[&str] = match node.component_type {
+        ComponentType::Button | ComponentType::GroupBox => &["label", "caption", "text"],
+        ComponentType::CheckBox
+        | ComponentType::RadioButton
+        | ComponentType::Switch
+        | ComponentType::Text => &["text", "label"],
+        _ => return None,
+    };
+    chaves
+        .iter()
+        .find_map(|chave| match node.properties.get(chave) {
+            Some(PropertyValue::String(texto)) => Some(texto.as_str()),
+            _ => None,
+        })
+}
+
+fn placeholder_do_no(node: &ComponentNode) -> Option<&str> {
+    match node.properties.get("placeholder") {
+        Some(PropertyValue::String(texto)) => Some(texto.as_str()),
+        _ => None,
+    }
+}
+
+/// Nome de um nó isolado, sem vizinhos: o que o inspetor mostra enquanto o autor escreve.
+pub fn nome_acessivel_do_no(node: &ComponentNode) -> String {
+    nome_acessivel(&NomeA11y {
+        escrito: node.accessible_name.as_deref(),
+        legenda: legenda_por_chave(node),
+        rotulo_antes: None,
+        dica: placeholder_do_no(node),
+        nome: node.name.as_deref().unwrap_or(""),
+    })
+}
+
+/// A ordem do Tab sobre a árvore: pré-ordem, que é a ordem de pintura, pulando o que não
+/// recebe foco e o que está invisível. É o `Tab 1..=n` que a prancheta pinta, o caminho que
+/// o teclado do app percorre e a ordem dos filhos na árvore de acessibilidade.
+pub fn ordem_de_tab(root: &ComponentNode) -> Vec<ComponentId> {
+    let mut out = Vec::new();
+    collect_ordem(root, &mut out);
+    out
+}
+
+fn collect_ordem(node: &ComponentNode, out: &mut Vec<ComponentId>) {
+    if node.visible && focavel_por_tab(&node.component_type) {
+        out.push(node.id);
+    }
+    for child in &node.children {
+        collect_ordem(child, out);
+    }
+}
+
+/// O nome de todos os nós do documento, já com o rótulo emprestado de quem vem antes no Tab.
+/// É a conta que o inspetor, a prancheta e a auditoria consultam. O runtime refaz a mesma
+/// precedência sobre os widgets vivos porque lá o texto digitado mudou de dono.
+pub fn nomes_acessiveis(root: &ComponentNode) -> HashMap<ComponentId, String> {
+    let mut out = HashMap::new();
+    let mut anterior = None;
+    recolher(root, &mut anterior, &mut out);
+    out
+}
+
+fn recolher(
+    node: &ComponentNode,
+    anterior: &mut Option<String>,
+    out: &mut HashMap<ComponentId, String>,
+) {
+    let legenda = preenchido(legenda_por_chave(node)).map(str::to_string);
+    let nome = nome_acessivel(&NomeA11y {
+        escrito: node.accessible_name.as_deref(),
+        legenda: legenda.as_deref(),
+        // Só os campos que não têm fala própria pegam o rótulo emprestado.
+        rotulo_antes: matches!(
+            node.component_type,
+            ComponentType::TextInput | ComponentType::Memo | ComponentType::ComboBox
+        )
+        .then_some(anterior.as_deref())
+        .flatten(),
+        dica: placeholder_do_no(node),
+        nome: node.name.as_deref().unwrap_or(""),
+    });
+    out.insert(node.id, nome);
+    if node.visible
+        && matches!(
+            node.component_type,
+            ComponentType::Text | ComponentType::GroupBox
+        )
+        && legenda.is_some()
+    {
+        *anterior = legenda;
+    }
+    for child in &node.children {
+        recolher(child, anterior, out);
+    }
+}

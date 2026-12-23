@@ -908,3 +908,177 @@ fn documento_antigo_abre_sem_os_campos_do_flex() {
         "o campo novo sumiu ao gravar: {volta}"
     );
 }
+
+fn no(kind: ComponentType, nome: &str) -> ComponentNode {
+    let mut node = ComponentNode::new(kind).with_name(nome);
+    node.id = ComponentId(node.id.0);
+    node
+}
+
+#[test]
+fn o_nome_acessivel_tem_uma_precedencia() {
+    let escrito = NomeA11y {
+        escrito: Some("Buscar cliente"),
+        legenda: Some("Buscar"),
+        rotulo_antes: Some("Cliente"),
+        dica: Some("nome"),
+        nome: "Buscar1",
+    };
+    assert_eq!(nome_acessivel(&escrito), "Buscar cliente");
+    // Sem o nome escrito, fala o que o olho lê no controle.
+    let legenda = NomeA11y {
+        escrito: None,
+        ..escrito
+    };
+    assert_eq!(nome_acessivel(&legenda), "Buscar");
+    // Sem legenda própria, o rótulo que vem antes no Tab, como o Windows rotula um campo.
+    let emprestado = NomeA11y {
+        legenda: None,
+        ..legenda
+    };
+    assert_eq!(nome_acessivel(&emprestado), "Cliente");
+    // Sem rótulo, a dica; sem dica, o nome do componente — nunca vazio.
+    let dica = NomeA11y {
+        rotulo_antes: None,
+        ..emprestado
+    };
+    assert_eq!(nome_acessivel(&dica), "nome");
+    let mudo = NomeA11y { dica: None, ..dica };
+    assert_eq!(nome_acessivel(&mudo), "Buscar1");
+    // Espaço sozinho não é nome: um rótulo em branco cai na peça seguinte.
+    let branco = NomeA11y {
+        escrito: Some("   "),
+        ..mudo
+    };
+    assert_eq!(nome_acessivel(&branco), "Buscar1");
+}
+
+#[test]
+fn o_documento_so_diz_o_que_o_componente_tem_de_fala() {
+    let mut botao = no(ComponentType::Button, "Salvar1")
+        .with_property("label", PropertyValue::String("Salvar".into()));
+    botao
+        .properties
+        .set("caption", PropertyValue::String("NAO_E_USADA_AQUI".into()));
+    assert_eq!(nome_acessivel_do_no(&botao), "Salvar");
+    // Campo de edição: o texto dele é o valor, não o nome. Sem nome escrito e sem dica,
+    // quem fala é o nome do componente.
+    let mut campo = no(ComponentType::TextInput, "Nome1")
+        .with_property("text", PropertyValue::String("Douglas".into()));
+    campo
+        .properties
+        .set("placeholder", PropertyValue::String("seu nome".into()));
+    assert_eq!(nome_acessivel_do_no(&campo), "seu nome");
+    let com_nome = campo.with_accessible_name("Nome do cliente");
+    assert_eq!(nome_acessivel_do_no(&com_nome), "Nome do cliente");
+    // Container não tem fala própria: o que se ouve dele é o nome do componente.
+    assert_eq!(
+        nome_acessivel_do_no(&no(ComponentType::Container, "Painel1")),
+        "Painel1"
+    );
+}
+
+#[test]
+fn o_documento_empresta_o_rotulo_que_vem_antes_no_tab() {
+    let mut rotulo = no(ComponentType::Text, "Titulo1")
+        .with_property("text", PropertyValue::String("Cliente".into()));
+    rotulo.visible = true;
+    let campo = no(ComponentType::TextInput, "Campo1");
+    let raiz = no(ComponentType::Container, "Tela1")
+        .with_child(rotulo)
+        .with_child(campo);
+    let nomes = nomes_acessiveis(&raiz);
+    let id_do_campo = raiz.children[1].id;
+    assert_eq!(
+        nomes.get(&id_do_campo).map(String::as_str),
+        Some("Cliente"),
+        "o campo de edição sem fala própria leva o nome do rótulo que o antecede"
+    );
+}
+
+#[test]
+fn a_ordem_do_tab_e_a_pintura_sem_quem_nao_recebe_foco() {
+    let inside = no(ComponentType::Slider, "Volume1");
+    let caixa = no(ComponentType::Container, "Caixa1").with_child(inside);
+    let invisivel = {
+        let mut n = no(ComponentType::Switch, "Ligado1");
+        n.visible = false;
+        n
+    };
+    let raiz = no(ComponentType::Container, "Tela1")
+        .with_child(no(ComponentType::Text, "Titulo1"))
+        .with_child(no(ComponentType::Button, "Salvar1"))
+        .with_child(invisivel)
+        .with_child(caixa)
+        .with_child(no(ComponentType::TextInput, "Campo1"));
+    let ordem = ordem_de_tab(&raiz);
+    let esperada = vec![
+        raiz.children[1].id,             // o botão, depois do texto que não recebe foco
+        raiz.children[3].children[0].id, // o slider dentro da caixa
+        raiz.children[4].id,             // o campo
+    ];
+    assert_eq!(
+        ordem, esperada,
+        "pré-ordem, pulando texto, container e invisível"
+    );
+}
+
+#[test]
+fn cada_tipo_tem_papel_e_a_voz_dele() {
+    assert_eq!(
+        papel_acessivel(&ComponentType::Button),
+        AccessibleRole::Button
+    );
+    assert_eq!(
+        papel_acessivel(&ComponentType::ComboBox),
+        AccessibleRole::ComboBox
+    );
+    assert_eq!(
+        papel_acessivel(&ComponentType::ListView),
+        AccessibleRole::ListBox
+    );
+    // Container não anuncia: a fala não enche de "grupo" a cada caixa do desenho.
+    assert_eq!(
+        papel_acessivel(&ComponentType::Container),
+        AccessibleRole::Generic
+    );
+    assert_eq!(AccessibleRole::CheckBox.rotulo(), "caixa de seleção");
+    assert_eq!(AccessibleRole::Generic.rotulo(), "");
+}
+
+#[test]
+fn documento_antigo_abre_sem_nome_acessivel() {
+    // O `.aether` de antes da acessibilidade não tem a chave: tem de abrir, e o IDE não
+    // pode inventar nome para quem nunca pediu — gravar de volta continua igual.
+    let antigo = "(
+        id: ComponentId(2),
+        name: Some(\"Salvar\"),
+        component_type: Button,
+        properties: (entries:{\"label\":String(\"Salvar\")}),
+        layout: (
+            x: 8.0, y: 8.0, width: Px(120.0), height: Px(40.0),
+            min_width: Auto, min_height: Auto, max_width: Auto, max_height: Auto,
+            margin: (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0),
+            padding: (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0),
+            flex: false, flex_direction: Row, justify_content: Start,
+            align_items: Stretch, gap: 0.0, flex_grow: 0.0,
+        ),
+        children: [],
+        events: [],
+        visible: true,
+    )";
+    let node: ComponentNode = ron::from_str(antigo).expect("componente antigo");
+    assert_eq!(node.accessible_name, None);
+    let doc = DesignDocument::new("T").with_root(
+        ComponentNode::new(ComponentType::Container)
+            .with_name("Tela")
+            .with_child(node),
+    );
+    let gravado = doc.to_ron().unwrap();
+    assert!(
+        !gravado.contains("accessible_name"),
+        "nome acessível vazio entrou no arquivo: {gravado}"
+    );
+    let de_volta = DesignDocument::from_ron(&gravado).unwrap();
+    assert_eq!(de_volta.to_ron().unwrap(), gravado, "gravar não é estável");
+}
