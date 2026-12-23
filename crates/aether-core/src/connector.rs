@@ -6,15 +6,29 @@
 //! legível sem o conector: as linhas importadas moram no manifesto, então o app
 //! funciona offline e o arquivo externo é a atualização.
 //!
-//! A gramática é curta de propósito — três fontes cobrem o que o autor de RPA
+//! A gramática é curta de propósito — quatro fontes cobrem o que o autor de RPA
 //! móvel usa no desktop:
 //!
 //! ```text
 //! csv:<caminho>                      caminho termina em .csv; o prefixo é opcional
 //! sqlite:<arquivo>#<tabela|SELECT>   leitura somente
+//! odbc:<conexão>#<tabela|SELECT>     Access, SQL Server, Oracle, dBase… pelo driver
 //! http://…[?<query>][#<caminho>][{<cabeçalhos>}]
 //!                                    JSON: array de objetos ou {columns, rows}
 //! ```
+//!
+//! No ODBC a `<conexão>` é o nome de um DSN ou a string de conexão inteira, e a
+//! senha só entra como variável:
+//!
+//! ```text
+//! odbc:Driver={SQL Server};Server=localhost;Database=loja;Trusted_Connection=yes#pedidos
+//! odbc:DSN_LOJA#dbo.pedidos
+//! odbc:Driver={Microsoft Access Driver (*.mdb)};Dbq=%BANCO_MDB%#pedidos
+//! ```
+//!
+//! O ponto no nome da tabela é do ODBC só: `dbo.pedidos` é como o SQL Server se escreve
+//! e `pedidos.csv` é o nome que o driver de arquivo dá à tabela. Quem fala o SQL é o
+//! driver — o Aether garante que a consulta é leitura e que a senha é marcador.
 //!
 //! No REST, `#<caminho>` aponta o array dentro do corpo e `{Nome: valor; Outro: v}`
 //! anexa cabeçalhos — é ali que mora a autenticação:
@@ -40,6 +54,10 @@ pub enum Conector {
     Csv { caminho: String },
     /// Banco SQLite: nome de tabela ou um único `SELECT`.
     Sqlite { arquivo: String, consulta: String },
+    /// Banco de fora, alcançado pelo gerenciador de ODBC do Windows: Access, SQL
+    /// Server, Oracle, dBase, Paradox… A `<conexão>` é o nome de um DSN ou a
+    /// string de conexão inteira; quem fala o SQL é o driver, não o Aether.
+    Odbc { conexao: String, consulta: String },
     /// Serviço HTTP que devolve JSON.
     Http {
         url: String,
@@ -82,6 +100,7 @@ impl Conector {
         match self {
             Self::Csv { .. } => "CSV",
             Self::Sqlite { .. } => "SQLite",
+            Self::Odbc { .. } => "ODBC",
             Self::Http { .. } => "REST",
         }
     }
@@ -93,6 +112,7 @@ impl Conector {
         match self {
             Self::Csv { caminho } => format!("csv:{caminho}"),
             Self::Sqlite { arquivo, consulta } => format!("sqlite:{arquivo}#{consulta}"),
+            Self::Odbc { conexao, consulta } => format!("odbc:{conexao}#{consulta}"),
             Self::Http {
                 url,
                 itens,
@@ -188,6 +208,10 @@ impl Conector {
                 arquivo: expandir_variaveis(arquivo)?,
                 consulta: expandir_variaveis(consulta)?,
             }),
+            Self::Odbc { conexao, consulta } => Ok(Self::Odbc {
+                conexao: expandir_variaveis(conexao)?,
+                consulta: expandir_variaveis(consulta)?,
+            }),
             Self::Http {
                 url,
                 itens,
@@ -226,6 +250,7 @@ impl Conector {
         let partes = match self {
             Self::Csv { caminho } => vec![caminho.as_str()],
             Self::Sqlite { arquivo, consulta } => vec![arquivo.as_str(), consulta.as_str()],
+            Self::Odbc { conexao, consulta } => vec![conexao.as_str(), consulta.as_str()],
             Self::Http {
                 url, cabecalhos, ..
             } => {
@@ -250,6 +275,7 @@ impl Conector {
         match self {
             Self::Csv { caminho } => Some(caminho),
             Self::Sqlite { arquivo, .. } => Some(arquivo),
+            Self::Odbc { conexao, .. } => dbq_de(conexao),
             Self::Http { .. } => None,
         }
     }
@@ -259,23 +285,16 @@ impl Conector {
     /// (`csv:dados/pedidos.csv`); o código gerado precisa do `../` porque roda com a
     /// pasta do app como referência. Caminho absoluto e URL não mudam.
     pub fn para_o_app(&self) -> Conector {
-        fn subir(caminho: &str) -> String {
-            let barra = if caminho.contains('\\') { '\\' } else { '/' };
-            if caminho.starts_with("..") || caminho.contains("://") {
-                return caminho.to_string();
-            }
-            let disco = caminho.get(1..2) == Some(":");
-            if disco || caminho.starts_with(barra) {
-                return caminho.to_string();
-            }
-            format!("..{barra}{caminho}")
-        }
         match self {
             Self::Csv { caminho } => Self::Csv {
-                caminho: subir(caminho),
+                caminho: subir_um_nivel(caminho),
             },
             Self::Sqlite { arquivo, consulta } => Self::Sqlite {
-                arquivo: subir(arquivo),
+                arquivo: subir_um_nivel(arquivo),
+                consulta: consulta.clone(),
+            },
+            Self::Odbc { conexao, consulta } => Self::Odbc {
+                conexao: dbq_subido(conexao),
                 consulta: consulta.clone(),
             },
             outro => outro.clone(),
@@ -305,6 +324,9 @@ impl Conector {
         }
         if let Some(resto) = tira_prefixo(texto, "sqlite:") {
             return Ok(Some(Self::sqlite(resto)?));
+        }
+        if let Some(resto) = tira_prefixo(texto, "odbc:") {
+            return Ok(Some(Self::odbc(resto)?));
         }
         if eh_http(texto) {
             return Ok(Some(Self::http(texto, cabecalhos)?));
@@ -336,12 +358,44 @@ impl Conector {
             "o conector sqlite pede a tabela ou o SELECT depois de #",
         )?;
         let consulta = consulta.trim_end_matches(';').trim().to_string();
-        if !eh_selecao(&consulta) {
+        if !eh_selecao(&consulta, eh_identificador) {
             return Err(invalido(format!(
                 "a consulta \"{consulta}\" não é leitura — o sqlite aceita nome de tabela ou um SELECT"
             )));
         }
         Ok(Self::Sqlite { arquivo, consulta })
+    }
+
+    fn odbc(resto: &str) -> Result<Self, AetherError> {
+        let (conexao, consulta) = match resto.split_once('#') {
+            Some((conexao, consulta)) => (conexao, consulta),
+            None => (resto, ""),
+        };
+        let conexao = exigir(
+            conexao.trim(),
+            "o conector odbc pede a conexão: odbc:Driver={SQL Server};Server=localhost;Database=loja#pedidos",
+        )?;
+        // O manifesto é lido por quem clona o projeto. Senha escrita aqui é segredo
+        // vazado, pelo mesmo motivo de a URL do REST recusar `@`.
+        if let Some(chave) = senha_literal(&conexao) {
+            return Err(invalido(format!(
+                "não grave senha na conexão do ODBC — use {chave}=%MINHA_SENHA% e guarde o valor no ambiente"
+            )));
+        }
+        let consulta = exigir(
+            consulta,
+            "o conector odbc pede a tabela ou o SELECT depois de #",
+        )?;
+        let consulta = consulta.trim_end_matches(';').trim().to_string();
+        if !eh_selecao(&consulta, eh_identificador_odbc) {
+            return Err(invalido(format!(
+                "a consulta \"{consulta}\" não é leitura — o odbc aceita nome de tabela ou um SELECT"
+            )));
+        }
+        Ok(Self::Odbc {
+            conexao: conexao.to_string(),
+            consulta,
+        })
     }
 
     fn http(texto: &str, cabecalhos: Vec<Cabecalho>) -> Result<Self, AetherError> {
@@ -593,22 +647,34 @@ fn confere_marcas(url: &str, cabecalhos: &[Cabecalho]) -> Result<(), AetherError
 }
 
 fn eh_identificador(nome: &str) -> bool {
-    let mut caracteres = nome.chars();
-    match caracteres.next() {
+    identificador(nome, false)
+}
+
+/// O identificador do ODBC aceita o ponto: `dbo.pedidos` é como o SQL Server se escreve
+/// na vida real e `pedidos.csv` é o nome que o driver de arquivo dá à tabela. O ponto
+/// não abre porta para escrita — sem espaço e sem `;`, um token só pode ser referência
+/// de tabela.
+fn eh_identificador_odbc(nome: &str) -> bool {
+    identificador(nome, true)
+}
+
+fn identificador(nome: &str, ponto: bool) -> bool {
+    match nome.chars().next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
-    nome.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    nome.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || (ponto && c == '.'))
 }
 
 /// Nome de tabela ou SELECT puro. Escrever num `.db` alheio não é trabalho do
 /// designer, e `;` abriria porta para uma instrução extra escondida.
-fn eh_selecao(consulta: &str) -> bool {
+fn eh_selecao(consulta: &str, identificador: fn(&str) -> bool) -> bool {
     let texto = consulta.trim().trim_end_matches(';').trim();
     if texto.is_empty() || texto.contains(';') {
         return false;
     }
-    if eh_identificador(texto) {
+    if identificador(texto) {
         return true;
     }
     if !tira_prefixo(texto, "select").is_some_and(|corpo| corpo.starts_with(char::is_whitespace)) {
@@ -622,6 +688,66 @@ fn eh_selecao(consulta: &str) -> bool {
     baixo
         .split(|c: char| !c.is_ascii_alphabetic() && c != '_')
         .all(|palavra| !ESCREVE.contains(&palavra))
+}
+
+/// O caminho relativo sobe um nível: o app gerado roda com a pasta do app como
+/// referência, uma pasta abaixo do projeto.
+fn subir_um_nivel(caminho: &str) -> String {
+    let barra = if caminho.contains('\\') { '\\' } else { '/' };
+    if caminho.starts_with("..") || caminho.contains("://") {
+        return caminho.to_string();
+    }
+    let disco = caminho.get(1..2) == Some(":");
+    if disco || caminho.starts_with(barra) {
+        return caminho.to_string();
+    }
+    format!("..{barra}{caminho}")
+}
+
+/// O `Dbq=` de uma conexão Access: o arquivo do banco. `None` quando a conexão é
+/// um DSN ou aponta um servidor.
+fn dbq_de(conexao: &str) -> Option<&str> {
+    conexao.split(';').find_map(|par| {
+        let (chave, valor) = par.split_once('=')?;
+        chave
+            .trim()
+            .eq_ignore_ascii_case("dbq")
+            .then_some(valor.trim())
+    })
+}
+
+/// A conexão com o `Dbq=` já subido um nível, para o app gerado achar o arquivo.
+fn dbq_subido(conexao: &str) -> String {
+    conexao
+        .split(';')
+        .map(|par| match par.split_once('=') {
+            Some((chave, valor)) if chave.trim().eq_ignore_ascii_case("dbq") => {
+                format!("{}={}", chave.trim(), subir_um_nivel(valor.trim()))
+            }
+            _ => par.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// A chave de senha com valor literal na string de conexão do ODBC. `%VAR%` e
+/// `${VAR}` contam como marcador, não como segredo — a expansão acontece na abertura.
+fn senha_literal(conexao: &str) -> Option<String> {
+    for par in conexao.split(';') {
+        let Some((chave, valor)) = par.split_once('=') else {
+            continue;
+        };
+        let chave = chave.trim();
+        if !chave.eq_ignore_ascii_case("pwd") && !chave.eq_ignore_ascii_case("password") {
+            continue;
+        }
+        let valor = valor.trim();
+        if valor.is_empty() || valor.starts_with('%') || valor.starts_with("${") {
+            continue;
+        }
+        return Some(chave.to_string());
+    }
+    None
 }
 
 /// Caminhos de arquivo de banco reconhecíveis — evita `sqlite:https://x#y`.
@@ -814,6 +940,130 @@ mod tests {
                 "{maldade} não devia abrir"
             );
         }
+    }
+
+    #[test]
+    fn o_odbc_le_pelo_driver_e_recusa_escrita() {
+        assert_eq!(
+            analisar(
+                "odbc:Driver={SQL Server};Server=localhost;Database=loja;Trusted_Connection=yes#pedidos"
+            ),
+            Some(Conector::Odbc {
+                conexao:
+                    "Driver={SQL Server};Server=localhost;Database=loja;Trusted_Connection=yes"
+                        .into(),
+                consulta: "pedidos".into()
+            })
+        );
+        assert_eq!(
+            analisar("ODBC:DSN_LOJA#SELECT id, nome FROM clientes WHERE ativo = 1"),
+            Some(Conector::Odbc {
+                conexao: "DSN_LOJA".into(),
+                consulta: "SELECT id, nome FROM clientes WHERE ativo = 1".into()
+            })
+        );
+        // O `;` final é ruído do autor, não uma segunda instrução escondida.
+        assert_eq!(
+            analisar("odbc:DSN_LOJA#pedidos;").unwrap(),
+            Conector::Odbc {
+                conexao: "DSN_LOJA".into(),
+                consulta: "pedidos".into()
+            }
+        );
+        // O ponto é do SQL Server (`dbo.pedidos`) e do driver de arquivo (`pedidos.csv`).
+        assert_eq!(
+            analisar("odbc:DSN_LOJA#dbo.pedidos").unwrap(),
+            Conector::Odbc {
+                conexao: "DSN_LOJA".into(),
+                consulta: "dbo.pedidos".into()
+            }
+        );
+        assert!(Conector::analisar("odbc:DSN_LOJA#pedidos.csv").is_ok());
+        // O sqlite continua sem ponto: lá o identificador é tabela de banco, não arquivo.
+        assert!(Conector::analisar("sqlite:loja.db#pedidos.xls").is_err());
+        for maldade in [
+            "odbc:DSN_LOJA#DROP TABLE pedidos",
+            "odbc:DSN_LOJA#pedidos; DELETE FROM pedidos",
+            "odbc:DSN_LOJA#UPDATE clientes SET nome = 'x'",
+            "odbc:DSN_LOJA#INSERT INTO pedidos VALUES (1)",
+            "odbc:DSN_LOJA#.pedidos",
+            "odbc:DSN_LOJA#",
+            "odbc:DSN_LOJA",
+            "odbc:",
+            "odbc:   #pedidos",
+        ] {
+            assert!(
+                Conector::analisar(maldade).is_err(),
+                "{maldade} não devia abrir"
+            );
+        }
+    }
+
+    #[test]
+    fn a_senha_do_odbc_fica_fora_do_manifesto() {
+        // O manifesto é clonado e versionado: senha escrita aqui é segredo vazado.
+        for par in [
+            "PWD=segredo",
+            "Password=segredo",
+            "pwd = segredo",
+            "PWD=segredo;Server=localhost",
+        ] {
+            let erro = Conector::analisar(&format!("odbc:DSN_LOJA;{par}#pedidos")).unwrap_err();
+            assert!(
+                erro.to_string()
+                    .contains("não grave senha na conexão do ODBC"),
+                "{erro}"
+            );
+            // O erro aponta a chave e o marcador — nunca repete o valor vazado.
+            assert!(!erro.to_string().contains("segredo"), "{erro}");
+        }
+        // Marcador e valor vazio não são segredo: a expansão acontece na abertura.
+        for par in ["PWD=%SENHA_LOJA%", "Password=${SENHA_LOJA}", "PWD="] {
+            assert!(
+                Conector::analisar(&format!("odbc:DSN_LOJA;{par}#pedidos")).is_ok(),
+                "{par} devia abrir"
+            );
+        }
+    }
+
+    #[test]
+    fn o_odbc_guarda_a_conexao_do_driver_inteira() {
+        const ACCESS: &str =
+            "odbc:Driver={Microsoft Access Driver (*.mdb)};Dbq=dados/loja.mdb#pedidos";
+        let plano = analisar(ACCESS).unwrap();
+        assert_eq!(plano.rotulo(), "ODBC");
+        assert_eq!(plano.escrever(), ACCESS);
+        // O Dbq é o arquivo do banco: o aviso "sumiu do disco" precisa alcançá-lo.
+        assert_eq!(plano.arquivo(), Some("dados/loja.mdb"));
+        // O app gerado roda uma pasta abaixo, então o Dbq sobe um nível igual ao do sqlite.
+        assert_eq!(
+            plano.para_o_app().escrever(),
+            "odbc:Driver={Microsoft Access Driver (*.mdb)};Dbq=../dados/loja.mdb#pedidos"
+        );
+        // DSN e servidor não têm arquivo: nada para o aviso procurar, nada para rebasar.
+        let dsn = analisar("odbc:DSN_LOJA#pedidos").unwrap();
+        assert_eq!(dsn.arquivo(), None);
+        assert_eq!(dsn.para_o_app(), dsn);
+        let servidor =
+            analisar("odbc:Driver={SQL Server};Server=localhost;Database=loja#pedidos").unwrap();
+        assert_eq!(servidor.arquivo(), None);
+        assert_eq!(servidor.para_o_app(), servidor);
+    }
+
+    #[test]
+    fn a_variavel_do_odbc_expande_na_abertura() {
+        let plano = analisar("odbc:DSN_LOJA;Dbq=%AETHER_TESTE_MDB%#pedidos").unwrap();
+        assert_eq!(plano.variaveis(), vec!["AETHER_TESTE_MDB"]);
+        // Desenhar continua livre com a variável ainda sem valor.
+        assert_eq!(
+            plano.escrever(),
+            "odbc:DSN_LOJA;Dbq=%AETHER_TESTE_MDB%#pedidos"
+        );
+        unsafe { std::env::set_var("AETHER_TESTE_MDB", "dados/loja.mdb") };
+        assert_eq!(
+            plano.expandido().unwrap().escrever(),
+            "odbc:DSN_LOJA;Dbq=dados/loja.mdb#pedidos"
+        );
     }
 
     #[test]

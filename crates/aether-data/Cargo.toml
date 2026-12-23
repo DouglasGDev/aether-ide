@@ -9,5 +9,11 @@ rusqlite = { version = "0.37", default-features = false, features = ["bundled"] 
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "2.12", default-features = false, features = ["native-tls", "gzip", "json"] }
 
+# O gerenciador de ODBC é do Windows: fora dele não há driver que abra a conexão, e
+# forçar o unixODBC em quem só quer ler um CSV seria custo sem ganho. A gramática
+# `odbc:` vive no `aether-core`, que é puro texto e vale em qualquer plataforma.
+[target.'cfg(windows)'.dependencies]
+odbc-api = { version = "30.1.0", default-features = false, features = ["odbc_version_3_80"] }
+
 [dev-dependencies]
 tempfile = "3"

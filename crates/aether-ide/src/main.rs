@@ -3772,6 +3772,55 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// O `odbc:` entra no manifesto como o autor escreveu: DSN ou string de conexão,
+    /// senha só como marcador. O `Dbq=` é o arquivo do banco, então o aviso "sumiu do
+    /// disco" tem que alcançá-lo — igual ao `sqlite:`.
+    #[test]
+    fn a_conexao_odbc_grava_o_marcador_e_avisa_do_dbq() {
+        let dir = std::env::temp_dir().join(format!("aether-ide-odbc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dados")).unwrap();
+        let mut app = painel_com_fonte(
+            &dir.display().to_string(),
+            DataSource::new("clientes").with_origem("csv:dados/c.csv"),
+        );
+        unsafe { std::env::set_var("AETHER_TESTE_SENHA_MDB", "segredo") };
+        const CONEXAO: &str = "odbc:Driver={Microsoft Access Driver (*.mdb)};Dbq=dados/loja.mdb;PWD=%AETHER_TESTE_SENHA_MDB%#dbo.clientes";
+
+        app.ligar_conector("clientes", CONEXAO);
+        let gravada = app
+            .project
+            .fonte("clientes")
+            .unwrap()
+            .origem
+            .clone()
+            .unwrap();
+        assert_eq!(gravada, CONEXAO, "{:?}", app.data_feed);
+        assert!(!gravada.contains("segredo"), "vazou a senha");
+        assert_eq!(
+            app.data_feed.clone().unwrap().1,
+            "conector ODBC ligado em clientes — \"buscar linhas\" traz o esquema e as linhas"
+        );
+        // O Dbq ainda não está no disco: o aviso tem que dizer isso, com o caminho.
+        assert_eq!(
+            app.conector_aviso("clientes").as_deref(),
+            Some("dados/loja.mdb não está no disco")
+        );
+
+        // Senha literal não entra no manifesto que é clonado e versionado.
+        app.ligar_conector("clientes", "odbc:DSN_LOJA;PWD=segredo#clientes");
+        assert!(app.data_feed.clone().unwrap().1.contains("não grave senha"));
+        assert_eq!(
+            app.project.fonte("clientes").unwrap().origem.as_deref(),
+            Some(CONEXAO),
+            "origem recusada não troca o que já estava certo"
+        );
+
+        std::fs::write(dir.join("dados/loja.mdb"), b"").unwrap();
+        assert_eq!(app.conector_aviso("clientes"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn imagens_da_pagina(pagina: &str) -> Vec<String> {
         pagina
             .split("src=\"")

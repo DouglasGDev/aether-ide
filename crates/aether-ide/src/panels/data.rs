@@ -641,8 +641,8 @@ impl AetherIde {
     /// projeto são versionados, e a mensagem diz o que foi e para onde.
     ///
     /// O CSV é reescrito por inteiro; a tabela SQLite é reconciliada pela chave primária.
-    /// A recusa que sobra é contrato do conector, não humor do IDE — o REST é `GET` e o
-    /// Aether não adivinha a semântica de escrita de uma API.
+    /// A recusa que sobra é contrato do conector, não humor do IDE — o REST é `GET`, o
+    /// ODBC só lê e o Aether não adivinha a semântica de escrita de uma API.
     pub(crate) fn gravar_na_origem(&mut self, nome: &str) {
         let Some(origem) = self
             .project
@@ -670,6 +670,13 @@ impl AetherIde {
             aether_core::Conector::Http { .. } => {
                 self.data_feed =
                     Some((false, "https: é GET — o Aether nunca escreve na API".into()));
+            }
+            aether_core::Conector::Odbc { .. } => {
+                self.data_feed = Some((
+                    false,
+                    "odbc: é leitura — a escrita de volta num banco de fora ainda não foi entregue"
+                        .into(),
+                ));
             }
         }
     }
@@ -1238,9 +1245,10 @@ impl AetherIde {
                             "origem",
                             Some(
                                 "csv:dados/pedidos.csv · sqlite:loja.db#pedidos · \
-                                 https://api/x#data.itens — no REST, ?page=*P* anda sozinho e \
-                                 {Authorization: Bearer %TOKEN%} autentica. O token fica escrito \
-                                 como %VAR%: o IDE expande na hora de abrir, nunca ao gravar.",
+                                 odbc:DSN_LOJA#pedidos · https://api/x#data.itens — no REST, \
+                                 ?page=*P* anda sozinho e {Authorization: Bearer %TOKEN%} \
+                                 autentica. Segredo fica escrito como %VAR%: o IDE expande na \
+                                 hora de abrir, nunca ao gravar.",
                             ),
                         );
                         ui.horizontal_wrapped(|ui| {
@@ -1317,6 +1325,11 @@ impl AetherIde {
                                         false,
                                         "Só o CSV e a tabela SQLite recebem escrita: o REST é GET \
                                          e o Aether não adivinha a semântica de escrita de uma API.",
+                                    ),
+                                    Some(aether_core::Conector::Odbc { .. }) => (
+                                        false,
+                                        "O conector odbc só lê o banco de fora: a escrita de volta \
+                                         ainda não foi entregue.",
                                     ),
                                     None => (
                                         false,
@@ -2284,7 +2297,7 @@ mod tests {
     }
 
     /// Gravar na origem é contrato do conector, não humor do IDE. Cada recusa tem nome
-    /// próprio: trocar os braços faria o REST prometer o que o SQLite faz.
+    /// próprio: trocar os braços faria o ODBC ou o REST prometer o que a tabela SQLite faz.
     #[test]
     fn gravar_recusa_o_que_nao_e_tabela_inteira() {
         let dir = std::env::temp_dir().join(format!("aether-ide-recusa-{}", std::process::id()));
@@ -2302,6 +2315,10 @@ mod tests {
             (
                 "https://api.loja/x#data.itens",
                 "https: é GET — o Aether nunca escreve na API",
+            ),
+            (
+                "odbc:DSN_LOJA#dbo.clientes",
+                "odbc: é leitura — a escrita de volta num banco de fora ainda não foi entregue",
             ),
             (
                 "nota do autor",

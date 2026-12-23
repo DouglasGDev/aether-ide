@@ -1,4 +1,4 @@
-//! Conectores externos — CSV, SQLite e REST alimentando a mesma `DataSource`.
+//! Conectores externos — CSV, SQLite, ODBC e REST alimentando a mesma `DataSource`.
 //!
 //! O desenho guarda esquema e linhas no manifesto; este crate abre a origem
 //! declarada em `DataSource::origem` (a gramática é `aether_core::Conector`) e devolve
@@ -7,10 +7,11 @@
 //!
 //! Três regras mandam aqui:
 //!
-//! * **A leitura não muda o mundo externo.** O SQLite abre somente leitura e o REST é
-//!   `GET`. Se o autor escreveu um `UPDATE` na origem, o `Conector` já recusou antes
-//!   de chegar aqui. A escrita é outro caminho, explícito e de tabela inteira:
-//!   [`gravar`]/[`ensaiar`] só abrem um banco com chave primária e numa transação.
+//! * **A leitura não muda o mundo externo.** O SQLite abre somente leitura, o ODBC só
+//!   executa o `SELECT` do autor e o REST é `GET`. Se o autor escreveu um `UPDATE` na
+//!   origem, o `Conector` já recusou antes de chegar aqui. A escrita é outro caminho,
+//!   explícito e de tabela inteira: [`gravar`]/[`ensaiar`] só abrem um banco SQLite com
+//!   chave primária e numa transação.
 //! * **Tamanho tem teto.** Uma busca devolve no máximo `LIMITE_LINHAS` linhas e o
 //!   corpo REST no máximo `LIMITE_BYTES` — arrastar um milhão de registros para o
 //!   desenho congela o IDE e o app.
@@ -36,6 +37,13 @@ pub const LIMITE_BYTES: u64 = 8 * 1024 * 1024;
 /// marcador pararia aqui em vez de martelar o servidor.
 pub const LIMITE_PAGINAS: usize = 50;
 
+/// Linhas que o buffer do ODBC traz do driver de uma vez.
+const ODBC_LOTE: usize = 500;
+
+/// Teto de bytes de uma célula lida pelo ODBC. O buffer é dimensionado por este valor;
+/// dado que passa dele seria cortado em silêncio, e a leitura prefere parar e dizer.
+const ODBC_TETO_CELULA: usize = 4096;
+
 /// Abre a origem declarada. `base` é a pasta do projeto — o IDE passa a pasta do
 /// `.aetherproj` e o app gerado passa `base_do_app`.
 pub fn fonte(nome: &str, origem: &str, base: &Path) -> Result<DataSource, String> {
@@ -46,6 +54,7 @@ pub fn fonte(nome: &str, origem: &str, base: &Path) -> Result<DataSource, String
         Conector::Sqlite {
             arquivo, consulta, ..
         } => sqlite(nome, arquivo, consulta, base)?,
+        Conector::Odbc { conexao, consulta } => odbc(nome, conexao, consulta)?,
         Conector::Http { .. } => http(nome, &plano)?,
     };
     dados.origem = Some(origem.to_string());
@@ -59,7 +68,7 @@ pub fn conector(origem: &str) -> Result<Conector, String> {
         .ok_or_else(|| {
             format!(
                 "\"{origem}\" não é um conector que o Aether abra — use csv:dados/pedidos.csv, \
-                 sqlite:loja.db#pedidos ou https://servidor/pedidos"
+                 sqlite:loja.db#pedidos, odbc:DSN_LOJA#pedidos ou https://servidor/pedidos"
             )
         })
 }
@@ -133,6 +142,85 @@ fn celula_sqlite(valor: rusqlite::types::Value) -> Option<String> {
         // Blob não tem tela: o autor vê o tamanho e traz o campo como texto.
         Value::Blob(bytes) => Some(format!("<{} bytes>", bytes.len())),
     }
+}
+
+/// O ODBC é a porta dos bancos que o Aether não fala por fora: Access, SQL Server,
+/// Oracle, dBase, Paradox… quem fala o SQL é o driver, não o Aether. `conexao` é o nome
+/// de um DSN ou a string de conexão inteira; `consulta` é o identificador da tabela ou
+/// um `SELECT` — o `Conector` já recusou qualquer outra coisa.
+#[cfg(windows)]
+fn odbc(nome: &str, conexao: &str, consulta: &str) -> Result<DataSource, String> {
+    use odbc_api::{ConnectionOptions, Cursor, ResultSetMetadata, buffers::TextRowSet};
+
+    let ambiente = odbc_api::environment()
+        .map_err(|e| format!("não abri o gerenciador de ODBC do Windows: {e}"))?;
+    let banco = ambiente
+        .connect_with_connection_string(conexao, ConnectionOptions::default())
+        .map_err(|e| format!("não conectei em «{conexao}»: {e}"))?;
+    // Entre dialectos só o identificador sem aspas é portátil: `[...]` é SQL Server e
+    // Access, `"` é SQLite e Postgres. O core já garantiu que é ASCII, não há o que fugir.
+    let sql = if consulta.contains(char::is_whitespace) {
+        consulta.to_string()
+    } else {
+        format!("SELECT * FROM {consulta}")
+    };
+    // `()` é o marcador de "sem parâmetros" do odbc-api; `None` viria de uma consulta que
+    // não devolve conjunto de resultados, e aí o erro é do autor, não do driver.
+    let mut cursor = match banco.execute(&sql, (), None) {
+        Ok(Some(cursor)) => cursor,
+        Ok(None) => {
+            return Err(format!(
+                "o driver não devolveu resultado para «{sql}» — o conector odbc só lê"
+            ));
+        }
+        Err(e) => return Err(format!("o driver recusou a consulta «{sql}»: {e}")),
+    };
+    let colunas: Vec<String> = cursor
+        .column_names()
+        .map_err(|e| format!("o driver não deu o cabeçalho de «{sql}»: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("o driver não deu o cabeçalho de «{sql}»: {e}"))?;
+    let mut buffers = TextRowSet::for_cursor(ODBC_LOTE, &mut cursor, Some(ODBC_TETO_CELULA))
+        .map_err(|e| format!("não preparei o buffer para «{sql}»: {e}"))?;
+    // `bind_buffer` consome o cursor e guarda o buffer emprestado: o `block` tem que
+    // viver até a última `fetch`, senão o borrow cai no meio da leitura.
+    let mut block = cursor
+        .bind_buffer(&mut buffers)
+        .map_err(|e| format!("não prendi o buffer no cursor: {e}"))?;
+    let mut linhas = Vec::new();
+    while let Some(lote) = block
+        // Cortar célula em silêncio é conector mudo: quem passa do teto faz a leitura parar.
+        .fetch_with_truncation_check(true)
+        .map_err(|e| {
+            format!(
+                "a leitura parou — alguma célula passou de {ODBC_TETO_CELULA} bytes ou o driver \
+                 falhou: {e}"
+            )
+        })?
+    {
+        for linha in 0..lote.num_rows() {
+            exigir_tamanho(linhas.len(), "a consulta")?;
+            linhas.push(
+                (0..colunas.len())
+                    .map(|coluna| {
+                        lote.at(coluna, linha)
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                    })
+                    .collect(),
+            );
+        }
+    }
+    DataSource::montar(nome, &colunas, &linhas).map_err(|e| e.to_string())
+}
+
+/// Fora do Windows não existe gerenciador de ODBC que abra a conexão — a recusa com nome
+/// vale mais que um `odbc-sys` que não acha cabeçalho para linkar.
+#[cfg(not(windows))]
+fn odbc(nome: &str, conexao: &str, consulta: &str) -> Result<DataSource, String> {
+    Err(format!(
+        "a fonte «{nome}» não abre fora do Windows: «{consulta}» precisa do driver \
+         «{conexao}», que só o gerenciador de ODBC do Windows alcança"
+    ))
 }
 
 /// O REST da origem: uma chamada sem marcador, ou a volta das páginas até a API
@@ -745,7 +833,7 @@ fn reconciliar(
     let plano = conector(origem)?.expandido().map_err(|e| e.to_string())?;
     let Conector::Sqlite { arquivo, consulta } = &plano else {
         return Err(format!(
-            "só sqlite: recebe escrita por tabela — «{origem}» não é uma tabela do Aether"
+            "só sqlite: recebe escrita por tabela — «{origem}» não é tabela inteira de SQLite"
         ));
     };
     if consulta.contains(char::is_whitespace) {
@@ -1636,6 +1724,11 @@ mod tests {
 
         let erro = gravar("https://servidor/fornecedores", &fonte, dir.path()).unwrap_err();
         assert!(erro.contains("só sqlite"), "{erro}");
+
+        // O odbc lê o banco de fora, mas a recusa vem antes de qualquer driver: vale
+        // em qualquer plataforma e não toca no mundo externo.
+        let erro = gravar("odbc:DSN_LOJA#fornecedores", &fonte, dir.path()).unwrap_err();
+        assert!(erro.contains("só sqlite"), "{erro}");
         assert_eq!(linhas_da_tabela(&dir).len(), 2);
     }
 
@@ -1754,5 +1847,67 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(corpos, vec!["editada".to_string(), "segunda".to_string()]);
+    }
+
+    /// O conector chega de verdade ao gerenciador de ODBC: um DSN que não está
+    /// cadastrado tem que voltar como recusa em português nomeando a conexão — não
+    /// como pânico, não como silêncio, não como "deu errado".
+    #[cfg(windows)]
+    #[test]
+    fn o_odbc_recusa_o_dsn_ausente_nomeando_a_conexao() {
+        let dir = tempfile::tempdir().unwrap();
+        let erro = fonte(
+            "pedidos",
+            "odbc:DSN_AETHER_QUE_NAO_EXISTE#pedidos",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(
+            erro.contains("não conectei em «DSN_AETHER_QUE_NAO_EXISTE»"),
+            "{erro}"
+        );
+    }
+
+    /// Leitura de verdade por um driver de arquivo do Windows. Só compila no build de
+    /// 32 bits: o gerenciador só mostra driver da mesma largura do processo, e o IDE é
+    /// 64 bits — no build normal não há driver de arquivo que alcance um CSV.
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    #[test]
+    fn o_odbc_le_o_arquivo_que_o_driver_texto_traz() {
+        let ambiente = odbc_api::environment().unwrap();
+        let drivers = ambiente.drivers().unwrap();
+        let Some(texto) = drivers.iter().find(|d| {
+            let baixo = d.description.to_lowercase();
+            baixo.contains("text") || baixo.contains("texto")
+        }) else {
+            eprintln!("sem driver texto visível num processo de 32 bits — nada a provar");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pedidos.csv"), "id,nome\n1,Ana\n2,Beto\n").unwrap();
+        std::fs::write(dir.path().join("vazios.csv"), "id,obs\n1,\n").unwrap();
+        let conexao = format!(
+            "Driver={{{}}};Dbq={};DefaultDir={};Extensions=csv",
+            texto.description,
+            dir.path().display(),
+            dir.path().display()
+        );
+        // O driver de arquivo chama a tabela pelo nome do arquivo, extensão incluída.
+        let dados = fonte(
+            "pedidos",
+            &format!("odbc:{conexao}#pedidos.csv"),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            dados.linhas,
+            vec![
+                vec![DataValue::Inteiro(1), DataValue::Texto("Ana".into())],
+                vec![DataValue::Inteiro(2), DataValue::Texto("Beto".into())],
+            ]
+        );
+        // A célula vazia do arquivo não vira a string "None": é célula vazia.
+        let vazios = fonte("vazios", &format!("odbc:{conexao}#vazios.csv"), dir.path()).unwrap();
+        assert_eq!(vazios.linhas[0][1], DataValue::Vazio);
     }
 }
