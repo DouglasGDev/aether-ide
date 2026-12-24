@@ -4,8 +4,14 @@
 //! regerados a cada execução; `handlers.rs` pertence ao usuário — o gerador apenas
 //! acrescenta stubs ausentes no final e nunca reescreve o arquivo.
 
+pub mod acoes;
 pub mod generator;
 
+pub use acoes::{
+    Acao, EventoNominado, Funcao, Indice, congelar_nomes, congelar_nomes_do_projeto,
+    eventos_nominados, funcao_nova, funcoes_do_arquivo, indice, indice_do_projeto,
+    renomear_no_arquivo, sugestao,
+};
 pub use generator::{
     CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_project,
     handler_for_event, handler_stubs, handlers_source, merge_handlers, merge_handlers_project,

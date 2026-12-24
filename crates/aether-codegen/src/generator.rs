@@ -3,7 +3,7 @@ use aether_core::{
     Edges, EventHandler, FlexDirection, JustifyContent, NavMode, PropertyValue, RUNTIME_EVENTS,
     supported_events_for,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct CodegenConfig {
@@ -45,7 +45,7 @@ pub fn generate(
         },
         GeneratedFile {
             path: "src/handlers.rs".into(),
-            content: handlers_rs(&stubs),
+            content: handlers_rs(&stubs, &origens_por_funcao(&crate::acoes::acoes(doc))),
         },
     ];
     Ok(files)
@@ -149,7 +149,7 @@ fn write_widget(
     }
 }
 
-fn display_name(node: &ComponentNode) -> String {
+pub(crate) fn display_name(node: &ComponentNode) -> String {
     node.name
         .clone()
         .unwrap_or_else(|| format!("{:?}", node.component_type))
@@ -376,10 +376,7 @@ fn write_events(
                     || binding.nav.is_some()
                     || binding.cursor.is_some())
         });
-        let handler = match bound.map(|binding| &binding.handler) {
-            Some(EventHandler::CallFunction(function)) => function.clone(),
-            _ => handler_name(&prefix, event),
-        };
+        let handler = crate::acoes::nome_do_evento(node, event, &prefix).0;
         let method = event_method(event);
         let goto = bound
             .and_then(|binding| binding.nav.as_ref())
@@ -430,7 +427,7 @@ fn prefix_map(doc: &DesignDocument) -> std::collections::BTreeMap<u64, String> {
 
 /// A mesma mapa dividindo os nomes já usados — é assim que duas telas com um
 /// botão "Entrar" saem com `entrar_on_click` e `entrar_on_click_2` distintos.
-fn prefix_map_with(
+pub(crate) fn prefix_map_with(
     doc: &DesignDocument,
     used: &mut HashSet<String>,
 ) -> std::collections::BTreeMap<u64, String> {
@@ -460,7 +457,10 @@ pub fn handler_stubs(doc: &DesignDocument) -> Vec<(String, Vec<String>)> {
 
 /// Fonte inicial de `handlers.rs` para o editor de código do IDE.
 pub fn handlers_source(doc: &DesignDocument) -> String {
-    handlers_rs(&handler_stubs(doc))
+    handlers_rs(
+        &handler_stubs(doc),
+        &origens_por_funcao(&crate::acoes::acoes(doc)),
+    )
 }
 
 /// Nome da função que atende `event` no componente: o nome vinculado via
@@ -485,7 +485,7 @@ pub fn handler_for_event(doc: &DesignDocument, id: ComponentId, event: &str) -> 
         .get(&id.0)
         .cloned()
         .unwrap_or_else(|| "widget".into());
-    Some(handler_name(&prefix, event))
+    Some(crate::acoes::nome_do_evento(node, event, &prefix).0)
 }
 
 /// Evento padrão do componente (o primeiro disparado pelo runtime) e o nome
@@ -513,18 +513,7 @@ fn collect_stubs(
         if !RUNTIME_EVENTS.contains(event) {
             continue;
         }
-        let bound = node
-            .events
-            .iter()
-            .find(|b| b.event_name == *event && matches!(b.handler, EventHandler::CallFunction(_)));
-        match bound {
-            Some(b) => {
-                if let EventHandler::CallFunction(function) = &b.handler {
-                    names.push(function.clone());
-                }
-            }
-            None => names.push(handler_name(&prefix, event)),
-        }
+        names.push(crate::acoes::nome_do_evento(node, event, &prefix).0);
     }
     if !names.is_empty() {
         stubs.push((prefix, names));
@@ -534,7 +523,7 @@ fn collect_stubs(
     }
 }
 
-fn unique_snake(raw: &str, used: &mut HashSet<String>) -> String {
+pub(crate) fn unique_snake(raw: &str, used: &mut HashSet<String>) -> String {
     let mut base = snake_case(raw);
     if base.is_empty() {
         base = "widget".into();
@@ -598,7 +587,7 @@ fn deaccent(raw: &str) -> String {
         .collect()
 }
 
-fn handler_name(prefix: &str, event: &str) -> String {
+pub(crate) fn handler_name(prefix: &str, event: &str) -> String {
     format!("{prefix}_{}", snake_case(event))
 }
 
@@ -614,7 +603,7 @@ fn event_method(event: &str) -> &'static str {
     }
 }
 
-fn type_key(kind: &ComponentType) -> String {
+pub(crate) fn type_key(kind: &ComponentType) -> String {
     match kind {
         ComponentType::Custom(name) => name.clone(),
         other => format!("{other:?}"),
@@ -800,7 +789,7 @@ pub type ProjectScreen<'a> = (&'a str, &'a DesignDocument);
 /// (módulo Rust, prefixos de handler) de cada tela, únicos dentro do projeto —
 /// é isso que impede duas telas com botão "Entrar" de escrever a mesma função
 /// em `handlers.rs`.
-fn project_names(
+pub(crate) fn project_names(
     screens: &[ProjectScreen<'_>],
 ) -> Vec<(String, std::collections::BTreeMap<u64, String>)> {
     let mut usados: HashSet<String> = HashSet::new();
@@ -910,7 +899,10 @@ pub fn generate_project(
     });
     files.push(GeneratedFile {
         path: "src/handlers.rs".into(),
-        content: handlers_rs(&stubs),
+        content: handlers_rs(
+            &stubs,
+            &origens_por_funcao(&crate::acoes::acoes_do_projeto(screens)),
+        ),
     });
     Ok(files)
 }
@@ -1188,7 +1180,7 @@ fn dataset_expr(fonte: &aether_core::DataSource, recuo: usize) -> String {
     saida
 }
 
-fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
+fn handlers_rs(stubs: &[(String, Vec<String>)], origens: &BTreeMap<String, Vec<String>>) -> String {
     let mut out = String::new();
     out.push_str("//! Handlers da tela — este arquivo é seu.\n");
     out.push_str("//! O Aether IDE acrescenta novos stubs no final, mas nunca reescreve\n");
@@ -1198,18 +1190,42 @@ fn handlers_rs(stubs: &[(String, Vec<String>)]) -> String {
     for (_, names) in stubs {
         for name in names {
             if escritas.insert(name.as_str()) {
-                out.push_str(&stub_fn(name));
+                out.push_str(&stub_fn(name, quem_chama(origens, name)));
             }
         }
     }
     out
 }
 
-fn stub_fn(name: &str) -> String {
-    format!(
-        "\npub fn {name}(app: &mut App) {{\n    app.message({});\n}}\n",
-        rust_string(name)
-    )
+/// Quem chama cada função, dito nas palavras do desenho: `Pedido · Salvar [onClick]`.
+/// Vem do índice de ações, então o cabeçalho e o `ui.rs` não podem discordar — é o mesmo
+/// mapa que decide o nome da chamada.
+fn origens_por_funcao(acoes: &[crate::acoes::Acao]) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for acao in acoes {
+        let linha = acao.origem();
+        let entry = out.entry(acao.funcao.clone()).or_default();
+        if !entry.contains(&linha) {
+            entry.push(linha);
+        }
+    }
+    out
+}
+
+/// O cabeçalho de um nome: quem no desenho o chama, ou nada quando ninguém declarou.
+fn quem_chama<'a>(origens: &'a BTreeMap<String, Vec<String>>, nome: &str) -> &'a [String] {
+    origens.get(nome).map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Stub do IDE, com a linha de quem chama em cima. É a resposta de "como cheguei aqui"
+/// dentro do próprio arquivo — `acoes::funcao_nova` escreve a mesma forma.
+fn stub_fn(name: &str, quem: &[String]) -> String {
+    let mut out = String::from("\n");
+    for origem in quem {
+        out.push_str(&format!("/// chamado por: {origem}\n"));
+    }
+    out.push_str(&crate::acoes::stub_fn_de(name));
+    out
 }
 
 /// Mescla o `handlers.rs` existente com os stubs exigidos pelo design atual:
@@ -1219,11 +1235,12 @@ pub fn merge_handlers(existing: &str, doc: &DesignDocument) -> String {
     if !out.ends_with('\n') {
         out.push('\n');
     }
+    let origens = origens_por_funcao(&crate::acoes::acoes(doc));
     for (_, names) in handler_stubs(doc) {
         for name in names {
             let marker = format!("fn {name}(");
             if !out.contains(&marker) {
-                out.push_str(&stub_fn(&name));
+                out.push_str(&stub_fn(&name, quem_chama(&origens, &name)));
             }
         }
     }
@@ -1232,7 +1249,10 @@ pub fn merge_handlers(existing: &str, doc: &DesignDocument) -> String {
 
 /// `handlers.rs` de um app multi-tela que ainda não existe: os stubs do projeto.
 pub fn project_handlers_source(screens: &[ProjectScreen<'_>]) -> String {
-    handlers_rs(&project_handler_stubs(screens))
+    handlers_rs(
+        &project_handler_stubs(screens),
+        &origens_por_funcao(&crate::acoes::acoes_do_projeto(screens)),
+    )
 }
 
 /// Como [`merge_handlers`], mas para o `handlers.rs` de um app multi-tela: a
@@ -1242,6 +1262,7 @@ pub fn merge_handlers_project(existing: &str, screens: &[ProjectScreen<'_>]) -> 
     if !out.ends_with('\n') {
         out.push('\n');
     }
+    let origens = origens_por_funcao(&crate::acoes::acoes_do_projeto(screens));
     let mut vistas: HashSet<String> = HashSet::new();
     for (_, names) in project_handler_stubs(screens) {
         for name in names {
@@ -1250,7 +1271,7 @@ pub fn merge_handlers_project(existing: &str, screens: &[ProjectScreen<'_>]) -> 
             }
             let marker = format!("fn {name}(");
             if !out.contains(&marker) {
-                out.push_str(&stub_fn(&name));
+                out.push_str(&stub_fn(&name, quem_chama(&origens, &name)));
             }
         }
     }
@@ -1350,6 +1371,35 @@ mod tests {
             handlers.matches("pub fn salvar(app: &mut App)").count(),
             1,
             "botões na mesma função geram uma função só: {handlers}"
+        );
+    }
+
+    #[test]
+    fn o_stub_gerado_diz_quem_o_chama() {
+        let mut doc = DesignDocument::new("Tela");
+        for nome in ["Um", "Dois"] {
+            let mut button = ComponentNode::new(ComponentType::Button).with_name(nome);
+            button.events.push(EventBinding {
+                source: button.id,
+                event_name: "onClick".into(),
+                handler: EventHandler::CallFunction("salvar".into()),
+                nav: None,
+                cursor: None,
+            });
+            doc.root.children.push(button);
+        }
+        let handlers = handlers_source(&doc);
+        assert!(
+            handlers.contains(
+                "/// chamado por: Tela · Um [onClick]\n/// chamado por: Tela · Dois [onClick]\npub fn salvar(app: &mut App) {"
+            ),
+            "o arquivo responde \"como cheguei aqui\": {handlers}"
+        );
+        let mergeado = merge_handlers("pub fn outra(app: &mut App) {}\n", &doc);
+        assert!(
+            mergeado
+                .contains("/// chamado por: Tela · Um [onClick]\n/// chamado por: Tela · Dois [onClick]\npub fn salvar(app: &mut App) {"),
+            "o merge acrescenta o mesmo cabeçalho: {mergeado}"
         );
     }
 
@@ -2483,7 +2533,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
     #[test]
     fn merge_handlers_preserves_user_code_and_avoids_duplicates() {
         let doc = sample_doc();
-        let initial = handlers_rs(&handler_stubs(&doc));
+        let initial = handlers_rs(&handler_stubs(&doc), &BTreeMap::new());
         let user_edited = initial.replace(
             "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"botao_1_on_click\");\n}",
             "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"olá, usuário!\");\n}",
