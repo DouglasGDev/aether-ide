@@ -2281,6 +2281,165 @@ binário de 32 bits —, o **Padding** do layout no inspetor, a `Switch` que fal
 peças, o `DELETE` guiado pelo inspetor para o autor apagar a linha da API sem abrir a origem,
 e a conferência nativa com NVDA/讲述人, que continua devendo desde as fases 30 a 42.
 
+### Fase 43 — O buscador de ações: um dono só para cada nome
+
+A fase não saiu da lista acima: saiu de quem usa o app.
+
+**O que era.** *"as ações não consigo identificar como chegou naquilo... tem que ter um buscador
+e um criador de funções... tá bem torto na parte de código"*. No repositório a reclamação tinha
+endereço. A conta do nome estava escrita à mão em três lugares do gerador que não se falavam —
+`write_events` decidia a chamada no `ui.rs`, `handler_for_event` recalculava para o editor abrir
+a função certa, `collect_stubs` decidia o que ia para `handlers.rs` — e o inspetor tinha uma
+**quarta** conta própria (`handler_name` chamado direto na aba Eventos), que mostrava ao autor um
+nome que o gerador podia não escrever. Juntado com as outras tortas: renomear o botão "Salvar" no
+inspetor soltava em silêncio um corpo escrito atrás de `salvar_on_click`; um vínculo `RustCode`
+do modelo antigo ocupava uma linha de ação que nunca rodaria e ninguém dizia isso; as funções
+entravam no `handlers.rs` sem dizer quem as chama; e para saber "o que este botão faz" era
+preciso abrir o código e caçar texto. Não havia índice, busca nem criador.
+
+**O que foi feito.**
+
+1. `crates/aether-codegen/src/acoes.rs` (~930 linhas) é o **dono do nome**:
+   `nome_do_evento(node, evento, prefix) -> (funcao, batizada, codigo_solto)`. `write_events`,
+   `handler_for_event` e `collect_stubs` agora chamam só essa função — a conta foi tirada dos três
+   lugares e as três variantes do vínculo (`CallFunction` batiza, `RustCode` devolve o nome
+   derivado **mais** o texto solto, `SetProperty`/sem vínculo derivam) moram numa `match` só.
+   O mesmo módulo anda a árvore com o **mesmo** mapa da geração: `acoes(doc)` usa
+   `prefix_map_with`, então duas telas com botão "Entrar" continuam saindo como
+   `entrar_on_click` e `entrar_on_click_2` no índice e no `ui.rs` (`duas_telas_com_o_mesmo_botao_tem_funcoes_diferentes_no_indice`), e
+   `acoes_do_projeto` faz o cruzamento multi-tela com `project_names`. Evento fora de
+   `RUNTIME_EVENTS` não entra; vínculo sem nada atrás — `!batizada && codigo_solto.is_none() &&
+   nav.is_none() && cursor.is_none()` — também não, porque é o `SetProperty` que a geração
+   descarta (`botao_sem_vinculo_nao_e_acao_declarada`).
+2. `Acao::origem()` é `Pedido · Salvar [onClick]` e `Acao::resumo()` é a ordem em que roda —
+   `→ salvar_pedido · fonte itens: próximo · vai para Cardapio (trocar)`. As duas frases são a
+   moeda do resto do app: o índice, a busca, o cabeçalho do stub e a auditoria falam com elas.
+   `Acao::defeito(no_arquivo, corpo_escrito)` confessa a torta em três tons: código solto →
+   *"nada roda: o vínculo é código solto e a geração só chama nome de função"*; batizada sem
+   função no arquivo → *"a função batizada não existe no handlers.rs"*; derivada **só quando há
+   corpo escrito** → *"nome derivado do componente: renomear ou colar deixa esta função órfã"*.
+   Perder um stub vazio ao renomear não custa nada ao autor; perder um corpo escrito custa — é
+   por isso que a derivada muda de veredito conforme o arquivo.
+3. A outra metade do cruzamento lê o arquivo: `funcoes_do_arquivo(fonte)` devolve nome, linha e
+   se o corpo ainda é placeholder, com `saldo_de_chaves` contando chaves **fora** de string e de
+   comentário — `"{ }"` dentro de um `app.message` não fecha função nenhuma
+   (`le_funcao_com_chave_dentro_de_texto_sem_fechar_antes_da_hora`,
+   `comentario_e_aspa_simples_nao_confundem_a_conta`) — e `corpo_e_placeholder` chama de stub o corpo que só tem
+   linha em branco, `//`, `app.message(…)` e `}` (`corpo_escrito_deixa_de_ser_stub`). Dali sai o
+   `Indice`, com `sem_funcao`, `orfas`, `stubs` e `nao_rodam`, mais `estado`, `defeito`,
+   `linha_de`, `quem_chama` e `contagem()` — os três números do cabeçalho: ações, batizadas, tortas.
+4. **Escrever só quando o autor manda.** `congelar_nomes(doc, fonte)` devolve os amarres que
+   valem a pena: um nome derivado cujo corpo já foi escrito vira `CallFunction(nome)` — o corpo
+   ganha nome antes de o nome derivado desaparecer (`congelar_vira_callfunction_so_a_funcao_com_corpo`).
+   `codigo_solto_nao_e_congelado_em_silencio` garante que um texto solto nunca é tratado como
+   função por engano. `renomear_no_arquivo` recusa antes de tocar em qualquer coisa —
+   *"a função precisa de um nome"*, *"nome de função Rust é «{alvo}» — «{para}» tem acento,
+   espaço ou maiúscula"*, *"não há função «{de}» no handlers.rs"*, *"já existe uma função
+   «{alvo}» no handlers.rs"*, *"«{de}» aparece {n} vezes no arquivo — renomeie uma por uma"* —
+   e troca só a declaração, nunca o corpo. `sugestao(componente, evento, tomadas)`
+   usa o mesmo `unique_snake` da geração, então o nome sugerido nunca colide com um tomado
+   (`sugestao_de_nome_evita_tomadas_e_sai_identificador_valido`).
+5. `handlers.rs` passou a responder *"como cheguei aqui"* sozinho: `generate`, `handlers_source`,
+   `generate_project` e os dois `merge_handlers` recebem `origens_por_funcao(&acoes(…))` e escrevem
+   `/// chamado por: Tela · Um [onClick]` em cima de cada stub novo — e o
+   `o_stub_gerado_diz_quem_o_chama` exige a mesma linha depois do merge, que é onde o corpo do
+   autor é preservado. A origem vem do índice, então o cabeçalho não pode discordar da chamada.
+6. A janela **"Ações do app"** (`crates/aether-ide/src/panels/acoes.rs`, ~1371 linhas), aberta pelo
+   menu Projeto, pela barra de atalhos do designer e por um botão da aba Eventos do inspetor. Em cima: os três chips
+   (`N ações`, `N batizadas`, e `N ações tortas` só quando há torta, com a dica *"nada roda, ou o
+   corpo escrito está fora do caminho"*). Uma busca só — `bate` atravessa `origem()`, `resumo()`
+   e o defeito de uma vez — mais o recorte `todas / tortas / batizadas / derivadas`. O corpo
+   agrupa por tela, e cada linha diz `!`/`●`/`○` na cor do tom, a origem, o resumo monoespaçado
+   (ACENTO quando é batizada) e a chip `torta` cujo hover é a frase do defeito. À direita, a
+   ação disponível depende do estado da linha: `virar função` (código solto, levando o corpo no
+   formulário *"Criar com o código"*), `criar {função}` (batizada ausente no arquivo,
+   *"Criar e amarrar"*), `gerar stub`, `renomear`/`batizar`, `no código`, `ir à tela`,
+   `no desenho` — o último porque *o componente é quem segura o vínculo*. Embaixo, o lado do
+   arquivo: `Funções do handlers.rs` com `linha:nome`, quem chama, as chips `stub` e `órfã`, e o
+   mesmo renomeador (`Renomear e repontar`). A leitura do arquivo é throttled por quadro
+   (`acoes_refresh = quadro + 24`) para não abrir o disco a cada `on_page`, e `Reler o índice`
+   força na hora.
+7. **Renomear nunca solta um corpo.** `acoes_renomear` troca a declaração no arquivo e
+   `reponte_funcao` reescreve todo `CallFunction` antigo em **todas** as telas do projeto
+   (`renomeia_vinculos`), tudo dentro do histórico — desfazer desfaz os dois lados. No inspetor,
+   `aplica_inspetor` detecta `atual.name != node.name` e chama
+   `fixar_nomes_no_rascunho(&mut node)` **antes** de `congelar_acoes()`. Isso é o bug real que o
+   `renomear_no_inspetor_fixa_o_nome_antes_de_trocar_a_etiqueta` pegou no primeiro
+   `cargo test`: congelar escrevia no documento e o rascunho pré-congelamento era reaplicado por
+   cima, deixando `SetProperty(ComponentId(22), "text", String("x"))` no lugar do
+   `CallFunction` recém-batizado. Botão vazio não ganha vínculo inventado
+   (`renomear_um_botao_vazio_nao_inventa_vinculo`), tela guardada amarra no histórico dela e não
+   no disco (`tela_guardada_amarra_no_historico_dela_e_a_de_disco_nao`).
+8. A quarta conta foi desligada sem dar ao inspetor um segundo dono: `eventos_nominados(doc)`
+   devolve `EventoNominado { id, evento, funcao, batizada, mudo }` para **todo** evento do
+   runtime do componente, inclusive o que ninguém amarrou — o nome derivado existe antes de
+   existir vínculo (`o_inspetor_recebe_nome_ate_de_evento_sem_vinculo`) — e `mudo` marca o
+   `SetProperty` que não viaja nem mexe em cursor. O IDE faz a ponte com
+   `panels::acoes::nomes_para_inspetor` (`aether-inspector` continua sem depender de
+   `aether-codegen`), e `origem_do_handler` pinta o nome na cor da origem: batizada em ACENTO
+   (*"nome batizado por você: renomear o componente não mexe nele"*), derivada em MUTED (*"nome
+   derivado do componente e do evento: renomear ou colar muda este nome"*), código solto em
+   `panel::BAD` (*"código solto do modelo antigo não roda: vire função na janela Ações do app"*)
+   e, no vínculo mudo, a honesta **"nenhuma função"** (*"este vínculo só ajusta o desenho —
+   nenhum código roda nele"*). A lista de eventos disponíveis mostra o nome que o `ui.rs` vai
+   escrever, o aviso de evento derivado aparece no hover, e `Buscar ações deste componente` abre a
+   janela com a busca já escrita. `indice_e_inspetor_nao_discordam_do_ui_rs` fecha a conta: cada
+   linha do índice está no inspetor com o mesmo nome e aparece como `crate::handlers::{funcao}`
+   no `ui_source` gerado.
+9. A auditoria ganhou as duas confissões que faltavam — `acao-codigo-solto`
+   (*"«{código}» não roda — crie a função e aponte o vínculo para ela"*) e
+   `acao-propriedade-fora-do-runtime` (*"o runtime não aplica escrita de propriedade: nada
+   acontece — faça isso na função"*), ambas `Gravidade::Aviso` para continuar gerando
+   (`codigo_solto_confessa_que_nao_roda`, `escrever_propriedade_viva_tambem_confessa`) — e o
+   rótulo de destino saiu de `auditoria.rs` e virou dono único em `NavTarget`: `rotulo()`
+   (`Cardapio (trocar)`), `resumo()` (`vai para Cardapio (trocar)`) e `modo_rotulo()` para o
+   seletor do inspetor. Auditoria, índice de ações e painel de navegação copiam daqui; a
+   duplicata PT-BR que existia em `rotulo_do_nav` morreu.
+
+**O que doeu.** O teste acusou vermelho várias vezes antes de a fase fechar e, fora o item 7 —
+que era produto errado —, todas as outras eram expectativa errada sobre o que o gerador escreve.
+São essas as que valiam o tempo de brigar com o assert. O primeiro
+`app.message("…")` no fixture não é corpo escrito: `corpo_e_placeholder` o conta como
+placeholder, então `defeito()` devolve `None` e `congelar_nomes` pula a linha; o fixture virou
+`app.pede_confirmacao();`. O `ui.rs` escreve `.on_click(crate::handlers::nome)` **sem parênteses**
+quando o vínculo não tem destino nem cursor e só escreve a closure com `(app);` quando tem — as
+duas formas contêm `crate::handlers::nome`, e é nessa âncora que o índice jura concordar com a
+geração. Dentro do closure `ui.push_id` do inspetor, `draft` segura `&mut self.draft`, então
+qualquer método `&self` é E0502: o `nomes` da linha é um `Vec` filtrado e clonado, não um
+`self.nomes_com_este_id()`. No egui headless o primeiro `ctx.run` não pinta nada — os testes novos
+esquentam com `let _ = pintar(...)` antes de assertar texto, e a linha da janela é pintada como
+`"→ salvar_pedido"`, não `"salvar_pedido"`. E o Container raiz "Raiz" **também** tem uma
+linha de `onClick`: procurar por `evento == "onClick"` acha a raiz antes do botão, então as
+buscas vão por par `(id, evento)`. Clippy pediu `std::slice::from_ref` no lugar de dois
+`.clone()` virando slice, e `if ui.button(…).clicked() && let Some(form) = …` em vez de dois `if`.
+
+**As suítes.** aether-codegen **58** (+21: 20 em `acoes::testes` e
+`o_stub_gerado_diz_quem_o_chama`), core **181** (+2), IDE **93** (+11, `panels::acoes::testes`),
+inspector **15** (+1), data 58, designer 21, runtime 153, widgets 15 — **594 passes**, 0 falhas
+(eram 559), mais o contrato `--ignored` de 2 desenhos que continuam passando pela sonda e os
+dois apps gerados compilando. Quatro mutantes cortados por teste nomeado: trocar `!f.stub` por
+`true` em `estado`, inverter a guarda `corpo_escrito` em `defeito`, sumir com o filtro de
+`nav.is_none() && cursor.is_none()` em `congelar` e ler `self.nomes` sem filtrar por id.
+Nenhum teste teclou no sistema operacional, abriu janela do autor ou escreveu em
+`examples/loja/dados/loja.db` — o md5 do banco é o mesmo da Fase 42.
+
+**Nível de risco: baixo, e o risco é mexer na autoridade de um nome.** Nada de novo toca disco
+fora do `handlers.rs` que o IDE já escrevia com permissão, nada conecta em banco nem endpoint. O
+que baixa: o nome é uma conta só, lida por gerador, índice, inspetor e stub; o renomeador recusa
+antes de tocar e reponta dentro do histórico; o freeze acontece no rascunho antes da transação.
+O que sobe: `congelar_nomes` escreve `CallFunction` num documento que o autor não pediu para
+mudar — por isso só faz isso em nome com corpo escrito, e por isso o `desfazer` precisa continuar
+cobrindo o passo; e `funcoes_do_arquivo` é parser de raiz balanceada, não o rustc — um corpo com
+`#[cfg]`, `macro_rules!` ou `impl` na frente do `fn` ainda é lido como função do arquivo, o que é
+conservador na direção certa (marca como existente, não inventa órfã).
+
+**Fica para a Fase 44:** empacotamento mobile (Android/iOS), `onLongPress` no desktop — que hoje
+não entra no índice porque não entra no `ui.rs`, e é assim que deve continuar até virar runtime —,
+o helper de 32 bits para o IDE de 64 bits alcançar drivers de 32 bits, o **Padding** do layout no
+inspetor, a `Switch` que falta na paleta de peças, o `DELETE` guiado pelo inspetor, buscar dentro
+do corpo das funções (o índice de hoje busca nome e origem, não o texto do `handlers.rs`), e a
+conferência nativa com NVDA/讲述人, que continua devendo desde as fases 30 a 43.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

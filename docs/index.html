@@ -823,7 +823,7 @@
       </p>
       <div class="grupos">
         <div class="grupo">
-          <h3>Designer <span class="contagem">9</span></h3>
+          <h3>Designer <span class="contagem">11</span></h3>
           <ul>
             <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
             <li>Canvas, palette, seleção, preview, snap, réguas e zoom</li>
@@ -834,6 +834,8 @@
             <li>Opções do IDE persistidas entre sessões</li>
             <li><strong>Acessibilidade na prancheta</strong>: os números do Tab saem da conta do documento — o apagado sai da contagem —, o selo diz <em>quem é</em> no hover e a mesma árvore vai para o leitor de tela do IDE</li>
             <li><strong>Layout escrito no inspetor</strong>: as alças de distribuição (<strong>Distribui</strong>, <strong>Alinha</strong>, <strong>Espaço</strong>, <strong>Margem</strong>, <strong>Cresce</strong>, os tetos de largura e altura) e o <strong>TabOrder</strong> do Delphi — <em>numerar</em> põe a casa em que a peça foi desenhada, o campo troca o número, <em>auto</em> apaga a autoria — tudo sem abrir o <code>.aether</code></li>
+            <li><strong>Buscador de ações</strong> — a janela <em>Ações do app</em> diz que função cada evento chama, em que linha do <code>handlers.rs</code> ela está e o que está torto nela, com <strong>criar</strong>, <strong>virar função</strong>, <strong>batizar</strong> e <strong>renomear</strong> repontando os vínculos de todas as telas</li>
+            <li>A aba <strong>Eventos</strong> mostra o nome que o <code>ui.rs</code> vai escrever, na cor de onde ele veio: batizado por você, derivado do botão, código solto que <em>não roda</em> ou <strong>nenhuma função</strong> — e um clique leva ao buscador com a busca já escrita</li>
           </ul>
         </div>
         <div class="grupo">
@@ -856,7 +858,7 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Codegen <span class="contagem">6</span></h3>
+          <h3>Codegen <span class="contagem">8</span></h3>
           <ul>
             <li><code>Cargo.toml</code>, <code>main.rs</code>, <code>ui.rs</code>, <code>theme.rs</code> e <code>data.rs</code></li>
             <li>Mesclagem de <code>handlers.rs</code> — o gerador completa, nunca apaga</li>
@@ -864,6 +866,8 @@
             <li>Geração determinística a partir do documento salvo</li>
             <li><code>.tab_order(n)</code> só em quem numerou: um desenho de antes gera o mesmo <code>ui.rs</code>, linha por linha</li>
             <li><code>crate::data::enviar_&lt;fonte&gt;(app)</code> para quem declarou operação: o handler chama e decide o que fazer com o resumo que volta</li>
+            <li><strong>Um dono só para o nome da função</strong>: <code>aether-codegen/src/acoes.rs</code> responde o que o <code>ui.rs</code> chama e gerador, índice, inspetor e stub leem todos dali — renomear o botão não escreve mais um nome que o código não usa</li>
+            <li>Cada função nova nasce dizendo <code>/// chamado por: Tela · Salvar [onClick]</code> — o <code>handlers.rs</code> responde <em>como cheguei aqui</em>, na geração e no merge que preserva o seu corpo</li>
           </ul>
         </div>
         <div class="grupo">
@@ -925,7 +929,7 @@
         <li><strong>Estilize sem CSS</strong> com classes utilitárias e autocomplete; edite os tokens do projeto em Ferramentas → Tema…</li>
         <li><strong>Várias telas num app</strong>: o botão + na aba de telas cria um form limpo herdando o tamanho da prancheta.</li>
         <li><strong>Diga para onde a ação vai</strong>: na aba Eventos, o botão ir… escolhe Abrir, Empilhar ou Voltar — o vínculo mora no evento.</li>
-        <li><strong>Duplo clique</strong> num componente ou num evento abre <code>handlers.rs</code> já na função do evento.</li>
+        <li><strong>Duplo clique</strong> num componente ou num evento abre <code>handlers.rs</code> já na função do evento; a janela <em>Ações do app</em> busca, cria e renomeia as funções do projeto inteiro.</li>
         <li><kbd>Ctrl</kbd>+<kbd>G</kbd> gera o projeto Rust ao lado do arquivo salvo; num projeto multi-tela sai um módulo por tela.</li>
         <li><kbd>F5</kbd> gera e abre o app no runtime nativo num console próprio — estilo F9 do Delphi.</li>
       </ol>
@@ -947,8 +951,8 @@
             <tr><td>aether-inspector</td><td>Editores de propriedade, estilo (classes) e eventos</td></tr>
             <tr><td>aether-widgets</td><td>Catálogo, defaults tipados, tema/ícones compartilhados e o vocabulário de UI que toda superfície do IDE usa</td></tr>
             <tr><td>aether-ide</td><td>Janela, arquivos, editor de Tema, biblioteca de estilos e o relatório de validação do app</td></tr>
-            <tr><td>aether-data</td><td>Abre os conectores declarados na fonte: CSV, SQLite somente leitura e REST/JSON virando a mesma <code>DataSource</code></td></tr>
-            <tr><td>aether-codegen</td><td>Geração de <code>ui.rs</code>, <code>main.rs</code>, <code>theme.rs</code>, <code>data.rs</code>, <code>Cargo.toml</code> e mesclagem de <code>handlers.rs</code></td></tr>
+            <tr><td>aether-data</td><td>Abre os conectores declarados na fonte: CSV, SQLite, ODBC do Windows e REST/JSON virando a mesma <code>DataSource</code> — e escreve de volta: reconciliação por tabela no SQLite e pelo catálogo do driver no ODBC, e a linha mandada pela operação declarada no manifesto</td></tr>
+            <tr><td>aether-codegen</td><td>Geração de <code>ui.rs</code>, <code>main.rs</code>, <code>theme.rs</code>, <code>data.rs</code>, <code>Cargo.toml</code> e mesclagem de <code>handlers.rs</code> — e <code>acoes.rs</code>, o dono do nome de cada handler e do índice que cruza desenho com arquivo</td></tr>
             <tr><td>aether-runtime</td><td>Execução desktop nativa das telas geradas, a ponte desenho→runtime, a sonda sem janela e o validador de ações</td></tr>
           </tbody>
         </table>
