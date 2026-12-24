@@ -47,6 +47,9 @@ impl AetherIde {
         self.data_adding_col = false;
         self.data_renaming = false;
         self.data_creating = false;
+        // A prévia de escrita é de uma linha e de uma operação: mexeu no esquema ou na fonte,
+        // ela descreve um pedido que não existe mais.
+        self.confirm_escrita = None;
     }
 
     /// Bater numa fonte da lista troca o inspetor inteiro: o campo de origem, a coluna
@@ -63,6 +66,12 @@ impl AetherIde {
             .and_then(|fonte| fonte.origem.clone())
             .unwrap_or_default();
         self.data_origem_de = nome.to_string();
+        self.data_operacao = self
+            .project
+            .fonte(nome)
+            .and_then(|fonte| fonte.escrita.clone())
+            .unwrap_or_default();
+        self.data_operacao_de = nome.to_string();
         self.data_feed = None;
         self.fechar_edicoes_de_fonte();
     }
@@ -300,6 +309,141 @@ impl AetherIde {
         };
         self.data_origem = gravar;
         self.data_feed = Some((true, aviso));
+    }
+
+    /// Grava a operação de escrita da fonte: verbo + endereço, um texto só como a origem.
+    /// No manifesto entra a forma canônica — verbo em caixa alta — porque `put` e `PUT`
+    /// gravando diferente seria ruído no arquivo versionado.
+    pub(crate) fn ligar_operacao(&mut self, nome: &str, texto: &str) {
+        let bruto = texto.trim().to_string();
+        let operacao = match aether_core::Operacao::analisar(&bruto) {
+            Ok(operacao) => operacao,
+            Err(erro) => {
+                self.data_feed = Some((false, erro.to_string()));
+                return;
+            }
+        };
+        let Some(fonte) = self.project.fonte(nome) else {
+            self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
+            return;
+        };
+        // A origem é a dona do acesso: foi ela que o autor abasteceu de `%VAR%`, então uma
+        // operação que sai dela levaria o cabeçalho para um servidor não escolhido.
+        if let Some(erro) = conferir_operacao(fonte, operacao.as_ref()) {
+            self.data_feed = Some((false, erro));
+            return;
+        }
+        let gravar = operacao.map(|op| op.escrever()).unwrap_or_default();
+        self.touch_fontes();
+        if let Some(alvo) = self.project.fonte_mut(nome) {
+            alvo.escrita = (!gravar.is_empty()).then(|| gravar.clone());
+        }
+        self.data_operacao = gravar.clone();
+        self.data_feed = Some((
+            true,
+            if gravar.is_empty() {
+                format!(
+                    "{nome}: volta a ser só de leitura — \"gravar na origem\" reescreve o arquivo"
+                )
+            } else {
+                format!("{nome}: escreve linha por linha em {gravar} — o botão da linha manda")
+            },
+        ));
+    }
+
+    /// A operação declarada sobre uma origem REST viva: é o que acende o botão da linha. \
+    /// Nota de exibição no lugar do conector não conta — sem endereço não há para onde mandar.
+    pub(crate) fn escrita_pronta(&self, nome: &str) -> Option<(aether_core::Operacao, String)> {
+        let fonte = self.project.fonte(nome)?;
+        let operacao = fonte.operacao().ok().flatten()?;
+        let origem = fonte.origem.clone()?;
+        matches!(
+            aether_core::Conector::analisar(&origem).ok().flatten(),
+            Some(aether_core::Conector::Http { .. })
+        )
+        .then(|| (operacao, origem))
+    }
+
+    /// O que a linha mandaria, montado sem tocar na rede. A prévia é o ensaio do aperto: ver o
+    /// `{id}` preenchido e o corpo sem as células vazias antes de apertar "Mandar".
+    pub(crate) fn preparar_escrita(&mut self, nome: &str, linha: usize) {
+        let Some((operacao, origem)) = self.escrita_pronta(nome) else {
+            self.data_feed = Some((
+                false,
+                format!("{nome}: ligue a origem REST e declare a operação antes de mandar"),
+            ));
+            return;
+        };
+        let Some(registro) = self
+            .project
+            .fonte(nome)
+            .filter(|fonte| linha < fonte.linhas.len())
+            .map(|fonte| fonte.registro(linha))
+        else {
+            self.data_feed = Some((
+                false,
+                format!("{nome}: a linha {} não existe mais", linha + 1),
+            ));
+            return;
+        };
+        match aether_data::prever(&operacao, &origem, &registro) {
+            Err(erro) => self.data_feed = Some((false, erro)),
+            Ok(previa) => {
+                self.confirm_escrita = Some(Escrita {
+                    fonte: nome.to_string(),
+                    linha,
+                    origem,
+                    operacao: operacao.escrever(),
+                    previa,
+                });
+            }
+        }
+    }
+
+    /// O aperto no "Mandar" da confirmação. A linha é relida na hora: entre ver a prévia e
+    /// apertar, o autor pode ter corrigido uma célula, e o que sai é o que estiver declarado.
+    pub(crate) fn mandar_escrita(&mut self) {
+        let Some(Escrita {
+            fonte,
+            linha,
+            origem,
+            operacao,
+            ..
+        }) = self.confirm_escrita.take()
+        else {
+            return;
+        };
+        let declarada = match aether_core::Operacao::analisar(&operacao) {
+            Ok(declarada) => declarada,
+            Err(erro) => {
+                self.data_feed = Some((false, erro.to_string()));
+                return;
+            }
+        };
+        let Some(operacao) = declarada else {
+            self.message = format!("{fonte}: a operação saiu do manifesto — nada foi mandado");
+            return;
+        };
+        let Some(registro) = self
+            .project
+            .fonte(&fonte)
+            .filter(|f| linha < f.linhas.len())
+            .map(|f| f.registro(linha))
+        else {
+            self.data_feed = Some((
+                false,
+                format!("{fonte}: a linha {} não existe mais", linha + 1),
+            ));
+            return;
+        };
+        match aether_data::enviar(&operacao, &origem, &registro) {
+            Err(erro) => self.data_feed = Some((false, erro)),
+            Ok(envio) => {
+                let resumo = envio.resumo();
+                self.data_feed = Some((true, resumo.clone()));
+                self.message = format!("{fonte}: {resumo}");
+            }
+        }
     }
 
     /// Por que a origem pode não abrir agora, em uma frase: o arquivo sumiu do disco
@@ -668,8 +812,12 @@ impl AetherIde {
             // A tabela passa pelo ensaio antes: a parte que apaga é a única que não volta.
             aether_core::Conector::Sqlite { .. } => self.ensaiar_gravacao(nome, &origem),
             aether_core::Conector::Http { .. } => {
-                self.data_feed =
-                    Some((false, "https: é GET — o Aether nunca escreve na API".into()));
+                self.data_feed = Some((
+                    false,
+                    "a origem REST recebe a linha pelo botão \"mandar\", com a operação declarada \
+                     em \"operação de escrita\" — esta grade não vira uma fila de POSTs"
+                        .into(),
+                ));
             }
             aether_core::Conector::Odbc { .. } => {
                 self.data_feed = Some((
@@ -947,7 +1095,23 @@ impl AetherIde {
                 .and_then(|nome| self.project.fonte(nome))
                 .and_then(|fonte| fonte.origem.clone())
                 .unwrap_or_default();
+            self.data_operacao_de = self.data_origem_de.clone();
+            self.data_operacao = selecionada
+                .as_ref()
+                .and_then(|nome| self.project.fonte(nome))
+                .and_then(|fonte| fonte.escrita.clone())
+                .unwrap_or_default();
             self.data_feed = None;
+        }
+        // A operação é o outro texto da mesma fonte: criar, renomear ou excluir troca a
+        // seleção sem passar por `escolher_fonte`, e o rascunho não pode acompanhar.
+        if self.data_operacao_de != selecionada.as_deref().unwrap_or_default() {
+            self.data_operacao_de = selecionada.clone().unwrap_or_default();
+            self.data_operacao = selecionada
+                .as_ref()
+                .and_then(|nome| self.project.fonte(nome))
+                .and_then(|fonte| fonte.escrita.clone())
+                .unwrap_or_default();
         }
         let resumo = selecionada
             .as_ref()
@@ -1298,6 +1462,11 @@ impl AetherIde {
                                 .fonte(&nome_sel)
                                 .and_then(|fonte| fonte.origem.clone())
                             {
+                                let declarada = self
+                                    .project
+                                    .fonte(&nome_sel)
+                                    .and_then(|fonte| fonte.escrita.clone())
+                                    .is_some();
                                 let (ligado, dica) = match aether_core::Conector::analisar(&origem)
                                     .ok()
                                     .flatten()
@@ -1325,8 +1494,14 @@ impl AetherIde {
                                     ),
                                     Some(aether_core::Conector::Http { .. }) => (
                                         false,
-                                        "Só o CSV e a tabela SQLite recebem escrita: o REST é GET \
-                                         e o Aether não adivinha a semântica de escrita de uma API.",
+                                        if declarada {
+                                            "A volta para a API é linha por linha: abra a linha e \
+                                             aperte \"mandar\". Este botão reescreve arquivos, não \
+                                             chama servidores."
+                                        } else {
+                                            "O REST é GET: declare a operação de escrita logo \
+                                             abaixo e mande a linha pelo botão dela."
+                                        },
                                     ),
                                     Some(aether_core::Conector::Odbc { .. }) => (
                                         false,
@@ -1349,6 +1524,99 @@ impl AetherIde {
                                 });
                             }
                         });
+                        // A volta em REST mora aqui embaixo porque o endereço é uma escolha do
+                        // autor, não adivinhação do IDE: verbo e caminho escritos no manifesto.
+                        // Só aparece em origem REST — campo morto nas fontes de arquivo polui.
+                        let rest = self
+                            .project
+                            .fonte(&nome_sel)
+                            .and_then(|fonte| fonte.origem.clone())
+                            .is_some_and(|origem| {
+                                matches!(
+                                    aether_core::Conector::analisar(&origem).ok().flatten(),
+                                    Some(aether_core::Conector::Http { .. })
+                                )
+                            });
+                        if rest {
+                            panel::section(
+                                ui,
+                                "operação de escrita",
+                                Some(
+                                    "PUT https://api/acme/pedidos/{id} — um registro por aperto, \
+                                     como o Post do TDataSource. {campo} é coluna da fonte e vai \
+                                     preenchido no endereço; o corpo é a linha sem as células \
+                                     vazias. DELETE não manda corpo. Vazio deixa a fonte só de \
+                                     leitura. A operação tem que ficar na mesma casa da origem: \
+                                     o acesso declarado nela nunca sai para outro servidor.",
+                                ),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let campo = ui.add(
+                                    egui::TextEdit::singleline(&mut self.data_operacao)
+                                        .desired_width(340.0)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("PATCH https://api/acme/pedidos/{id}"),
+                                );
+                                let enter =
+                                    campo.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if enter || ui.small_button("declarar").clicked() {
+                                    let texto = self.data_operacao.clone();
+                                    self.ligar_operacao(&nome_sel, &texto);
+                                }
+                                if !self.data_operacao.trim().is_empty()
+                                    && ui
+                                        .small_button("só leitura")
+                                        .on_hover_text(
+                                            "Tira a operação do manifesto: a fonte volta a ser \
+                                             lida e nada é mandado para a API.",
+                                        )
+                                        .clicked()
+                                {
+                                    self.ligar_operacao(&nome_sel, "");
+                                }
+                            });
+                            // O retrato do que ficou declarado, com o segredo como foi escrito.
+                            if let Some((operacao, _)) = self.escrita_pronta(&nome_sel) {
+                                let colunas = operacao
+                                    .marcadores()
+                                    .into_iter()
+                                    .map(|c| format!("{{{c}}}"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                let faltando = operacao
+                                    .variaveis()
+                                    .into_iter()
+                                    .filter(|var| std::env::var_os(var).is_none())
+                                    .collect::<Vec<_>>();
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    panel::chip(ui, &operacao.escrever(), Tone::Neutral);
+                                    if !colunas.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(format!("linha entra em {colunas}"))
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    if !faltando.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "faltam no ambiente: {}",
+                                                faltando.join(", ")
+                                            ))
+                                            .size(11.0)
+                                            .color(panel::WARN),
+                                        )
+                                        .on_hover_text(
+                                            "O nome é o que falta — o valor fica no ambiente e só é \
+                                             lido na hora de mandar.",
+                                        );
+                                    }
+                                });
+                            }
+                        }
                         // O prazo só tem o que recarregar com origem: fonte sem conector é
                         // nota de exibição, e linha de controle que não faz nada polui.
                         if self
@@ -1553,6 +1821,7 @@ impl AetherIde {
                                 .as_ref()
                                 .is_some_and(|(f, idx)| f == &nome_sel && *idx < resumo.linhas);
                             let indice = edicao.filter(|(f, _)| f == &nome_sel).map(|(_, i)| i);
+                            let tem_operacao = self.escrita_pronta(&nome_sel).is_some();
                             ui.add_enabled_ui(editando, |ui| {
                                 if ui
                                     .small_button("gravar")
@@ -1574,6 +1843,21 @@ impl AetherIde {
                                     && let Some(i) = indice
                                 {
                                     self.drop_linha(&nome_sel, i);
+                                }
+                                // A volta em REST é por linha e no aperto: mandar a grade inteira
+                                // criaria a mesma linha tantas vezes quanto registros ela tem.
+                                if tem_operacao
+                                    && let Some(i) = indice
+                                    && ui
+                                        .small_button("mandar")
+                                        .on_hover_text(
+                                            "Manda a linha marcada pela operação declarada. Mostra o \
+                                             pedido antes, com o %VAR% intacto. O texto digitado e \
+                                             ainda não gravado na grade não sai.",
+                                        )
+                                        .clicked()
+                                {
+                                    self.preparar_escrita(&nome_sel, i);
                                 }
                             });
                         });
@@ -1629,6 +1913,54 @@ impl AetherIde {
             });
         self.data_window = aberto;
     }
+}
+
+/// Por que a operação não cabe nesta fonte, em uma frase — ou `None`, que é o caso de sempre:
+/// operação nenhuma declarada. É o `ligar` do painel, não o auditor do build: o autor precisa
+/// ouvir a recusa no aperto que deu, com a coluna que falta nomeada.
+fn conferir_operacao(
+    fonte: &DataSource,
+    operacao: Option<&aether_core::Operacao>,
+) -> Option<String> {
+    let operacao = operacao?;
+    let Some(origem) = fonte.origem.as_deref() else {
+        return Some(format!(
+            "ligue uma origem REST em «{}» antes de declarar a operação {}",
+            fonte.nome,
+            operacao.escrever()
+        ));
+    };
+    if !matches!(
+        aether_core::Conector::analisar(origem).ok().flatten(),
+        Some(aether_core::Conector::Http { .. })
+    ) {
+        return Some(format!(
+            "a origem «{origem}» não é REST — {} só faz sentido em endereço com verbo",
+            operacao.escrever()
+        ));
+    }
+    let faltando = operacao
+        .marcadores()
+        .into_iter()
+        .filter(|campo| fonte.field_index(campo).is_none())
+        .collect::<Vec<_>>();
+    (!faltando.is_empty()).then(|| {
+        let colunas = fonte
+            .campos
+            .iter()
+            .map(|c| c.nome.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "a operação pede {} e a fonte «{}» não tem essa coluna — as colunas são {colunas}",
+            faltando
+                .iter()
+                .map(|c| format!("{{{c}}}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            fonte.nome
+        )
+    })
 }
 
 /// O que a escrita na tabela deixou, numa frase que cabe na barra do painel. As três
@@ -2316,7 +2648,8 @@ mod tests {
             ),
             (
                 "https://api.loja/x#data.itens",
-                "https: é GET — o Aether nunca escreve na API",
+                "a origem REST recebe a linha pelo botão \"mandar\", com a operação declarada em \
+                 \"operação de escrita\" — esta grade não vira uma fila de POSTs",
             ),
             (
                 "odbc:DSN_LOJA#dbo.clientes",
@@ -2486,5 +2819,379 @@ mod tests {
             "o arquivo do autor fica como estava"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Uma porta local que ninguém escuta: o aperto falha na hora, sem sair da máquina e
+    /// sem bater em API de verdade — os testes do IDE não escrevem em servidor nenhum.
+    fn porta_livre() -> u16 {
+        let escala = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let porta = escala.local_addr().unwrap().port();
+        drop(escala);
+        porta
+    }
+
+    /// A fonte REST que o painel desenha: endereço na máquina, uma linha (`id=7`, `nome=Ana`)
+    /// e a operação declarada — vazia quando o autor ainda não declarou nada.
+    fn painel_rest(origem: &str, escrita: &str) -> AetherIde {
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_field("nome", FieldType::Texto)
+            .with_origem(origem);
+        if !escrita.is_empty() {
+            fonte = fonte.with_escrita(escrita);
+        }
+        fonte.push_bruto(&["7", "Ana"]);
+        let mut app = AetherIde {
+            project_path: "loja/loja.aetherproj".into(),
+            doc: DesignDocument::new("TelaPrincipal"),
+            project: AppProject {
+                name: "loja".into(),
+                sources: vec![fonte],
+                ..AppProject::new("loja")
+            },
+            data_window: true,
+            data_selected: Some("clientes".into()),
+            data_rename: "clientes".into(),
+            data_origem: origem.into(),
+            data_origem_de: "clientes".into(),
+            data_operacao: escrita.into(),
+            data_operacao_de: "clientes".into(),
+            ..Default::default()
+        };
+        app.editar_linha("clientes", 0);
+        app
+    }
+
+    /// Declarar no painel é o gesto do autor: entra a forma canônica, o manifesto round-tripa
+    /// com a chave, e nada de arquivo ou rede é tocado.
+    #[test]
+    fn a_operacao_declarada_fica_na_forma_canonica_do_manifesto() {
+        let origem = format!("http://127.0.0.1:{}/pedidos", porta_livre());
+        let mut app = painel_rest(&origem, "");
+
+        app.ligar_operacao("clientes", &format!(" put {origem}/{{id}} "));
+
+        let declarada = app
+            .project
+            .fonte("clientes")
+            .unwrap()
+            .escrita
+            .clone()
+            .unwrap();
+        assert_eq!(
+            declarada,
+            format!("PUT {origem}/{{id}}"),
+            "o verbo em caixa alta: put e PUT gravando diferente seria ruído no arquivo"
+        );
+        assert_eq!(
+            app.data_operacao, declarada,
+            "o campo passa a mostrar o que ficou declarado"
+        );
+        let manifesto = app.project.to_ron().unwrap();
+        assert!(manifesto.contains("escrita:"), "{manifesto}");
+        let volta = AppProject::from_ron(&manifesto).unwrap();
+        assert_eq!(
+            volta.fonte("clientes").unwrap().escrita.as_deref(),
+            Some(declarada.as_str()),
+            "o que o painel grava é o que o próximo abrir lê"
+        );
+        assert_eq!(
+            app.data_feed.map(|ok| ok.0),
+            Some(true),
+            "declarar dá certo: a barra fica verde"
+        );
+        assert!(
+            app.fontes_dirty,
+            "a operação é mudança de projeto: pede Ctrl+S"
+        );
+    }
+
+    /// Operação torta não entra no manifesto — e a recusa diz qual foi o passo errado, porque
+    /// o autor precisa saber se é a origem, a coluna ou o endereço.
+    #[test]
+    fn a_operacao_torta_recusa_e_deixa_a_fonte_como_estava() {
+        let porta = porta_livre();
+        let origem = format!("http://127.0.0.1:{porta}/pedidos");
+        let casos = [
+            (
+                format!("PUT {origem}/{{cliente}}"),
+                "não tem essa coluna",
+                "o {campo} tem que ser coluna da fonte",
+            ),
+            (
+                "PUT api.acme.test/pedidos/{id}".into(),
+                "não é um endereço",
+                "sem esquema não há para onde mandar",
+            ),
+            (
+                format!("DELETE http://127.0.0.1:{porta}/pedidos"),
+                "não diz qual registro é",
+                "DELETE sem {campo} não identifica a linha",
+            ),
+        ];
+        for (texto, recusa, motivo) in casos {
+            let mut app = painel_rest(&origem, "");
+            app.data_feed = None;
+
+            app.ligar_operacao("clientes", &texto);
+
+            let (verde, mensagem) = app
+                .data_feed
+                .clone()
+                .unwrap_or_else(|| panic!("{motivo} — {texto}"));
+            assert!(!verde, "«{texto}» não pode ser aceito: {mensagem}");
+            assert!(mensagem.contains(recusa), "{mensagem}");
+            assert_eq!(
+                app.project.fonte("clientes").unwrap().escrita,
+                None,
+                "a recusa não escreve manifesto: «{texto}»"
+            );
+        }
+        // Origem que não é REST não tem onde escrever, por mais bem-escrita que seja a operação.
+        let mut app = painel_rest("csv:clientes.csv", "");
+        app.ligar_operacao("clientes", "PUT https://api.acme.test/pedidos/{id}");
+        let (verde, mensagem) = app.data_feed.clone().unwrap();
+        assert!(!verde, "csv não recebe operação: {mensagem}");
+        assert!(mensagem.contains("não é REST"), "{mensagem}");
+        assert_eq!(app.project.fonte("clientes").unwrap().escrita, None);
+    }
+
+    /// Tirar a operação é o volta-a-só-leitura, e o manifesto tem que ficar mudo: a chave
+    /// `escrita` Some("") seria o mesmo projeto gravando duas formas diferentes.
+    #[test]
+    fn tirar_a_operacao_apaga_a_chave_do_manifesto() {
+        let origem = format!("http://127.0.0.1:{}/pedidos", porta_livre());
+        let mut app = painel_rest(&origem, &format!("PUT {origem}/{{id}}"));
+        assert!(app.project.to_ron().unwrap().contains("escrita:"));
+
+        app.ligar_operacao("clientes", "");
+
+        assert_eq!(app.project.fonte("clientes").unwrap().escrita, None);
+        assert!(
+            !app.project.to_ron().unwrap().contains("escrita"),
+            "fonte sem operação não escreve a chave"
+        );
+        assert_eq!(app.data_operacao, "");
+        assert!(app.data_feed.clone().unwrap().1.contains("só de leitura"));
+        assert!(
+            app.escrita_pronta("clientes").is_none(),
+            "sem operação não há botão de mandar"
+        );
+    }
+
+    /// A prévia é o ensaio do aperto: monta o pedido com a linha dentro e o `%VAR%` como o
+    /// autor escreveu — o valor do token nunca entra na tela do IDE.
+    #[test]
+    fn a_previa_do_painel_monta_o_pedido_sem_sair_do_lugar() {
+        let segredo = "token-que-nao-pode-aparecer";
+        unsafe { std::env::set_var("AETHER_TESTE_IDE_TOKEN", segredo) };
+        unsafe { std::env::set_var("AETHER_TESTE_IDE_CANAL", "ide") };
+        let origem = "http://127.0.0.1:9/pedidos{Authorization: Bearer %AETHER_TESTE_IDE_TOKEN%}"
+            .to_string();
+        let mut app = painel_rest(
+            &origem,
+            "PUT http://127.0.0.1:9/pedidos/{id}?canal=%AETHER_TESTE_IDE_CANAL%",
+        );
+        app.data_feed = None;
+
+        app.preparar_escrita("clientes", 0);
+
+        let escrita = app
+            .confirm_escrita
+            .clone()
+            .expect("a prévia abre a confirmação");
+        let previa = escrita.previa;
+        assert_eq!(previa.verbo, "PUT");
+        assert_eq!(
+            previa.url, "http://127.0.0.1:9/pedidos/7?canal=%AETHER_TESTE_IDE_CANAL%",
+            "a linha preenche o {{id}} e o %VAR% fica escrito como está no manifesto"
+        );
+        assert_eq!(
+            previa.corpo.as_deref(),
+            Some(r#"{"id":7,"nome":"Ana"}"#),
+            "o corpo são as colunas da fonte com o tipo delas"
+        );
+        assert_eq!(previa.cabecalhos, vec!["Authorization".to_string()]);
+        assert!(
+            !previa.url.contains(segredo)
+                && !previa.corpo.clone().unwrap_or_default().contains(segredo),
+            "segredo não entra na prévia: {previa:?}"
+        );
+        assert_eq!(
+            app.data_feed, None,
+            "ensaiar não é mandar: a barra fica calada"
+        );
+    }
+
+    /// Botão que não faz nada é linha de controle a mais: sem operação — ou com a origem
+    /// escrita como nota — o aperto não tem para onde ir e diz isso.
+    #[test]
+    fn sem_operacao_declarada_nao_ha_o_que_mandar() {
+        let origem = format!("http://127.0.0.1:{}/pedidos", porta_livre());
+        let mut app = painel_rest(&origem, "");
+        app.data_feed = None;
+
+        app.preparar_escrita("clientes", 0);
+
+        assert!(app.confirm_escrita.is_none());
+        let (verde, mensagem) = app.data_feed.unwrap();
+        assert!(
+            !verde && mensagem.contains("declare a operação"),
+            "{mensagem}"
+        );
+
+        let mut nota = painel_rest("nota do autor", "PUT http://127.0.0.1:9/pedidos/{id}");
+        nota.data_feed = None;
+        nota.preparar_escrita("clientes", 0);
+        assert!(
+            nota.confirm_escrita.is_none(),
+            "nota de exibição não é REST"
+        );
+        assert!(!nota.data_feed.unwrap().0);
+
+        // Linha que não existe mais também não abre confirmação: o índice veio da grade.
+        let mut vivo = painel_rest(
+            "http://127.0.0.1:9/pedidos",
+            "PUT http://127.0.0.1:9/pedidos/{id}",
+        );
+        vivo.data_feed = None;
+        vivo.preparar_escrita("clientes", 4);
+        assert!(vivo.confirm_escrita.is_none());
+        assert!(vivo.data_feed.unwrap().1.contains("não existe mais"));
+    }
+
+    /// O aperto no "Mandar" consome a confirmação e traz a recusa da rede em vermelho, com o
+    /// endereço que o autor escreveu — nunca o ambiente dentro dele.
+    #[test]
+    fn o_aperto_num_servidor_que_nao_responde_vem_em_vermelho() {
+        let porta = porta_livre();
+        let origem = format!("http://127.0.0.1:{porta}/pedidos");
+        let mut app = painel_rest(&origem, &format!("PUT {origem}/{{id}}"));
+
+        app.preparar_escrita("clientes", 0);
+        assert!(
+            app.confirm_escrita.is_some(),
+            "a prévia abriu a confirmação"
+        );
+        app.mandar_escrita();
+
+        assert!(
+            app.confirm_escrita.is_none(),
+            "uma confirmação por aperto: o segundo clique não reenvia"
+        );
+        let (verde, mensagem) = app.data_feed.clone().unwrap();
+        assert!(!verde, "sem servidor não há envio: {mensagem}");
+        assert!(mensagem.contains("PUT"), "{mensagem}");
+        assert!(
+            mensagem.contains(&format!("{porta}")),
+            "a recusa nomeia o endereço que o autor escreveu: {mensagem}"
+        );
+        assert!(
+            !app.message.contains("PUT"),
+            "a recusa de rede fica na linha vermelha do painel, não na barra: {}",
+            app.message
+        );
+    }
+
+    /// Um servidor de resposta única, na própria máquina: é o caminho verde do aperto provado
+    /// sem escrever em API de verdade. A resposta sai depois do pedido inteiro — responder com
+    /// ele pela metade é o que faz a conexão cair em vez de devolver o eco.
+    fn servidor_de_mentira(corpo: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let escala = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/pedidos",
+            escala.local_addr().unwrap().port()
+        );
+        let resposta = format!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\
+             \r\nConnection: close\r\n\r\n{corpo}",
+            corpo.len()
+        );
+        let servidor = std::thread::spawn(move || {
+            let (mut cliente, _) = escala.accept().unwrap();
+            let _ = cliente.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut bruto: Vec<u8> = Vec::new();
+            let mut pedaço = [0u8; 1024];
+            let mut cabeça = None;
+            let mut prometido = 0usize;
+            while bruto.len() < 16 * 1024 {
+                match cliente.read(&mut pedaço) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        bruto.extend_from_slice(&pedaço[..n]);
+                        if cabeça.is_none() {
+                            cabeça = bruto.windows(4).position(|j| j == b"\r\n\r\n");
+                            if let Some(fim) = cabeça {
+                                prometido = String::from_utf8_lossy(&bruto[..fim])
+                                    .to_lowercase()
+                                    .split("content-length:")
+                                    .nth(1)
+                                    .and_then(|resto| {
+                                        resto
+                                            .trim_start()
+                                            .split(|c: char| !c.is_ascii_digit())
+                                            .next()
+                                    })
+                                    .and_then(|n| n.parse().ok())
+                                    .unwrap_or(0);
+                            }
+                        }
+                        if cabeça.is_some_and(|fim| bruto.len() - fim >= prometido) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = cliente.write_all(resposta.as_bytes());
+            let _ = cliente.flush();
+        });
+        (url, servidor)
+    }
+
+    /// O aperto que dá certo conta o que a API respondeu nas duas linhas que o autor lê: a
+    /// vermelha/verde do painel e a barra do IDE.
+    #[test]
+    fn o_aperto_verde_devolve_o_codigo_e_o_eco_da_api() {
+        let (origem, servidor) = servidor_de_mentira(r#"{"id":7}"#);
+        let mut app = painel_rest(&origem, &format!("PUT {origem}/{{id}}"));
+
+        app.preparar_escrita("clientes", 0);
+        assert!(
+            app.confirm_escrita.is_some(),
+            "a prévia abriu a confirmação"
+        );
+        app.mandar_escrita();
+        servidor.join().unwrap();
+
+        let (verde, mensagem) = app.data_feed.clone().unwrap();
+        assert!(verde, "{mensagem}");
+        assert!(mensagem.contains("PUT 201"), "{mensagem}");
+        assert!(mensagem.contains(r#""id":7"#), "{mensagem}");
+        assert!(app.message.starts_with("clientes: "), "{}", app.message);
+        assert!(
+            app.confirm_escrita.is_none(),
+            "mandou: a confirmação se fechou"
+        );
+    }
+
+    /// A linha é relida na hora do "Mandar": o texto digitado e ainda não gravado na grade não
+    /// sai para a API, e é isso que a mensagem do aperto precisa refletir.
+    #[test]
+    fn o_aperto_manda_a_linha_gravada_e_nao_o_texto_em_edicao() {
+        let porta = porta_livre();
+        let origem = format!("http://127.0.0.1:{porta}/pedidos");
+        let mut app = painel_rest(&origem, &format!("PUT {origem}/{{id}}"));
+        app.data_edit_row = vec!["8".into(), "Digitado".into()];
+        app.data_feed = None;
+
+        app.preparar_escrita("clientes", 0);
+        let previa = app.confirm_escrita.clone().unwrap().previa;
+
+        assert_eq!(
+            previa.corpo.as_deref(),
+            Some(r#"{"id":7,"nome":"Ana"}"#),
+            "o que sai é a linha do projeto, não o rascunho da célula"
+        );
     }
 }

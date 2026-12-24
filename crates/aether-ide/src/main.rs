@@ -163,6 +163,18 @@ struct RetornoBusca {
     resultado: Result<DataSource, String>,
 }
 
+/// A linha que o aperto mandaria para a API, com a prévia do pedido. `operacao` é o texto do
+/// manifesto, não a operação lida: entre olhar a prévia e apertar "Mandar" o autor pode ter
+/// mudado o campo, e o que sai é o que estiver declarado na hora.
+#[derive(Clone)]
+struct Escrita {
+    fonte: String,
+    linha: usize,
+    origem: String,
+    operacao: String,
+    previa: aether_data::Previa,
+}
+
 /// O que fazer com as ligações quando o painel Dados mexe no esquema.
 #[derive(Clone, Debug)]
 enum Religar {
@@ -256,6 +268,10 @@ struct AetherIde {
     /// sem trocar o buffer escreveria conector na fonte errada.
     data_origem: String,
     data_origem_de: String,
+    /// O rascunho do campo de operação de escrita — o texto como vai para o manifesto
+    /// (`PUT https://api/pedidos/{id}`), porque a origem é um texto e a escrita também é.
+    data_operacao: String,
+    data_operacao_de: String,
     /// Último resultado de ligar/buscar: (deu certo, o que dizer ao autor).
     data_feed: Option<(bool, String)>,
     data_csv: String,
@@ -296,6 +312,9 @@ struct AetherIde {
     /// ensaio contou)`. A parte que apaga é a única que não volta, então o aperto no
     /// botão não deve descobrir isso depois.
     confirm_gravar: Option<(String, String, aether_data::Gravacao)>,
+    /// A linha que o aperto mandaria para a API, já com a prévia do endereço e do corpo.
+    /// O REST escreve uma linha por vez, e o `{campo}` preenchido é visto antes da rede.
+    confirm_escrita: Option<Escrita>,
     code_window: bool,
     code_tab: CodeTab,
     handlers_buffer: Option<String>,
@@ -366,6 +385,8 @@ impl Default for AetherIde {
             data_adding_col: false,
             data_origem: String::new(),
             data_origem_de: String::new(),
+            data_operacao: String::new(),
+            data_operacao_de: String::new(),
             data_feed: None,
             data_csv: String::new(),
             data_col_nome: String::new(),
@@ -386,6 +407,7 @@ impl Default for AetherIde {
             file_dialog: None,
             confirm_new: false,
             confirm_gravar: None,
+            confirm_escrita: None,
             code_window: false,
             code_tab: CodeTab::Handlers,
             handlers_buffer: None,
@@ -1019,6 +1041,9 @@ impl AetherIde {
         // ele escreveria conector na fonte de um projeto que já era.
         self.data_origem.clear();
         self.data_origem_de.clear();
+        self.data_operacao.clear();
+        self.data_operacao_de.clear();
+        self.confirm_escrita = None;
         self.data_feed = None;
         self.data_snapshot = self.bind_rows();
         self.project_path = path.to_string();
@@ -1983,6 +2008,7 @@ impl eframe::App for AetherIde {
         self.draw_code_window(ctx);
         self.draw_confirm_new(ctx);
         self.draw_confirm_gravar(ctx);
+        self.draw_confirm_escrita(ctx);
         self.draw_options(ctx);
         // Um quadro sem mudança no token encerrou o gesto do slider/teclado.
         let ocioso = self

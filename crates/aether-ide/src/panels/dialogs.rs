@@ -76,6 +76,80 @@ impl AetherIde {
             });
     }
 
+    /// A prévia do pedido REST antes de ele sair. É o ensaio do aperto: o `{id}` já preenchido
+    /// da linha, o corpo sem as células vazias, e o segredo ainda escrito `%VAR%` — expandir na
+    /// tela seria escrever o token no histórico do IDE.
+    pub(crate) fn draw_confirm_escrita(&mut self, ctx: &egui::Context) {
+        let Some(pedido) = self.confirm_escrita.clone() else {
+            return;
+        };
+        let previa = pedido.previa.clone();
+        let corpo = previa.corpo.unwrap_or_else(|| "sem corpo".to_string());
+        let cabecalhos = if previa.cabecalhos.is_empty() {
+            "nenhum cabeçalho".to_string()
+        } else {
+            format!("cabeçalhos: {}", previa.cabecalhos.join(", "))
+        };
+        let mut mandar = false;
+        egui::Window::new("Mandar para a API?")
+            .id(egui::Id::new("confirm_escrita"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Linha {} da fonte «{}» pelo que está declarado na origem.",
+                        pedido.linha + 1,
+                        pedido.fonte
+                    ))
+                    .size(12.5)
+                    .color(TEXT),
+                );
+                ui.label(
+                    RichText::new(format!("{} {}", previa.verbo, previa.url))
+                        .monospace()
+                        .size(11.5)
+                        .color(TEXT),
+                );
+                ui.label(
+                    RichText::new(if corpo.len() > 320 {
+                        let corto: String = corpo.chars().take(320).collect();
+                        format!("{corto}…")
+                    } else {
+                        corpo.clone()
+                    })
+                    .monospace()
+                    .size(11.5)
+                    .weak()
+                    .color(TEXT),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{cabecalhos} · o %VAR% é lido do ambiente só agora, na hora de mandar."
+                    ))
+                    .size(11.5)
+                    .weak()
+                    .color(TEXT),
+                );
+                panel::footer(ui, |ui| {
+                    if ui
+                        .button("Mandar")
+                        .on_hover_text("Abre a conexão e manda esta linha. A resposta volta aqui.")
+                        .clicked()
+                    {
+                        mandar = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        self.confirm_escrita = None;
+                    }
+                });
+            });
+        if mandar {
+            self.mandar_escrita();
+        }
+    }
+
     /// As opções do IDE: grade, encaixe e o que a prancheta mostra.
     pub(crate) fn draw_options(&mut self, ctx: &egui::Context) {
         if self.options_window {
