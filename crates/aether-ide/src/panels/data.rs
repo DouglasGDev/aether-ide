@@ -784,9 +784,9 @@ impl AetherIde {
     /// Grava a fonte de volta na origem dela. Só no aperto e por cima: os exemplos do
     /// projeto são versionados, e a mensagem diz o que foi e para onde.
     ///
-    /// O CSV é reescrito por inteiro; a tabela SQLite é reconciliada pela chave primária.
-    /// A recusa que sobra é contrato do conector, não humor do IDE — o REST é `GET`, o
-    /// ODBC só lê e o Aether não adivinha a semântica de escrita de uma API.
+    /// O CSV é reescrito por inteiro; a tabela — SQLite ou ODBC — é reconciliada pela chave
+    /// primária que o banco declara. A recusa que sobra é contrato do conector, não humor do
+    /// IDE: o REST recebe linha pelo botão da operação declarada, não por esta grade.
     pub(crate) fn gravar_na_origem(&mut self, nome: &str) {
         let Some(origem) = self
             .project
@@ -810,19 +810,16 @@ impl AetherIde {
         match plano {
             aether_core::Conector::Csv { caminho } => self.gravar_csv(nome, &caminho),
             // A tabela passa pelo ensaio antes: a parte que apaga é a única que não volta.
-            aether_core::Conector::Sqlite { .. } => self.ensaiar_gravacao(nome, &origem),
+            // No ODBC a chave vem do catálogo do driver, e a consulta torta é recusada antes
+            // de qualquer conexão — nenhuma das duas origens abre um driver à toa.
+            aether_core::Conector::Sqlite { .. } | aether_core::Conector::Odbc { .. } => {
+                self.ensaiar_gravacao(nome, &origem)
+            }
             aether_core::Conector::Http { .. } => {
                 self.data_feed = Some((
                     false,
                     "a origem REST recebe a linha pelo botão \"mandar\", com a operação declarada \
                      em \"operação de escrita\" — esta grade não vira uma fila de POSTs"
-                        .into(),
-                ));
-            }
-            aether_core::Conector::Odbc { .. } => {
-                self.data_feed = Some((
-                    false,
-                    "odbc: é leitura — a escrita de volta num banco de fora ainda não foi entregue"
                         .into(),
                 ));
             }
@@ -892,7 +889,7 @@ impl AetherIde {
         let base = self.project_folder();
         match aether_data::ensaiar(origem, fonte, &base) {
             Err(erro) => self.data_feed = Some((false, erro)),
-            Ok(plano) if plano.removidas == 0 => self.gravar_sqlite(nome, origem),
+            Ok(plano) if plano.removidas == 0 => self.gravar_tabela(nome, origem),
             Ok(plano) => {
                 self.confirm_gravar = Some((nome.to_string(), origem.to_string(), plano));
             }
@@ -901,7 +898,7 @@ impl AetherIde {
 
     /// Grava na tabela. O aperto no botão "Gravar" da confirmação chega aqui depois do
     /// ensaio, e `gravar` refaz a comparação antes de escrever — o banco pode ter mudado.
-    fn gravar_sqlite(&mut self, nome: &str, origem: &str) {
+    fn gravar_tabela(&mut self, nome: &str, origem: &str) {
         let Some(fonte) = self.project.fonte(nome) else {
             self.data_feed = Some((false, format!("a fonte \"{nome}\" não existe mais")));
             return;
@@ -928,7 +925,7 @@ impl AetherIde {
         let Some((nome, origem)) = self.confirm_gravar.take().map(|(n, o, _)| (n, o)) else {
             return;
         };
-        self.gravar_sqlite(&nome, &origem);
+        self.gravar_tabela(&nome, &origem);
     }
 
     pub(crate) fn add_coluna(&mut self, de: &str, nome: &str, tipo: FieldType) {
@@ -1503,10 +1500,21 @@ impl AetherIde {
                                              abaixo e mande a linha pelo botão dela."
                                         },
                                     ),
+                                    Some(aether_core::Conector::Odbc { consulta, .. })
+                                        if !consulta.contains(char::is_whitespace) =>
+                                    {
+                                        (
+                                            true,
+                                            "Reconcilia a tabela com a grade pela chave primária que \
+                                             o catálogo do driver devolve: atualiza o que já está \
+                                             lá, insere o que a fonte trouxe e remove o que a fonte \
+                                             não tem — numa transação só.",
+                                        )
+                                    }
                                     Some(aether_core::Conector::Odbc { .. }) => (
                                         false,
-                                        "O conector odbc só lê o banco de fora: a escrita de volta \
-                                         ainda não foi entregue.",
+                                        "Só tabela inteira recebe escrita: a origem é uma consulta, \
+                                         e reconciliar um recorte apagaria o que o WHERE escondeu.",
                                     ),
                                     None => (
                                         false,
@@ -2631,7 +2639,7 @@ mod tests {
     }
 
     /// Gravar na origem é contrato do conector, não humor do IDE. Cada recusa tem nome
-    /// próprio: trocar os braços faria o ODBC ou o REST prometer o que a tabela SQLite faz.
+    /// próprio: trocar os braços faria o CSV ou o REST prometer o que a tabela reconcilia.
     #[test]
     fn gravar_recusa_o_que_nao_e_tabela_inteira() {
         let dir = std::env::temp_dir().join(format!("aether-ide-recusa-{}", std::process::id()));
@@ -2652,8 +2660,9 @@ mod tests {
                  \"operação de escrita\" — esta grade não vira uma fila de POSTs",
             ),
             (
-                "odbc:DSN_LOJA#dbo.clientes",
-                "odbc: é leitura — a escrita de volta num banco de fora ainda não foi entregue",
+                "odbc:DSN_LOJA#SELECT * FROM clientes WHERE id > 1",
+                "a origem «SELECT * FROM clientes WHERE id > 1» é uma consulta — o Aether só \
+                 grava em tabela inteira, como odbc:DSN_LOJA#tabela",
             ),
             (
                 "nota do autor",
@@ -2677,6 +2686,31 @@ mod tests {
             assert!(
                 app.confirm_gravar.is_none(),
                 "recusa não abre confirmação: não há o que gravar"
+            );
+        }
+
+        // Odbc de tabela inteira não é mais recusa do IDE: ele chega no conector e volta com
+        // a recusa do gerenciador, que nomeia a conexão. Nada escreve aqui — o DSN não existe,
+        // e a prova de que o braço está vivo é justamente falar com o gerenciador.
+        #[cfg(windows)]
+        {
+            let mut fonte = DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("odbc:DSN_AETHER_QUE_NAO_EXISTE#clientes");
+            fonte.push_bruto(&["1"]);
+            app.project.sources = vec![fonte];
+            app.data_feed = None;
+
+            app.gravar_na_origem("clientes");
+
+            let (_, aviso) = app.data_feed.clone().unwrap();
+            assert!(
+                aviso.contains("não conectei em «DSN_AETHER_QUE_NAO_EXISTE»"),
+                "a escrita odbc alcança o gerenciador: {aviso}"
+            );
+            assert!(
+                app.confirm_gravar.is_none(),
+                "sem conexão aberta não há o que confirmar"
             );
         }
         std::fs::remove_dir_all(&dir).ok();
