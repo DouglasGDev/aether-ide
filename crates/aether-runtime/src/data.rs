@@ -163,6 +163,31 @@ impl Dataset {
         self.valor(campo).booleano()
     }
 
+    /// O registro onde o cursor está, nomeado pelas colunas da fonte. É o formato que o
+    /// conector aceita: o código gerado manda esta linha para a API sem copiar valor nenhum.
+    pub fn no_cursor(&self) -> Vec<(String, DataValue)> {
+        self.registro(self.cursor)
+    }
+
+    /// A linha `<indice>` nomeada pelas colunas, para quem manda uma linha da lista e não a do
+    /// cursor — o ListView selecionado, por exemplo. Fora da faixa é lista vazia, não pânico:
+    /// a tela pode estar sem registros.
+    pub fn registro(&self, indice: usize) -> Vec<(String, DataValue)> {
+        let Some(valores) = self.linhas.get(indice) else {
+            return Vec::new();
+        };
+        self.campos
+            .iter()
+            .enumerate()
+            .map(|(casa, (nome, _))| {
+                (
+                    nome.clone(),
+                    valores.get(casa).cloned().unwrap_or(DataValue::Vazio),
+                )
+            })
+            .collect()
+    }
+
     pub fn primeiro(&mut self) {
         self.mover(0);
     }
@@ -669,6 +694,40 @@ mod tests {
             d.textos("inexistente").len(),
             d.total_da_coluna("inexistente"),
             "a contagem bate com o que a pintura mostraria"
+        );
+    }
+
+    /// A linha nomeada pelas colunas é o que o código gerado manda para a API: o cursor manda,
+    /// a edição em aberto vai junto, e fora da faixa não há registro — lista vazia, não pânico.
+    #[test]
+    fn o_registro_do_cursor_fala_com_o_conector() {
+        let d = fonte();
+        assert_eq!(
+            d.no_cursor(),
+            vec![
+                ("cliente".to_string(), DataValue::texto("Ana")),
+                ("itens".to_string(), DataValue::inteiro(2)),
+                ("pago".to_string(), DataValue::logico(true)),
+            ],
+            "as colunas dão os nomes e a ordem é a do esquema"
+        );
+        assert_eq!(
+            d.registro(2)[0],
+            ("cliente".to_string(), DataValue::texto("Cíntia")),
+            "a lista pode mandar uma linha que não é a do cursor"
+        );
+        assert!(
+            d.registro(9).is_empty(),
+            "fora da faixa não há o que mandar"
+        );
+
+        let mut em_edicao = fonte();
+        em_edicao.editar();
+        em_edicao.alterar_texto("cliente", "Ana Maria");
+        assert_eq!(
+            em_edicao.no_cursor()[0].1.texto_exibicao(),
+            "Ana Maria",
+            "o aperto manda o registro que a tela mostra, postado ou não"
         );
     }
 }
