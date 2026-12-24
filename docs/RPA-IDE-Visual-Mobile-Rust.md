@@ -2166,8 +2166,9 @@ o driver.
 
 1. A escrita de tabela saiu de `lib.rs` e virou `crates/aether-data/src/tabela.rs` (~1470
    linhas): o mesmo `esquema_de` → `chaves_da_fonte` → `planejar` → `sql_do` que a Fase 34
-   deixou, agora com um `Dialeto::{Sqlite, Odbc}` que muda só como se escreve um nome —
-   colchete `[x]` nos dois lados do ODBC, porque é o que Jet e SQL Server entendem igual. O
+   deixou, agora com um `Dialeto::{Sqlite, Odbc}` que muda só como se escreve um nome — aspas
+   no SQLite, nome nu no ODBC, porque colchete é entendido por Jet e SQL Server mas não pelo
+   resto, e o `Conector` já restringiu o nome a letra, dígito, `_` e ponto. O
    despacho de `reconciliar` aceita `sqlite:arquivo.db#tabela` e `odbc:DSN#tabela` e recusa o
    resto com o nome na frase: *"tabela inteira recebe escrita por tabela — «{origem}» não é
    sqlite:arquivo.db#tabela nem odbc:DSN#tabela"*.
