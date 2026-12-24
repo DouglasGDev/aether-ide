@@ -1000,6 +1000,7 @@ fn data_rs(
     let planos: Vec<Option<aether_core::Conector>> =
         sources.iter().map(conector_de).collect::<Result<_, _>>()?;
     let vivo = planos.iter().any(|p| p.is_some());
+    let escritas = blocos_de_escrita(sources, &planos)?;
     let mut out = String::new();
     out.push_str("// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n");
     out.push_str(if vivo {
@@ -1089,6 +1090,65 @@ pub fn recarregar(nome: &str, origem: &str) -> Result<Dataset, String> {
 }
 "#,
         );
+    }
+    out.push_str(&escritas);
+    Ok(out)
+}
+
+/// Os blocos `enviar_<fonte>` do `src/data.rs`: uma função por fonte que declara operação de
+/// escrita. Fonte sem `escrita` não escreve linha nenhuma — o app de leitura fica exatamente
+/// como era.
+///
+/// Uma função por fonte, e não uma por tela, é o que mantém o handler do autor curto: ele chama
+/// `crate::data::enviar_clientes(app)` e decide o que fazer com o texto que volta.
+fn blocos_de_escrita(
+    sources: &[aether_core::DataSource],
+    planos: &[Option<aether_core::Conector>],
+) -> Result<String, String> {
+    let mut out = String::new();
+    for (fonte, plano) in sources.iter().zip(planos) {
+        let alguma = fonte
+            .operacao()
+            .map_err(|e| format!("a operação de escrita da fonte \"{}\": {e}", fonte.nome))?;
+        let Some(operacao) = alguma else {
+            continue;
+        };
+        // A operação só chega aqui se a validação do core deixou passar — ela já recusa origem
+        // que não é REST, `{campo}` sem coluna e texto torto. O que sobra é pulo, não recusa:
+        // fonte sem conector é o projeto de leitura de sempre.
+        let Some(plano) = plano else {
+            continue;
+        };
+        if !matches!(plano, aether_core::Conector::Http { .. }) {
+            continue;
+        }
+        let raiz = aether_core::snake_ident(&fonte.nome);
+        let raiz = if raiz.is_empty() { "fonte" } else { &raiz[..] };
+        out.push_str(&format!(
+            "\n/// Manda o registro atual de {} pela operação declarada no manifesto: {}.\n\
+             /// O `%VAR%` do endereço é lido do ambiente na hora do aperto, nunca aqui, e o erro\n\
+             /// vem com o endereço como ele foi escrito — pronto para `app.message`.\n///\n\
+             /// No handler do autor:\n/// ```ignore\n\
+             /// if let Ok(resumo) = crate::data::enviar_{raiz}(app) {{ app.message(&resumo); }}\n\
+             /// ```\n",
+            rust_string(&fonte.nome),
+            operacao.escrever()
+        ));
+        out.push_str(&format!(
+            "pub fn enviar_{raiz}(app: &App) -> Result<String, String> {{\n"
+        ));
+        out.push_str(&format!(
+            "    let Some(fonte) = app.fonte({}) else {{\n        return Err({}.to_string());\n    }};\n",
+            rust_string(&fonte.nome),
+            rust_string(&format!("a tela não tem a fonte \"{}\"", fonte.nome))
+        ));
+        out.push_str("    aether_data::enviar_por(\n");
+        out.push_str(&format!(
+            "        {},\n        {},\n        &fonte.no_cursor(),\n    )\n",
+            rust_string(&plano.para_o_app().escrever()),
+            rust_string(&operacao.escrever())
+        ));
+        out.push_str("    .map(|envio| envio.resumo())\n}\n");
     }
     Ok(out)
 }
@@ -1656,6 +1716,172 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "o app com fonte viva não compila");
+    }
+
+    /// A fonte que declara operação de escrita ganha `enviar_<nome>` no `src/data.rs` do app,
+    /// falando com `aether_data::enviar_por` — e o texto gerado não leva segredo nenhum.
+    #[test]
+    fn a_operacao_de_escrita_vira_um_enviar_no_app() {
+        use aether_core::{DataSource, FieldType};
+        let mut project = AppProject::new("loja");
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("https://api.loja.test/pedidos{Authorization: Bearer %LOJA_TOKEN%}")
+            .with_escrita("put https://api.loja.test/pedidos/{id}");
+        fonte.push_bruto(&["7", "Ana"]);
+        project.sources.push(fonte);
+
+        let data = content(&gerar_com_runtime(&project), "src/data.rs");
+
+        assert!(
+            data.contains("pub fn enviar_clientes(app: &App) -> Result<String, String> {"),
+            "{data}"
+        );
+        assert!(data.contains("aether_data::enviar_por("), "{data}");
+        assert!(
+            data.contains("&fonte.no_cursor()"),
+            "o registro mandado é o do cursor, como no Post do Delphi: {data}"
+        );
+        assert!(
+            data.contains("\"PUT https://api.loja.test/pedidos/{id}\""),
+            "a forma canônica vai para o código: {data}"
+        );
+        assert!(
+            data.contains("https://api.loja.test/pedidos{Authorization: Bearer %LOJA_TOKEN%}"),
+            "a origem do app é a mesma declarada, com o %VAR% escrito: {data}"
+        );
+        assert!(
+            !data.contains("Bearer ey") && !data.to_lowercase().contains("token ="),
+            "o valor do segredo nunca entra no código: {data}"
+        );
+        let cargo = content(&gerar_com_runtime(&project), "Cargo.toml");
+        assert!(
+            cargo.contains("aether-data"),
+            "fonte com operação precisa do crate de dados: {cargo}"
+        );
+    }
+
+    /// Prova do ruído zero: sem `escrita` declarada, o `src/data.rs` do app é o mesmo arquivo
+    /// de antes — a fase acrescenta o envio no fim e não reescreve nada.
+    #[test]
+    fn a_fonte_sem_operacao_nao_ganha_envio() {
+        use aether_core::{DataSource, FieldType};
+        let base = || {
+            let mut fonte = DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem("https://api.loja.test/pedidos{Authorization: Bearer %LOJA_TOKEN%}");
+            fonte.push_bruto(&["7"]);
+            fonte
+        };
+        let mut sem_operacao = AppProject::new("loja");
+        sem_operacao.sources.push(base());
+        let antes = content(&gerar_com_runtime(&sem_operacao), "src/data.rs");
+        assert!(!antes.contains("enviar_"), "{antes}");
+        assert!(!antes.contains("no_cursor"), "{antes}");
+
+        let mut com_operacao = AppProject::new("loja");
+        let mut fonte = base();
+        fonte.escrita = Some("PATCH https://api.loja.test/pedidos/{id}".into());
+        com_operacao.sources.push(fonte);
+        let depois = content(&gerar_com_runtime(&com_operacao), "src/data.rs");
+        assert!(depois.contains("pub fn enviar_clientes"), "{depois}");
+        assert!(
+            depois.len() > antes.len() && depois.contains(&antes),
+            "o envio é acrescentado ao arquivo de sempre, nada é reescrito"
+        );
+    }
+
+    /// Operação sem lugar não vira app: a validação do core — dona da regra — corta a geração
+    /// com o nome do que o autor escreveu, em vez de gerar um `enviar_` que sempre erraria.
+    #[test]
+    fn a_operacao_fora_do_lugar_recusa_a_geracao() {
+        use aether_core::{DataSource, FieldType};
+        let casos = [
+            (
+                "csv:dados/clientes.csv",
+                "PUT https://api.loja.test/pedidos/{id}",
+                "não tem onde escrever",
+            ),
+            (
+                "planilha do chefe",
+                "PUT https://api.loja.test/pedidos/{id}",
+                "não tem onde escrever",
+            ),
+            (
+                "https://api.loja.test/pedidos",
+                "PUT api.loja.test/pedidos/{id}",
+                "não é um endereço",
+            ),
+            (
+                "https://api.loja.test/pedidos",
+                "PATCH https://api.loja.test/pedidos/{cliente}",
+                "pede {cliente}",
+            ),
+        ];
+        for (origem, escrita, recusa) in casos {
+            let mut project = AppProject::new("loja");
+            let mut fonte = DataSource::new("clientes")
+                .with_field("id", FieldType::Inteiro)
+                .with_origem(origem)
+                .with_escrita(escrita);
+            fonte.push_bruto(&["7"]);
+            project.sources.push(fonte);
+            let erro = generate_project(
+                &project,
+                &[("TelaPrincipal", &DesignDocument::new("TelaPrincipal"))],
+                &CodegenConfig {
+                    project_name: "loja_app".into(),
+                    runtime_path: "../aether-runtime".into(),
+                },
+            )
+            .expect_err(&format!("{origem} + {escrita} deveria recusar"));
+            assert!(erro.contains(recusa), "{erro}");
+        }
+    }
+
+    /// O `enviar_<fonte>` gerado compila contra o runtime e o aether-data de verdade, e é
+    /// chamável do `handlers.rs` do autor — bater no texto não basta.
+    #[test]
+    fn o_app_com_escrita_compila_com_o_envio() {
+        use aether_core::{DataSource, FieldType};
+        use std::process::Command;
+        let mut project = AppProject::new("loja");
+        let mut fonte = DataSource::new("clientes")
+            .with_field("id", FieldType::Inteiro)
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("https://api.loja.test/pedidos{Authorization: Bearer %LOJA_TOKEN%}")
+            .with_escrita("PUT https://api.loja.test/pedidos/{id}");
+        fonte.push_bruto(&["7", "Ana"]);
+        project.sources.push(fonte);
+        let out_dir = std::env::temp_dir().join("aether-codegen-escrita");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let files = gerar_com_runtime(&project);
+        for file in &files {
+            let path = out_dir.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.content).unwrap();
+        }
+        // O handler é o que o autor escreve: chamar `data::enviar_clientes` com `&mut App` tem
+        // que ser emprestável, senão a função gerada é enfeite.
+        let caminho = out_dir.join("src/handlers.rs");
+        let mut texto = std::fs::read_to_string(&caminho).unwrap();
+        texto.push_str(
+            "\npub fn on_salvar(app: &mut App) {\n    match crate::data::enviar_clientes(app) {\n        \
+             Ok(resumo) => app.message(&resumo),\n        Err(erro) => app.message(&erro),\n    \
+             }\n}\n",
+        );
+        std::fs::write(&caminho, texto).unwrap();
+        let status = Command::new("cargo")
+            .args(["check", "--offline", "--quiet"])
+            .current_dir(&out_dir)
+            .env(
+                "CARGO_TARGET_DIR",
+                std::env::temp_dir().join("aether-codegen-escrita-target"),
+            )
+            .status()
+            .expect("cargo disponível");
+        assert!(status.success(), "o app com escrita não compila");
     }
 
     /// Origem que não é conector é nota de exibição: o app continua só com o
