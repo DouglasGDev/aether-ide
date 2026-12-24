@@ -2440,6 +2440,100 @@ inspetor, a `Switch` que falta na paleta de peças, o `DELETE` guiado pelo inspe
 do corpo das funções (o índice de hoje busca nome e origem, não o texto do `handlers.rs`), e a
 conferência nativa com NVDA/讲述人, que continua devendo desde as fases 30 a 43.
 
+### Fase 44 — O índice lê o corpo: achar a função pelo que ela faz
+
+A fase 43 terminou confessando esta linha: *"buscar dentro do corpo das funções (o índice de hoje
+busca nome e origem, não o texto do `handlers.rs`)"*. Ela saiu daqui.
+
+**O que era.** Depois do buscador, a janela respondia "que função este evento chama" e "quem chama
+esta função". continuava sem responder as duas perguntas que vêm depois: **"o que esta função
+faz?"** e **"onde no projeto se mexe no campo `cliente`?"**. contava "não foi escrito" mas não dizia o que foi. A segunda porque a busca única da
+janela olhava `origem()`, `resumo()` e o defeito: corpo não entrava, então caçar `pedido` exigia
+abrir o código. No `handlers.rs` de verdade do app da loja há **29 funções e 2 têm corpo escrito**
+— `pedidos_on_change` e `fornecedor_on_change`, lendo `app.fonte("pedido")`,
+`fonte.texto("cliente")`, `fonte.posicao()` — e nenhuma dessas palavras era achável pela janela.
+
+**O que foi feito.**
+
+1. `Funcao` deixou de ser um par `(nome, linha)` e virou `(nome, linha, fim, stub, prosa)`.
+   `funcoes_do_arquivo` agora tem **duas passadas**: a primeira colhe, de cada `pub fn`, a faixa de
+   linhas `linha..=fim` e o texto cru do corpo; a segunda interpreta, porque "quem é função irmã"
+   só pode ser respondido depois de conhecer todos os nomes do arquivo. `fim` é o que permite dizer
+   a linha de um achado sem reler o arquivo.
+2. `Prosa` é o corpo lido em cinco contas mais a mensagem: `fontes` (`app.fonte("pedido")`,
+   `app.fonte_mut`), `le` (`fonte.texto("cliente")`, `app.text`, `app.value`, `app.checked`,
+   `app.selected`, `app.state`), `escreve` (`set_text`, `set_value`, `set_checked`), `vai`
+   (`app.goto("Confirmar")`, `app.push(…)`, e `app.back()` vira a palavra `voltar`) e `chama`
+   (irmã chamada no corpo). `Prosa::rotulos()` fala nas **mesmas palavras do `Acao::resumo`** —
+   `vai para «Confirmar»`, `vai para voltar` — para o autor não ter que aprender um vocabulário
+   entre o desenho e o arquivo: é a frase do desenho aplicada ao texto do código.
+3. Ler uma linha é um lexer pequeno e honesto: `sem_comentario` corta `//` de cauda e `/* … */`
+   de bloco, mas não corta `http://` nem `\"` porque persegue as aspas; `argumento_texto` só
+   devolve **literal** — `app.goto(destino)` com variável não inventa destino, fica de fora;
+   `chamada_de_irma` reconhece `nome(app` e `crate::handlers::nome(app`, só aceita nomes
+   declarados no arquivo e descarta a própria função, que não é informação. `app.message(&format!(…))`
+   do `fornecedor_on_change` é contado como mensagem pela presença de `.message(`, não por literal.
+4. `busca_no_corpo(fonte, alvo) -> Vec<Achado { funcao, linha, trecho }>` varre linha a linha,
+   considera só o que cai dentro de uma faixa de corpo, ignora linha de declaração e linha que é
+   só comentário, e compara por `normaliza` — minúsculo sem agudo e sem cedilha, que é o que faz
+   quem digita `confirmacao` achar `"Confirmação do pedido"`. O `trecho` é a linha tal qual escrita
+   no arquivo, aparada nos espaços: a janela mostra o código, não uma paráfrase.
+5. `Indice::prosa_de(funcao)` é a ponte que a janela usa; o índice continua a única conta — o
+   inspetor e o gerador não precisaram mudar uma linha.
+6. A janela ganhou corpo sem ganhar campo. `bate` e `bate_nome` passaram a receber os achados,
+   então a **busca única** agora atravessa tela, botão, evento, função, destino, defeito e corpo;
+   o hint diz *"o que o corpo faz"*; o cabeçalho mostra a ficha `N linhas no corpo` quando a busca
+   bateu lá; e a linha da função mostra o eco `:3  app.set_text("cliente", f.texto("no…` em
+   monoespaçado com o hover listando todas as ocorrências — as fichas de prosa aparecem na linha
+   só quando a busca veio do corpo, e o hover do nome sempre responde "o corpo: …". Um tecla
+   recomputa os achados (`acoes_corpo_busca`); nos outros quadros vale o throttle de 24 do índice.
+
+**O que doeu.** Dois asserts meus nasceram errados contra a verdade do arquivo: `cliente` está na
+linha **3** do fixture, não na 4, e `fim` de `avisar` é **9**, não 10 — a faixa é
+`linha..=fim` com `linha` na declaração. O `normaliza` saiu primeiro como `DE.find(ch)` indexando
+`PARA.as_bytes()[i]`, que em string com acento é índice de byte (2× errado) e silenciosamente
+devolveria `a` para `é`; virou posição de `char`. A primeira versão de `sem_comentario` só sabia
+`//`, e o fixture com `/* app.goto("Rodape") */` provou que comentário de bloco conta igual — o
+teste acusou antes de qualquer tela. E `busca_no_corpo` sobre a linha de declaração daria falso
+"o corpo fala `pub`", o que é exatamente o tipo de ruído que fez a busca anterior ser evitada.
+
+**As suítes.** aether-codegen **66** (+8 em `acoes::testes`: `prosa_diz_o_que_o_corpo_faz_em_vozes_do_autor`,
+`stub_so_mostra_mensagem_e_nao_faz_nada`, `comentario_e_url_na_finge_prosa`,
+`chamar_irma_aparece_e_a_propria_fica_de_fora`, `busca_no_corpo_da_a_linha_e_o_trecho_do_arquivo`,
+`busca_no_corpo_nao_ped_acento_e_nao_le_fora_do_corpo`, `indice_empresta_a_prosa_de_cada_funcao` e
+`prosa_no_handlers_rs_de_verdade_da_loja`, que lê o `handlers.rs` gerado do app da loja e jura as
+29 funções, os 2 corpos escritos, o `cliente` na linha 99 e o `fornecedor_on_change` em
+`110..=120` — passou de primeira, sem fixture),
+IDE **94** (+1, `a_busca_puxa_a_linha_pelo_que_o_corpo_faz`), core 181, inspector 15, data 58,
+designer 21, runtime 153, widgets 15 — **603 passes**, 0 falhas (eram 594), com `cargo fmt --check`
+e `clippy -D warnings` verdes nos quatro gates. Quatro mutantes cortados por teste nomeado:
+sumir com o `|| achados.iter().any(…)` do `bate` (morre no teste da janela), ler `/* … */` como
+código (morre em `comentario_e_url_na_finge_prosa`), contar a linha de declaração como corpo
+(morre em `busca_no_corpo_nao_ped_acento_e_nao_le_fora_do_corpo`) e deixar a função entrar na
+própria lista de irmãs (morre em `chamar_irma_aparece_e_a_propria_fica_de_fora`). Nenhum teste
+teclou no sistema operacional, abriu janela do autor ou escreveu em `examples/loja/dados/loja.db`
+— o md5 continua `95105d97144513834a161f2ab34aed93`.
+
+**O que isto não é.** `Prosa` não é análise de fluxo: `let f = app.fonte("pedido")` e
+`app.set_text("cliente", f.texto("nome"))` viram duas fichas separadas, sem afirmar que uma vem da
+outra, e o que o índice não conhece — `impl`, `macro_rules!`, laço, `?`, API nova do runtime — fica
+silencioso. Conservador na direção certa: ele nunca diz que uma função faz algo que o texto não diz.
+
+**Nível de risco: baixo, e o risco é o texto virar verdade.** Nada toca disco, nada conecta em
+banco nem endpoint — `busca_no_corpo` é leitura de `String`. O que baixa: a busca única passa a
+achar o que só existe no código, que é o caminho de volta para quem não lembra o nome. O que sobe:
+as fichas dependem dos **nomes de método do runtime** (`fonte`, `set_text`, `goto`, `push`, `back`)
+— renomear a API do `App` emudece a prosa sem quebrar teste nenhum do runtime, e o `fim` herdado
+do parser de raiz balanceada continua sendo parser, não o rustc.
+
+**Fica para a Fase 45:** empacotamento mobile (Android/iOS), `onLongPress` no desktop, o helper de
+32 bits para o IDE de 64 bits alcançar drivers de 32 bits, o **Padding** do layout no inspetor, a
+`Switch` que falta na paleta de peças, o `DELETE` guiado pelo inspetor, a conferência nativa com
+NVDA/讲述人 que vem desde as fases 30 a 43, e três filhas diretas desta fase: clicar no eco e cair
+na **linha** achada (o `jump_fn` de hoje só sabe saltar para a declaração), enxergar `fn` privado
+e função dentro de `impl` (o parser só vê `pub fn` no topo), e dar código próprio na auditoria para
+"a função batizada no desenho não lê nada no arquivo".
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
