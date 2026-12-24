@@ -1,3 +1,3 @@
 pub mod inspector;
 
-pub use inspector::{InspectorTab, ObjectInspector, StyleHints};
+pub use inspector::{InspectorTab, NomeEvento, ObjectInspector, StyleHints};

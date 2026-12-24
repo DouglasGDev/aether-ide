@@ -60,6 +60,22 @@ impl<'a> StyleHints<'a> {
     }
 }
 
+/// O que a geração vai escrever para um evento do desenho.
+///
+/// O inspetor não conhece o `handlers.rs` — ele mostra o nome que o desenho declara e de
+/// onde ele veio (batizado pelo autor ou derivado do componente). Se a função existe no
+/// arquivo é a janela "Ações do app" que responde.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NomeEvento {
+    pub id: ComponentId,
+    pub evento: String,
+    pub funcao: String,
+    /// `true` quando o nome veio de um vínculo `CallFunction`.
+    pub batizada: bool,
+    /// Vínculo que não chama função, não viaja e não mexe em cursor: nada roda nele.
+    pub mudo: bool,
+}
+
 #[derive(Default)]
 pub struct ObjectInspector {
     draft: Option<ComponentNode>,
@@ -67,8 +83,11 @@ pub struct ObjectInspector {
     pub screens: Vec<String>,
     /// Fontes do projeto — o que a aba Dados oferece para ligar o componente.
     pub fontes: Vec<DataSource>,
+    /// Os nomes que a geração escreve, para a aba Eventos não esconder de onde vêm.
+    pub nomes: Vec<NomeEvento>,
     dirty: bool,
     pending_handler: Option<(ComponentId, String)>,
+    pending_acoes: Option<String>,
     tab: InspectorTab,
 }
 
@@ -85,6 +104,11 @@ impl ObjectInspector {
     /// Pedido de "abrir o handler" vindo do duplo clique numa linha de evento.
     pub fn take_pending_handler(&mut self) -> Option<(ComponentId, String)> {
         self.pending_handler.take()
+    }
+
+    /// Pedido de abrir o buscador de ações já filtrado por este componente.
+    pub fn take_pending_acoes(&mut self) -> Option<String> {
+        self.pending_acoes.take()
     }
 
     pub fn draw(
@@ -110,6 +134,7 @@ impl ObjectInspector {
         let mut changed = false;
         let mut commit = false;
         let mut pending_handler: Option<(ComponentId, String)> = None;
+        let mut pending_acoes: Option<String> = None;
         let tab = self.tab;
         let mut new_tab = tab;
         ui.push_id(("component_properties", draft.id.0), |ui| {
@@ -476,11 +501,17 @@ impl ObjectInspector {
                     panel::section(
                         ui,
                         "vínculos",
-                        Some("o handler Rust chamado quando o evento dispara; o destino e o cursor vêm do desenho"),
+                        Some("o nome abaixo é o que o ui.rs gerado chama; buscar e criar função fica na janela Ações do app"),
                     );
                     if draft.events.is_empty() {
                         panel::empty_state(ui, "Nenhum evento vinculado.");
                     }
+                    let nomes: Vec<NomeEvento> = self
+                        .nomes
+                        .iter()
+                        .filter(|nome| nome.id == draft.id)
+                        .cloned()
+                        .collect();
                     let mut removed: Option<String> = None;
                     let mut navs: Vec<Option<NavTarget>> =
                         draft.events.iter().map(|b| b.nav.clone()).collect();
@@ -489,18 +520,15 @@ impl ObjectInspector {
                     let nomes_fontes: Vec<String> =
                         self.fontes.iter().map(|f| f.nome.clone()).collect();
                     for (index, binding) in draft.events.iter().enumerate() {
+                        let (texto, cor, porque) = origem_do_handler(&binding.handler, &nomes, &binding.event_name);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(event_name(&binding.event_name))
                                     .size(12.0)
                                     .color(TEXT),
                             );
-                            ui.label(
-                                RichText::new(handler_name(&binding.handler))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(ACCENT),
-                            );
+                            ui.label(RichText::new(texto).monospace().size(11.0).color(cor))
+                                .on_hover_text(porque);
                             nav_button(ui, &mut navs[index], &self.screens.clone());
                             cursor_button(ui, &mut cursors[index], &nomes_fontes);
                             ui.with_layout(
@@ -544,7 +572,7 @@ impl ObjectInspector {
                     panel::section(
                         ui,
                         "disponíveis",
-                        Some("duplo clique abre o handler Rust na janela de código — as funções são conectadas na geração"),
+                        Some("duplo clique abre o handler Rust na janela de código e escreve o stub que falta"),
                     );
                     for event in supported_events_for(&format!("{:?}", draft.component_type)) {
                         let bound = draft
@@ -552,6 +580,7 @@ impl ObjectInspector {
                             .iter()
                             .any(|binding| binding.event_name == *event);
                         let color = if bound { ACCENT } else { TEXT };
+                        let quem = nomes.iter().find(|nome| nome.evento == *event);
                         let row = ui.horizontal(|ui| {
                             ui.label(RichText::new(event_name(event)).size(12.0).color(color));
                             ui.with_layout(
@@ -560,21 +589,35 @@ impl ObjectInspector {
                                     ui.label(
                                         RichText::new(*event).monospace().size(11.0).color(MUTED),
                                     );
+                                    if let Some(quem) = quem {
+                                        let cor = if quem.batizada { ACCENT } else { MUTED };
+                                        ui.label(
+                                            RichText::new(quem.funcao.clone())
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(cor),
+                                        );
+                                    }
                                 },
                             );
                         });
                         let live = RUNTIME_EVENTS.contains(event);
+                        let aviso = if !live {
+                            "Este evento ainda não é disparado pelo runtime desktop"
+                        } else if let Some(quem) = quem
+                            && !quem.batizada
+                        {
+                            "o ui.rs chama este nome porque ele sai do componente; renomear o componente muda o nome"
+                        } else {
+                            "Duplo clique abre o handler Rust na janela de código"
+                        };
                         let response = ui
                             .interact(
                                 row.response.rect,
                                 ui.id().with(("event-row", *event)),
                                 egui::Sense::click(),
                             )
-                            .on_hover_text(if live {
-                                "Duplo clique abre o handler Rust na janela de código"
-                            } else {
-                                "Este evento ainda não é disparado pelo runtime desktop"
-                            });
+                            .on_hover_text(aviso);
                         if live
                             && response
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -583,12 +626,27 @@ impl ObjectInspector {
                             pending_handler = Some((draft.id, (*event).to_string()));
                         }
                     }
-
+                    ui.add_space(6.0);
+                    if ui
+                        .small_button("Buscar ações deste componente")
+                        .on_hover_text(
+                            "abre o índice de ações com a busca já escrita no nome deste componente",
+                        )
+                        .clicked()
+                    {
+                        pending_acoes = Some(
+                            draft
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| format!("{:?}", draft.component_type)),
+                        );
+                    }
                 }
             }
         });
         self.tab = new_tab;
         self.pending_handler = pending_handler;
+        self.pending_acoes = pending_acoes;
         self.dirty |= changed;
         commit |= ui.input(|i| i.key_pressed(egui::Key::Enter));
         if commit && let Some(update) = self.flush() {
@@ -1556,6 +1614,48 @@ fn dimension_text(dimension: &Dimension) -> String {
         Dimension::Px(value) => format!("{value} px"),
         Dimension::Percent(value) => format!("{value}%"),
         Dimension::Auto => "Automática".into(),
+    }
+}
+
+/// A etiqueta do handler de uma linha de vínculo: o nome que o `ui.rs` escreve, o tom que
+/// diz de onde ele veio, e a frase que explica por que aquele nome é aquele.
+fn origem_do_handler(
+    handler: &EventHandler,
+    nomes: &[NomeEvento],
+    evento: &str,
+) -> (String, egui::Color32, &'static str) {
+    let quem = nomes.iter().find(|nome| nome.evento == evento);
+    match (handler, quem) {
+        (EventHandler::CallFunction(nome), _) => (
+            nome.clone(),
+            ACCENT,
+            "nome batizado por você: renomear o componente não mexe nele",
+        ),
+        (EventHandler::RustCode(_), Some(quem)) => (
+            quem.funcao.clone(),
+            panel::BAD,
+            "código solto do modelo antigo não roda: vire função na janela Ações do app",
+        ),
+        (EventHandler::RustCode(_), None) => (
+            "código solto".to_string(),
+            panel::BAD,
+            "código solto do modelo antigo não roda: vire função na janela Ações do app",
+        ),
+        (_, Some(quem)) if quem.mudo => (
+            "nenhuma função".to_string(),
+            MUTED,
+            "este vínculo só ajusta o desenho — nenhum código roda nele",
+        ),
+        (_, Some(quem)) => (
+            quem.funcao.clone(),
+            MUTED,
+            "nome derivado do componente e do evento: renomear ou colar muda este nome",
+        ),
+        (_, None) => (
+            handler_name(handler),
+            MUTED,
+            "nenhum nome de função para este evento no runtime desktop",
+        ),
     }
 }
 
@@ -2545,6 +2645,85 @@ mod tests {
             pintado.iter().any(|(t, _)| t == "1 de 2"),
             "escrito zero, o inspetor ainda diz a casa antiga: {:?}",
             pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+    }
+
+    /// A linha de vínculo mostra o nome que o `ui.rs` escreve e de onde ele veio — o autor
+    /// não descobre que "renomear o botão solta a função" lendo o código gerado.
+    #[test]
+    fn a_aba_eventes_diz_de_onde_vem_cada_nome() {
+        let ctx = egui::Context::default();
+        let doc = DesignDocument::default();
+        let mut alvo = ComponentNode::new(ComponentType::Button).with_name("Salvar");
+        alvo.events.push(EventBinding {
+            source: alvo.id,
+            event_name: "onClick".into(),
+            handler: EventHandler::SetProperty(
+                ComponentId(9),
+                "text".into(),
+                PropertyValue::String("x".into()),
+            ),
+            nav: Some(NavTarget::to("Cardapio", NavMode::Replace)),
+            cursor: None,
+        });
+        let mut inspetor = ObjectInspector {
+            tab: InspectorTab::Events,
+            nomes: vec![NomeEvento {
+                id: alvo.id,
+                evento: "onClick".into(),
+                funcao: "salvar_on_click".into(),
+                batizada: false,
+                mudo: false,
+            }],
+            ..Default::default()
+        };
+        let mut gravados: Vec<ComponentNode> = Vec::new();
+        let _ = pintar(&ctx, &doc, &alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, &alvo, &mut inspetor, Vec::new(), &mut gravados);
+        assert!(
+            pintado.iter().any(|(t, _)| t == "salvar_on_click"),
+            "o vínculo de destino não mostra a função que a geração chama: {:?}",
+            pintado.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            !pintado.iter().any(|(t, _)| t.starts_with("#9/")),
+            "o ajuste de desenho disfarçado de handler continua na tela"
+        );
+        let alvo_botao = caixa_de(&pintado, "Buscar ações deste componente").center();
+        aperta(&ctx, &doc, &alvo, &mut inspetor, &mut gravados, alvo_botao);
+        assert_eq!(
+            inspetor.take_pending_acoes().as_deref(),
+            Some("Salvar"),
+            "o buscador abre com o componente escrito na busca"
+        );
+
+        // O vínculo mudo não promete código nenhum.
+        let mut enfeite = ComponentNode::new(ComponentType::Button).with_name("Enfeite");
+        enfeite.events.push(EventBinding::new(
+            enfeite.id,
+            "onClick",
+            EventHandler::SetProperty(
+                ComponentId(9),
+                "text".into(),
+                PropertyValue::String("x".into()),
+            ),
+        ));
+        let mut mudo = ObjectInspector {
+            tab: InspectorTab::Events,
+            nomes: vec![NomeEvento {
+                id: enfeite.id,
+                evento: "onClick".into(),
+                funcao: "enfeite_on_click".into(),
+                batizada: false,
+                mudo: true,
+            }],
+            ..Default::default()
+        };
+        let pintado = pintar(&ctx, &doc, &enfeite, &mut mudo, Vec::new(), &mut gravados);
+        assert!(
+            pintado.iter().any(|(t, _)| t == "nenhuma função"),
+            "o vínculo que não roda nada ainda promete uma função: {:?}",
+            pintado.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
         );
     }
 
