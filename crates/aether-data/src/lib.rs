@@ -25,7 +25,10 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-use aether_core::{Cabecalho, Conector, DataField, DataSource, DataValue, FieldType, Marca};
+use aether_core::{
+    Cabecalho, Conector, DataField, DataSource, DataValue, FieldType, Marca, Operacao, ValorJson,
+    Verbo,
+};
 
 /// Linhas máximas de uma busca. Passou disso, o autor precisa de um `WHERE`.
 pub const LIMITE_LINHAS: usize = 5_000;
@@ -1276,6 +1279,276 @@ fn reconciliar(
     Ok(gravacao)
 }
 
+// ─── A escrita de volta em REST ──────────────────────────────────────────────
+//
+// A gramática da operação mora no `aether-core` (`escrita.rs`), porque é o autor quem a
+// escreve no manifesto; aqui mora só o transporte: o corpo que sai da linha, o cabeçalho
+// herdado da origem de leitura e o que a API respondeu. Ler já era `GET`; escrever é o verbo
+// que o manifesto declara.
+
+/// A resposta de uma escrita que a API aceitou.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Envio {
+    /// O verbo como o HTTP o escreve.
+    pub verbo: &'static str,
+    /// O código que a API deu — `201` criado, `204` sem corpo. Só isso: `4xx` e `5xx` viram
+    /// `Err`, porque o aperto que falhou precisa dizer que falhou.
+    pub codigo: u16,
+    /// O JSON que a API devolveu. `None` é resposta sem JSON, que é o caso de um `204`
+    /// bem-educado — não é erro, e o autor não precisa ver aviso vermelho.
+    pub corpo: Option<serde_json::Value>,
+}
+
+impl Envio {
+    /// A linha que o painel mostra: o verbo, o código e o que veio, aparado. Saber que a API
+    /// respondeu `{"id":7}` é o que faz o aperto parecer ter chegado em algum lugar.
+    pub fn resumo(&self) -> String {
+        let resposta = match &self.corpo {
+            Some(valor) => {
+                let texto = valor.to_string();
+                let caracteres = texto.chars().count();
+                if caracteres > 120 {
+                    let corto: String = texto.chars().take(120).collect();
+                    format!("{corto}… ({caracteres} caracteres)")
+                } else {
+                    texto
+                }
+            }
+            None => "sem corpo".to_string(),
+        };
+        format!("{} {} — {resposta}", self.verbo, self.codigo)
+    }
+}
+
+/// O que seria mandado, montado sem tocar na rede. O aperto mostra isto antes: um `PUT` que
+/// leva a coluna errada no caminho é descoberto na tela, não no servidor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Previa {
+    pub verbo: &'static str,
+    /// O endereço como o autor o escreveu, com a linha dentro e o `%VAR%` por expandir —
+    /// mostrar o token expandido seria escrever o segredo na tela do IDE.
+    pub url: String,
+    /// O corpo JSON compacto. `None` é o verbo que não manda corpo.
+    pub corpo: Option<String>,
+    /// Os nomes dos cabeçalhos que vão junto. Os valores ficam onde nasceram: no ambiente.
+    pub cabecalhos: Vec<String>,
+}
+
+/// Resposta de escrita não é lista: um eco de erro enorme não precisa entrar na memória, e o
+/// corpo de sucesso costuma ser a linha que acabou de ser gravada.
+const LIMITE_RESPOSTA_ESCRITA: u64 = 64 * 1024;
+
+/// A linha como a API a lê: as colunas da fonte em objeto JSON, sem as células vazias. Mandar
+/// `null` no que ninguém tocou apagaria coluna na API, e mandar `""` num inteiro daria erro de
+/// validação em vez de deixar o campo de fora.
+fn corpo_da_linha(registro: &[(String, DataValue)]) -> Option<serde_json::Value> {
+    let mut mapa = serde_json::Map::new();
+    for (nome, valor) in registro {
+        match valor.para_json() {
+            ValorJson::Ausente => {}
+            ValorJson::Booleano(v) => {
+                mapa.insert(nome.clone(), serde_json::Value::Bool(v));
+            }
+            ValorJson::Inteiro(v) => {
+                mapa.insert(nome.clone(), serde_json::json!(v));
+            }
+            ValorJson::Numero(v) => {
+                if let Some(n) = serde_json::Number::from_f64(v) {
+                    mapa.insert(nome.clone(), serde_json::Value::Number(n));
+                }
+            }
+            ValorJson::Texto(v) => {
+                mapa.insert(nome.clone(), serde_json::Value::String(v));
+            }
+        }
+    }
+    (!mapa.is_empty()).then(|| serde_json::Value::Object(mapa))
+}
+
+/// Esquema + servidor de um endereço, em caixa baixa: é o que diz para onde o cabeçalho de
+/// acesso vai. Comparar a casa, e não o caminho inteiro, deixa a escrita morar em outro
+/// caminho do mesmo servidor.
+fn casa_do(url: &str) -> String {
+    let Some((esquema, resto)) = url.split_once("://") else {
+        return String::new();
+    };
+    let casa = resto.split(['/', '?', '#']).next().unwrap_or(resto);
+    format!("{}{}", esquema.to_lowercase(), casa.to_lowercase())
+}
+
+/// A origem lida e o endereço conferidos antes de qualquer byte sair da máquina.
+struct Rota {
+    verbo: &'static str,
+    /// Com o ambiente dentro: é o que a requisição usa.
+    envio: String,
+    /// Sem ambiente, com a linha dentro: é o que a tela mostra e o que o erro nomeia.
+    mostra: String,
+    corpo: Option<serde_json::Value>,
+    /// Os cabeçalhos da origem já expandidos. Só quem manda de verdade os vê.
+    cabecalhos: Vec<Cabecalho>,
+}
+
+fn rota(
+    operacao: &Operacao,
+    origem: &str,
+    registro: &[(String, DataValue)],
+) -> Result<Rota, String> {
+    // A origem é a dona do acesso: foi ela que o autor abasteceu de `%VAR%`, então é ela que
+    // diz quem somos. Ler o plano expandido herda o cabeçalho sem duplicá-lo em lugar nenhum.
+    let Conector::Http {
+        url, cabecalhos, ..
+    } = conector(origem)?.expandido().map_err(|e| e.to_string())?
+    else {
+        return Err(format!(
+            "a origem «{origem}» não é REST — escrita de volta só faz sentido em endereço com verbo"
+        ));
+    };
+    // Ambiente primeiro, linha depois: é a ordem que impede o conteúdo de uma célula de ser
+    // lido como variável de ambiente.
+    let envio = operacao.endereco(registro).map_err(|e| e.to_string())?;
+    if casa_do(&envio) != casa_do(&url) {
+        return Err(format!(
+            "a operação {} vai para outra casa que não a da origem — o acesso declarado na \
+             origem iria junto, e a escrita nunca é para um servidor que o autor não escolheu",
+            operacao.verbo.rotulo()
+        ));
+    }
+    Ok(Rota {
+        verbo: operacao.verbo.rotulo(),
+        envio,
+        mostra: operacao
+            .url_resolvida(registro)
+            .map_err(|e| e.to_string())?,
+        corpo: operacao
+            .manda_corpo()
+            .then(|| corpo_da_linha(registro))
+            .flatten(),
+        cabecalhos,
+    })
+}
+
+/// O pedido que a operação faria, sem sair do lugar.
+pub fn prever(
+    operacao: &Operacao,
+    origem: &str,
+    registro: &[(String, DataValue)],
+) -> Result<Previa, String> {
+    let rota = rota(operacao, origem, registro)?;
+    Ok(Previa {
+        verbo: rota.verbo,
+        url: rota.mostra,
+        corpo: rota
+            .corpo
+            .as_ref()
+            .map(|valor| serde_json::to_string(valor).map_err(|e| e.to_string()))
+            .transpose()?,
+        cabecalhos: rota.cabecalhos.iter().map(|c| c.nome.clone()).collect(),
+    })
+}
+
+/// Manda a linha para a operação declarada no manifesto e traz o que a API respondeu.
+///
+/// Uma linha por aperto, como o `Post` do `TDataSource`: mandar a grade inteira criaria a
+/// mesma linha tantas vezes quanto registros ela tem, e o Aether não adivinha qual das duas o
+/// autor quis.
+pub fn enviar(
+    operacao: &Operacao,
+    origem: &str,
+    registro: &[(String, DataValue)],
+) -> Result<Envio, String> {
+    let rota = rota(operacao, origem, registro)?;
+    let agente = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(20))
+        .redirects(3)
+        .build();
+    let mut pedido = match operacao.verbo {
+        Verbo::Post => agente.post(&rota.envio),
+        Verbo::Put => agente.put(&rota.envio),
+        Verbo::Patch => agente.patch(&rota.envio),
+        Verbo::Delete => agente.delete(&rota.envio),
+    };
+    for cabecalho in &rota.cabecalhos {
+        pedido = pedido.set(&cabecalho.nome, &cabecalho.valor);
+    }
+    let corpo = match &rota.corpo {
+        Some(valor) => {
+            let texto = serde_json::to_vec(valor).map_err(|e| e.to_string())?;
+            pedido = pedido.set("Content-Type", "application/json");
+            Some(texto)
+        }
+        None => None,
+    };
+    let resposta = match match &corpo {
+        Some(texto) => pedido.send_bytes(texto),
+        None => pedido.call(),
+    } {
+        Ok(resposta) => resposta,
+        Err(ureq::Error::Status(codigo, resposta)) => {
+            // O nome que aparece é o endereço como o autor o escreveu, nunca o ambiente
+            // dentro dele: o aperto pode falhar na frente de outra pessoa.
+            return Err(format!(
+                "{} {} respondeu {codigo}{}",
+                rota.verbo,
+                rota.mostra,
+                eco_da_resposta(resposta)
+            ));
+        }
+        Err(erro) => {
+            return Err(format!(
+                "não falei com {} {}: {}",
+                rota.verbo,
+                rota.mostra,
+                detalhe(&erro)
+            ));
+        }
+    };
+    Ok(Envio {
+        verbo: rota.verbo,
+        codigo: resposta.status() as u16,
+        corpo: ler_corpo_json(resposta),
+    })
+}
+
+/// A porta do código gerado: a operação como o manifesto a escreve, em texto. É o mesmo
+/// caminho do `enviar`, com a leitura do texto dentro — o app não precisa conhecer o tipo da
+/// operação nem carregar um parser no handler que aperta o botão.
+pub fn enviar_por(
+    origem: &str,
+    operacao: &str,
+    registro: &[(String, DataValue)],
+) -> Result<Envio, String> {
+    let declarada = Operacao::analisar(operacao)
+        .map_err(|e| e.to_string())?
+        .ok_or("a fonte não declara operação de escrita")?;
+    enviar(&declarada, origem, registro)
+}
+
+/// O JSON da resposta, quando ela é JSON e cabe no bolso. Resposta sem JSON não é erro:
+/// `204 No Content` e API que só diz "ok" em texto existem, e a escrita deu certo.
+fn ler_corpo_json(resposta: ureq::Response) -> Option<serde_json::Value> {
+    let mut bruto = Vec::new();
+    resposta
+        .into_reader()
+        .take(LIMITE_RESPOSTA_ESCRITA)
+        .read_to_end(&mut bruto)
+        .ok()?;
+    serde_json::from_slice(&bruto).ok()
+}
+
+/// Por que a API recusou, em uma linha. O corpo do erro costuma dizer o nome do campo — é a
+/// resposta mais útil do aperto —, e ela é aparada para não virar parede de texto.
+fn eco_da_resposta(resposta: ureq::Response) -> String {
+    let Some(valor) = ler_corpo_json(resposta) else {
+        return String::new();
+    };
+    let texto: String = valor.to_string().chars().take(240).collect();
+    if texto.is_empty() || texto == "null" {
+        String::new()
+    } else {
+        format!(" — {texto}")
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2315,5 +2588,291 @@ mod tests {
         )
         .unwrap_err();
         assert!(erro.contains("passou de"), "{erro}");
+    }
+
+    // ─── A escrita de volta em REST ─────────────────────────────────────────
+    //
+    // O servidor daqui é sempre um `TcpListener` na porta que o sistema der: nenhuma prova
+    // desta fase fala com endereço de verdade.
+
+    fn registro(pares: &[(&str, DataValue)]) -> Vec<(String, DataValue)> {
+        pares
+            .iter()
+            .map(|(c, v)| (c.to_string(), v.clone()))
+            .collect()
+    }
+
+    fn operacao(texto: &str) -> Operacao {
+        Operacao::analisar(texto)
+            .unwrap_or_else(|e| panic!("«{texto}»: {e}"))
+            .expect("operação")
+    }
+
+    /// Servidor que grava o pedido inteiro — linha, cabeçalhos e corpo. A escrita só é
+    /// provada de verdade quando dá para ler o que saiu da máquina.
+    fn servidor_escrita(
+        corpo: &'static str,
+        codigo: u16,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let escala = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/pedidos",
+            escala.local_addr().unwrap().port()
+        );
+        let pedidos = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let eco = pedidos.clone();
+        thread::spawn(move || {
+            for conexão in escala.incoming() {
+                let Ok(mut conexão) = conexão else { break };
+                let texto = ler_pedido_com_corpo(&mut conexão);
+                eco.lock().unwrap().push(texto);
+                let cabecalho = format!(
+                    "HTTP/1.1 {codigo} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    corpo.len()
+                );
+                let _ = conexão.write_all(cabecalho.as_bytes());
+                let _ = conexão.write_all(corpo.as_bytes());
+                let _ = conexão.flush();
+            }
+        });
+        (url, pedidos)
+    }
+
+    /// Cabeçalho + o corpo que o `Content-Length` promete, com prazo de leitura: sem prazo,
+    /// um cliente que não fecha a conexão deixaria o teste pendurado.
+    fn ler_pedido_com_corpo(conexão: &mut std::net::TcpStream) -> String {
+        let _ = conexão.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut tamponamento = [0u8; 1024];
+        let mut bruto: Vec<u8> = Vec::new();
+        let mut corte = None;
+        let mut prometido = 0usize;
+        while bruto.len() < 64 * 1024 {
+            match conexão.read(&mut tamponamento) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    bruto.extend_from_slice(&tamponamento[..n]);
+                    if corte.is_none() {
+                        corte = bruto.windows(4).position(|w| w == b"\r\n\r\n");
+                        if let Some(corte) = corte {
+                            let cabecalho = String::from_utf8_lossy(&bruto[..corte]).into_owned();
+                            prometido = cabecalho
+                                .lines()
+                                .find_map(|linha| {
+                                    let (nome, valor) = linha.split_once(':')?;
+                                    nome.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| valor.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                        }
+                    }
+                    let Some(corte) = corte else { continue };
+                    if bruto.len() >= corte + 4 + prometido {
+                        break;
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&bruto).into_owned()
+    }
+
+    /// A prévia é o que o IDE mostra antes do aperto: o endereço como o autor o escreveu, o
+    /// corpo que a linha forma, e o nome dos cabeçalhos — nunca o segredo deles.
+    #[test]
+    fn a_preve_mostra_o_pedido_sem_tocar_na_rede() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        unsafe { std::env::set_var("AETHER_TESTE_CANAL", "ide") };
+        let (url, pedidos) = servidor_escrita("{}", 200);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%; X-Canal: ide}}");
+        let op = operacao(&format!("PUT {url}/{{id}}?canal=%AETHER_TESTE_CANAL%"));
+        let linha = registro(&[
+            ("id", DataValue::Inteiro(7)),
+            ("cliente", DataValue::texto("Ana")),
+            ("nota", DataValue::Vazio),
+        ]);
+
+        let previa = prever(&op, &origem, &linha).unwrap();
+        assert_eq!(previa.verbo, "PUT");
+        assert_eq!(
+            previa.url,
+            format!("{url}/7?canal=%AETHER_TESTE_CANAL%"),
+            "a tela mostra o endereço do autor, com a variável por expandir"
+        );
+        assert_eq!(
+            previa.corpo.as_deref(),
+            Some("{\"id\":7,\"cliente\":\"Ana\"}"),
+            "célula vazia fica de fora do corpo"
+        );
+        assert_eq!(previa.cabecalhos, ["Authorization", "X-Canal"]);
+        assert!(
+            !format!("{previa:?}").contains("segredo-que-nao-entra"),
+            "a prévia não escreve o token na tela: {previa:?}"
+        );
+        assert!(
+            pedidos.lock().unwrap().is_empty(),
+            "olhar a prévia não manda nada"
+        );
+    }
+
+    /// O aperto: verbo, caminho com a variável expandida, corpo sem as células vazias e o
+    /// acesso herdado da origem — tudo junto no que o servidor recebeu.
+    #[test]
+    fn a_escrita_manda_a_linha_pela_operacao_declarada() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        unsafe { std::env::set_var("AETHER_TESTE_CANAL", "ide") };
+        let (url, pedidos) = servidor_escrita("{\"id\":9}", 201);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%}}");
+        let op = operacao(&format!("POST {url}?canal=%AETHER_TESTE_CANAL%"));
+        let linha = registro(&[
+            ("cliente", DataValue::texto("Ana")),
+            ("itens", DataValue::Inteiro(2)),
+            ("total", DataValue::Decimal(12.5)),
+            ("pago", DataValue::logico(false)),
+            ("nota", DataValue::Vazio),
+        ]);
+
+        let envio = enviar(&op, &origem, &linha).unwrap();
+        assert_eq!(envio.codigo, 201);
+        assert_eq!(envio.verbo, "POST");
+        assert_eq!(envio.corpo, Some(serde_json::json!({ "id": 9 })));
+        assert!(envio.resumo().contains("201"), "{}", envio.resumo());
+        assert!(envio.resumo().contains("{\"id\":9}"), "{}", envio.resumo());
+
+        let eco = pedidos.lock().unwrap().join("|");
+        assert!(
+            eco.starts_with("POST /pedidos?canal=ide HTTP/1.1"),
+            "a linha de pedido: {eco}"
+        );
+        assert!(eco.contains("Content-Type: application/json"), "{eco}");
+        assert!(
+            eco.contains("\"cliente\":\"Ana\",\"itens\":2,\"total\":12.5,\"pago\":false"),
+            "o corpo é a linha nos tipos dela: {eco}"
+        );
+        assert!(!eco.contains("\"nota\""), "{eco}");
+        assert!(
+            eco.contains("Authorization: Bearer segredo-que-nao-entra-no-manifesto"),
+            "o acesso vem da origem: {eco}"
+        );
+    }
+
+    /// Apagar é o verbo que não tem o que mandar: o caminho diz qual linha é.
+    #[test]
+    fn apagar_manda_s_o_endereco() {
+        let (url, pedidos) = servidor_escrita("", 204);
+        let op = operacao(&format!("DELETE {url}/{{id}}"));
+        let linha = registro(&[
+            ("id", DataValue::Inteiro(7)),
+            ("cliente", DataValue::texto("Ana")),
+        ]);
+
+        assert_eq!(prever(&op, &url, &linha).unwrap().corpo, None);
+        let envio = enviar(&op, &url, &linha).unwrap();
+        assert_eq!(envio.codigo, 204);
+        assert_eq!(envio.corpo, None, "204 não devolve JSON");
+        assert!(envio.resumo().contains("sem corpo"), "{}", envio.resumo());
+
+        let eco = pedidos.lock().unwrap().join("|");
+        assert!(eco.starts_with("DELETE /pedidos/7 HTTP/1.1"), "{eco}");
+        assert!(!eco.contains("application/json"), "{eco}");
+    }
+
+    /// A API recusou: o aperto diz o código e o motivo que ela deu, no endereço como o autor
+    /// o escreveu — o valor da variável não vai para a mensagem.
+    #[test]
+    fn a_recusa_da_api_vem_com_codigo_e_motivo() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        unsafe { std::env::set_var("AETHER_TESTE_CANAL", "ide") };
+        let (url, _) = servidor_escrita("{\"erro\":\"campo obrigatório\"}", 422);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%}}");
+        let op = operacao(&format!("PUT {url}/{{id}}?canal=%AETHER_TESTE_CANAL%"));
+        let linha = registro(&[("id", DataValue::Inteiro(7))]);
+
+        let erro = enviar(&op, &origem, &linha).unwrap_err();
+        assert!(erro.contains("422"), "{erro}");
+        assert!(erro.contains("campo obrigatório"), "{erro}");
+        assert!(erro.contains("%AETHER_TESTE_CANAL%"), "{erro}");
+        assert!(!erro.contains("canal=ide"), "{erro}");
+        assert!(!erro.contains("segredo-que-nao-entra"), "{erro}");
+    }
+
+    /// O acesso é da origem. Mandar a linha para outro servidor levaria o token dela junto,
+    /// então a escrita recusa antes de conectar — e a prévia recusa junto, para o IDE não
+    /// prometer o que o aperto não faz.
+    #[test]
+    fn a_escrita_nao_sai_da_casa_da_origem() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        let (url, pedidos) = servidor_escrita("{}", 200);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%}}");
+        let linha = registro(&[("id", DataValue::Inteiro(7))]);
+
+        for casa in [
+            "PUT https://api.de-fora.test/pedidos/{id}",
+            "PUT http://127.0.0.1:1/pedidos/{id}",
+            "PUT http://localhost/pedidos/{id}",
+        ] {
+            let op = Operacao::analisar(casa).unwrap().expect("operação");
+            let erro = enviar(&op, &origem, &linha).unwrap_err();
+            assert!(erro.contains("outra casa"), "{casa} → {erro}");
+            assert!(
+                prever(&op, &origem, &linha).is_err(),
+                "{casa} passou na prévia?"
+            );
+        }
+        assert!(
+            pedidos.lock().unwrap().is_empty(),
+            "recusou antes de conectar"
+        );
+        // Mesmo servidor, outro caminho, continua sendo a casa da origem.
+        let outro = format!("PUT {url}/chefes/{{id}}");
+        let op = Operacao::analisar(&outro).unwrap().expect("operação");
+        prever(&op, &origem, &linha).unwrap();
+    }
+
+    /// Sem a variável não há para onde mandar: o Aether não manda URL pela metade.
+    #[test]
+    fn variavel_que_nao_existe_recusa_antes_de_mandar() {
+        let (url, pedidos) = servidor_escrita("{}", 200);
+        let op = operacao(&format!("PUT {url}/{{id}}?canal=%AETHER_TESTE_AUSENTE%"));
+        let linha = registro(&[("id", DataValue::Inteiro(7))]);
+        let erro = enviar(&op, &url, &linha).unwrap_err();
+        assert!(erro.contains("AETHER_TESTE_AUSENTE"), "{erro}");
+        assert!(pedidos.lock().unwrap().is_empty());
+    }
+
+    /// A célula da grade nunca é lida como ambiente: valor com cara de `%VAR%` sai codificado
+    /// no caminho, e o token do servidor não vai no lombo de quem digitou.
+    #[test]
+    fn celula_com_cara_de_variavel_nao_abre_o_servidor() {
+        unsafe { std::env::set_var("AETHER_TESTE_TOKEN", "segredo-que-nao-entra-no-manifesto") };
+        let (url, pedidos) = servidor_escrita("{}", 200);
+        let origem = format!("{url}{{Authorization: Bearer %AETHER_TESTE_TOKEN%}}");
+        let op = operacao(&format!("PUT {url}/clientes/{{nome}}"));
+        let linha = registro(&[("nome", DataValue::texto("%AETHER_TESTE_TOKEN%/Ana"))]);
+
+        enviar(&op, &origem, &linha).unwrap();
+        let eco = pedidos.lock().unwrap().join("|");
+        assert!(
+            eco.starts_with("PUT /pedidos/clientes/%25AETHER_TESTE_TOKEN%25%2FAna HTTP/1.1"),
+            "{eco}"
+        );
+        assert!(
+            eco.matches("segredo-que-nao-entra").count() == 1,
+            "o token só uma vez, no cabeçalho: {eco}"
+        );
+    }
+
+    #[test]
+    fn origem_que_nao_e_rest_nao_tem_onde_escrever() {
+        for origem in [
+            "csv:dados/pedidos.csv",
+            "sqlite:loja.db#pedidos",
+            "odbc:DSN_LOJA#pedidos",
+        ] {
+            let op = operacao("PUT https://api.acme.test/pedidos/{id}");
+            let linha = registro(&[("id", DataValue::Inteiro(1))]);
+            let erro = prever(&op, origem, &linha).unwrap_err();
+            assert!(erro.contains("não é REST"), "{origem} → {erro}");
+        }
     }
 }
