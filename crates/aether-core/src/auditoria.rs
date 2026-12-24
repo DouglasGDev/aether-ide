@@ -159,14 +159,6 @@ fn chave_do_tipo(tipo: &ComponentType) -> String {
     }
 }
 
-fn rotulo_do_nav(mode: NavMode, tela: &str) -> String {
-    match mode {
-        NavMode::Back => "voltar".to_string(),
-        NavMode::Replace => format!("{tela} (trocar)"),
-        NavMode::Push => format!("{tela} (empilhar)"),
-    }
-}
-
 /// Componente que mostra letra — os outros só pintam forma.
 fn mostra_letra(tipo: &ComponentType) -> bool {
     matches!(
@@ -508,6 +500,36 @@ fn auditar_eventos(
                 ),
             });
         }
+        // As duas variantes que o gerador não conecta: o desenho promete um comportamento e
+        // o app não faz nada — dizer isso vale mais do que calar e deixar o autor descobrir.
+        match &binding.handler {
+            EventHandler::RustCode(codigo) => rel.achados.push(Achado {
+                gravidade: Gravidade::Aviso,
+                codigo: "acao-codigo-solto",
+                tela: doc.name.clone(),
+                componente: nome.to_string(),
+                descricao: format!(
+                    "o evento [{}] guarda código escrito, mas a geração só liga nome de função: \
+                     «{}» não roda — crie a função e aponte o vínculo para ela",
+                    binding.event_name,
+                    codigo.trim().chars().take(40).collect::<String>()
+                ),
+            }),
+            EventHandler::SetProperty(alvo, campo, _) if doc.root.find(*alvo).is_some() => {
+                rel.achados.push(Achado {
+                    gravidade: Gravidade::Aviso,
+                    codigo: "acao-propriedade-fora-do-runtime",
+                    tela: doc.name.clone(),
+                    componente: nome.to_string(),
+                    descricao: format!(
+                        "o evento [{}] escreve em «{campo}» de outro componente, mas o runtime \
+                         não aplica escrita de propriedade: nada acontece — faça isso na função",
+                        binding.event_name
+                    ),
+                })
+            }
+            _ => {}
+        }
         if !suportados.contains(&binding.event_name.as_str()) {
             rel.achados.push(Achado {
                 gravidade: Gravidade::Bloqueiro,
@@ -550,10 +572,7 @@ fn auditar_eventos(
                 ),
             });
         }
-        let destino = binding
-            .nav
-            .as_ref()
-            .map(|nav| rotulo_do_nav(nav.mode, nav.screen.as_str()));
+        let destino = binding.nav.as_ref().map(|nav| nav.rotulo());
         let cursor = binding
             .cursor
             .as_ref()
@@ -1263,6 +1282,49 @@ mod tests {
         let rel = auditar_projeto(&projeto(), &docs);
         assert!(codigo(&rel, "acao-sem-funcao").is_some());
         assert_eq!(rel.acoes[0].funcao, "(vazia)");
+    }
+
+    #[test]
+    fn codigo_solto_confessa_que_nao_roda() {
+        let mut docs = docs_inteiros();
+        docs[0].1.root.children[0].events[0].handler =
+            EventHandler::RustCode("app.grava();".into());
+        let rel = auditar_projeto(&projeto(), &docs);
+        let achado = codigo(&rel, "acao-codigo-solto").expect("avisa o código que não roda");
+        assert_eq!(achado.gravidade, Gravidade::Aviso);
+        assert!(
+            achado.descricao.contains("não roda"),
+            "{}",
+            achado.descricao
+        );
+        assert!(rel.pode_gerar(), "é aviso, não bloqueiro: {}", rel.texto());
+        assert!(
+            rel.acoes
+                .iter()
+                .any(|acao| acao.funcao.starts_with("código solto:")),
+            "a lista de ações mostra a variante: {}",
+            rel.texto()
+        );
+    }
+
+    #[test]
+    fn escrever_propriedade_viva_tambem_confessa() {
+        let mut docs = docs_inteiros();
+        let alvo = docs[0].1.root.children[1].id;
+        docs[0].1.root.children[0].events[0].handler = EventHandler::SetProperty(
+            alvo,
+            "text".into(),
+            crate::PropertyValue::String("oi".into()),
+        );
+        let rel = auditar_projeto(&projeto(), &docs);
+        assert_eq!(
+            codigo(&rel, "acao-propriedade-fora-do-runtime").map(|a| a.gravidade),
+            Some(Gravidade::Aviso)
+        );
+        assert!(
+            codigo(&rel, "propriedade-para-componente-morto").is_none(),
+            "o alvo está vivo: só um dos dois fala"
+        );
     }
 
     #[test]

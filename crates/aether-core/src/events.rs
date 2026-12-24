@@ -45,6 +45,30 @@ impl NavTarget {
             _ => Some(self.screen.as_str()),
         }
     }
+
+    /// O destino dito em português, como o autor lê em qualquer lista do IDE.
+    /// Dono único da frase: auditoria, índice de ações e painel de navegação copiam daqui.
+    pub fn rotulo(&self) -> String {
+        match self.mode {
+            NavMode::Back => "voltar".to_string(),
+            NavMode::Replace => format!("{} (trocar)", self.screen),
+            NavMode::Push => format!("{} (empilhar)", self.screen),
+        }
+    }
+
+    /// `vai para Cardapio (trocar)` — a forma longa que entra no resumo de uma ação.
+    pub fn resumo(&self) -> String {
+        format!("vai para {}", self.rotulo())
+    }
+
+    /// Como o modo se chama sozinho, sem nome de tela: para o seletor do inspetor.
+    pub fn modo_rotulo(mode: NavMode) -> &'static str {
+        match mode {
+            NavMode::Back => "voltar",
+            NavMode::Replace => "trocar",
+            NavMode::Push => "empilhar",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
