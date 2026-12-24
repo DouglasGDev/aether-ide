@@ -1339,3 +1339,175 @@ fn o_rascunho_do_inspetor_responde_a_fala_e_a_casa_no_tab() {
     lista.visible = false;
     assert_eq!(casa_na_tela(raiz, &lista), None);
 }
+
+/// A operação de escrita mora no manifesto como texto, igual à origem: um campo que o autor
+/// lê, edita e o IDE mostra sem formulário nenhum no meio.
+#[test]
+fn a_operacao_vai_para_o_manifesto_e_volta_igual() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Pedido");
+    projeto.sources.push(
+        DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("https://api.acme.test/v1/pedidos")
+            .with_escrita("PUT https://api.acme.test/v1/pedidos/{cliente}"),
+    );
+    projeto.validate().unwrap();
+    let texto = projeto.to_ron().unwrap();
+    assert!(
+        texto.contains("PUT https://api.acme.test/v1/pedidos/{cliente}"),
+        "o manifesto guarda o que o autor escreveu: {texto}"
+    );
+    let lido = AppProject::from_ron(&texto).unwrap();
+    assert_eq!(lido, projeto);
+    let operacao = lido
+        .fonte("pedido")
+        .unwrap()
+        .operacao()
+        .unwrap()
+        .expect("operação lida de volta");
+    assert_eq!(operacao.verbo, Verbo::Put);
+    assert_eq!(operacao.marcadores(), ["cliente"]);
+}
+
+#[test]
+fn a_fonte_sem_operacao_nao_escreve_a_chave() {
+    let mut projeto = AppProject::new("Loja");
+    projeto.add_screen("Pedido");
+    projeto.sources.push(
+        DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_origem("https://api.acme.test/v1/pedidos"),
+    );
+    let texto = projeto.to_ron().unwrap();
+    assert!(
+        !texto.contains("escrita"),
+        "fonte só de leitura continua byte a byte a mesma: {texto}"
+    );
+    let fonte = AppProject::from_ron(&texto).unwrap();
+    let fonte = fonte.fonte("pedido").unwrap();
+    assert_eq!(fonte.escrita, None);
+    assert_eq!(fonte.operacao().unwrap(), None);
+    assert!(
+        DataSource::new("p").with_escrita("   ").escrita.is_none(),
+        "espaço no campo é fonte sem escrita"
+    );
+}
+
+#[test]
+fn a_operacao_sozinha_nao_valida() {
+    for origem in [
+        None,
+        Some("csv:dados/pedidos.csv"),
+        Some("sqlite:loja.db#pedidos"),
+        Some("odbc:DSN=Loja"),
+    ] {
+        let mut fonte = DataSource::new("pedido")
+            .with_field("cliente", FieldType::Texto)
+            .with_escrita("PUT https://api.acme.test/pedidos/{cliente}");
+        fonte.origem = origem.map(str::to_string);
+        let erro = fonte.validate().unwrap_err().to_string();
+        assert!(
+            erro.contains("não tem onde escrever"),
+            "{origem:?} → {erro}"
+        );
+    }
+
+    let torta = DataSource::new("pedido")
+        .with_field("cliente", FieldType::Texto)
+        .with_origem("https://api.acme.test/pedidos")
+        .with_escrita("GET https://api.acme.test/pedidos");
+    let erro = torta.validate().unwrap_err().to_string();
+    assert!(erro.contains("não escreve nada"), "{erro}");
+}
+
+#[test]
+fn a_operacao_pede_coluna_que_a_fonte_nao_tem() {
+    let mut fonte = DataSource::new("pedido")
+        .with_field("cliente", FieldType::Texto)
+        .with_origem("https://api.acme.test/pedidos")
+        .with_escrita("PUT https://api.acme.test/pedidos/{id}");
+    let erro = fonte.validate().unwrap_err().to_string();
+    assert!(erro.contains("pede {id}"), "{erro}");
+
+    fonte.escrita = Some("PUT https://api.acme.test/pedidos/{cliente}".into());
+    fonte.validate().unwrap();
+}
+
+#[test]
+fn o_registro_do_cursor_so_tem_as_colunas_da_fonte() {
+    let mut fonte = DataSource::new("pedido")
+        .with_field("cliente", FieldType::Texto)
+        .with_field("itens", FieldType::Inteiro);
+    fonte
+        .linhas
+        .push(vec![DataValue::texto("Ana"), DataValue::Inteiro(2)]);
+    fonte.linhas.push(vec![DataValue::texto("Bia")]);
+    assert_eq!(
+        fonte.registro(0),
+        vec![
+            ("cliente".to_string(), DataValue::texto("Ana")),
+            ("itens".to_string(), DataValue::Inteiro(2)),
+        ]
+    );
+    assert_eq!(
+        fonte.registro(1)[1].1,
+        DataValue::Vazio,
+        "linha curta não empresta valor de outra"
+    );
+    assert!(
+        fonte.registro(9).is_empty(),
+        "cursor fora da faixa não inventa registro"
+    );
+}
+
+#[test]
+fn o_valor_da_fonte_vira_json_do_seu_tipo() {
+    assert_eq!(
+        DataValue::texto("Ana").para_json(),
+        ValorJson::Texto("Ana".into())
+    );
+    assert_eq!(DataValue::Inteiro(7).para_json(), ValorJson::Inteiro(7));
+    assert_eq!(DataValue::Decimal(1.5).para_json(), ValorJson::Numero(1.5));
+    assert_eq!(
+        DataValue::logico(true).para_json(),
+        ValorJson::Booleano(true)
+    );
+    assert_eq!(
+        DataValue::Data("2026-12-23".into()).para_json(),
+        ValorJson::Texto("2026-12-23".into())
+    );
+    assert_eq!(
+        DataValue::texto("  Ana  ").para_json(),
+        ValorJson::Texto("  Ana  ".into()),
+        "o corpo manda o texto como ele está na célula"
+    );
+    assert_eq!(DataValue::Vazio.para_json(), ValorJson::Ausente);
+    assert_eq!(
+        DataValue::Decimal(f64::NAN).para_json(),
+        ValorJson::Ausente,
+        "número que não é número não apaga a coluna"
+    );
+}
+
+#[test]
+fn so_o_que_identifica_a_linha_vai_para_o_caminho() {
+    assert_eq!(DataValue::inteiro(42).no_caminho().as_deref(), Some("42"));
+    assert_eq!(
+        DataValue::logico(false).no_caminho().as_deref(),
+        Some("false")
+    );
+    assert_eq!(DataValue::Decimal(1.5).no_caminho().as_deref(), Some("1.5"));
+    assert_eq!(
+        DataValue::texto("  Ana  ").no_caminho().as_deref(),
+        Some("Ana"),
+        "o caminho aparas as beiras, que não identificam ninguém"
+    );
+    for mudo in [
+        DataValue::Vazio,
+        DataValue::texto("   "),
+        DataValue::Decimal(f64::NAN),
+    ] {
+        assert_eq!(mudo.no_caminho(), None, "{mudo:?} não identifica linha");
+    }
+}

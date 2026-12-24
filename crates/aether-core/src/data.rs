@@ -132,6 +132,37 @@ impl DataValue {
         }
     }
 
+    /// O valor como o mundo de fora o recebe: o JSON de uma API, peça por peça. Não é o
+    /// texto da tela — `Logico` vai `true`/`false` e não erdadeiro\, `Decimal` não ganha
+    /// separador de milhar, e `Vazio` sai da lista em vez de mandar string vazia: célula
+    /// em branco é coluna sem valor, não coluna apagada.
+    pub fn para_json(&self) -> ValorJson {
+        match self {
+            Self::Vazio => ValorJson::Ausente,
+            Self::Logico(v) => ValorJson::Booleano(*v),
+            Self::Inteiro(v) => ValorJson::Inteiro(*v),
+            Self::Decimal(v) if v.is_finite() => ValorJson::Numero(*v),
+            Self::Decimal(_) => ValorJson::Ausente,
+            Self::Texto(v) | Self::Data(v) => ValorJson::Texto(v.clone()),
+        }
+    }
+
+    /// O texto que identifica a linha num caminho de URL. `None` é linha sem o que
+    /// escrever — quem monta o endereço recusa com nome em vez de mandar `/{Id}<`.
+    pub fn no_caminho(&self) -> Option<String> {
+        match self {
+            Self::Vazio => None,
+            Self::Logico(v) => Some(if *v { "true" } else { "false" }.to_string()),
+            Self::Inteiro(v) => Some(v.to_string()),
+            Self::Decimal(v) if v.is_finite() => Some(format_decimal(*v)),
+            Self::Decimal(_) => None,
+            Self::Texto(v) | Self::Data(v) => {
+                let aparado = v.trim();
+                (!aparado.is_empty()).then(|| aparado.to_string())
+            }
+        }
+    }
+
     /// Converte o texto lido de um arquivo (ou digitado no IDE) para o tipo da coluna.
     /// O que não bate vira `Vazio` — importar um CSV torto não pode derrubar o app.
     pub fn analisar(tipo: FieldType, bruto: &str) -> Self {
@@ -180,6 +211,18 @@ impl DataValue {
     }
 }
 
+/// O escalar que uma célula vira em JSON. Mora no core porque é o tipo declarado no
+/// manifesto que decide a forma, e quem manda (o `aether-data`) só traduz.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValorJson {
+    /// Celula vazia: sai do corpo, em vez de mandar null ou string vazia e apagar a coluna.
+    Ausente,
+    Booleano(bool),
+    Inteiro(i64),
+    Numero(f64),
+    Texto(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataField {
     pub nome: String,
@@ -202,6 +245,12 @@ pub struct DataSource {
     /// continua mandando, mesmo com a origem escrita.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u32>,
+    /// A operação que escreve de volta na origem REST — `POST https://api/pedidos`,
+    /// `PUT https://api/pedidos/{id}`. Ausente é fonte só de leitura, que é o que toda
+    /// origem REST sempre foi: o Aether não adivinha o caminho de escrita de uma API.
+    /// Mora no manifesto, junto da origem, porque é dado do projeto — não de uma tela.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escrita: Option<String>,
 }
 
 /// Ligação de um componente a um campo, como `DataSource` + `DataField` no Delphi.
@@ -323,6 +372,7 @@ impl DataSource {
             linhas: Vec::new(),
             origem: None,
             ttl: None,
+            escrita: None,
         }
     }
 
@@ -344,6 +394,38 @@ impl DataSource {
     pub fn with_ttl(mut self, segundos: u32) -> Self {
         self.ttl = (segundos > 0).then_some(segundos);
         self
+    }
+
+    /// Declara a operação que escreve de volta na origem. Texto vazio volta a ser fonte
+    /// só de leitura.
+    pub fn with_escrita(mut self, operacao: &str) -> Self {
+        let texto = operacao.trim();
+        self.escrita = (!texto.is_empty()).then(|| texto.to_string());
+        self
+    }
+
+    /// A operação como o autor a escreveu, já lida. `Err` é operação torta no manifesto:
+    /// melhor o IDE apontar na hora do que o aperto do botão não fazer nada.
+    pub fn operacao(&self) -> Result<Option<crate::Operacao>, crate::AetherError> {
+        crate::Operacao::analisar(self.escrita.as_deref().unwrap_or(""))
+    }
+
+    /// A linha como as colunas da fonte a nomeiam: é o que vira corpo de API e o que
+    /// preenche o `{campo}` do endereço. Fora da faixa é lista vazia, não pânico.
+    pub fn registro(&self, linha: usize) -> Vec<(String, DataValue)> {
+        let Some(valores) = self.linhas.get(linha) else {
+            return Vec::new();
+        };
+        self.campos
+            .iter()
+            .enumerate()
+            .map(|(casa, campo)| {
+                (
+                    campo.nome.clone(),
+                    valores.get(casa).cloned().unwrap_or(DataValue::Vazio),
+                )
+            })
+            .collect()
     }
 
     /// Quantos segundos a leitura vale, ou `None` quando a fonte é parada.
@@ -547,6 +629,34 @@ impl DataSource {
                 "o ttl de {} é {} segundos, acima do teto de {TTL_MAXIMO}",
                 self.nome, segundos
             )));
+        }
+        // A operação é lida na validação, não no aperto do botão: manifesto gravado com
+        // «PUT https://…» torto tem de doer no IDE, onde o autor ainda vê o que escreveu.
+        if let Some(operacao) = self.operacao()? {
+            let algum = |texto: &str| {
+                AetherError::InvalidDocument(format!(
+                    "a operação de {} («{}») {texto}",
+                    self.nome,
+                    operacao.escrever()
+                ))
+            };
+            let origem = self
+                .origem
+                .as_deref()
+                .and_then(|origem| crate::Conector::analisar(origem).ok())
+                .flatten();
+            if !matches!(origem, Some(crate::Conector::Http { .. })) {
+                return Err(algum(
+                    "não tem onde escrever — a operação só vale em origem `https:`, que é o conector com endereço e verbo",
+                ));
+            }
+            for marcador in operacao.marcadores() {
+                if self.field_index(&marcador).is_none() {
+                    return Err(algum(&format!(
+                        "pede {{{marcador}}}, e a fonte não tem essa coluna"
+                    )));
+                }
+            }
         }
         Ok(())
     }

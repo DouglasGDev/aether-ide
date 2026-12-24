@@ -661,6 +661,83 @@ pub fn auditar_projeto(projeto: &AppProject, docs: &[(String, DesignDocument)]) 
             }
             Ok(None) => {}
         }
+        // A operação de escrita é a outra metade do conector: endereço e verbo que alguém
+        // aperta. Torta, o botão não faz nada em silêncio — então bloqueia aqui.
+        match fonte.operacao() {
+            Err(erro) => rel.achados.push(Achado {
+                gravidade: Gravidade::Bloqueiro,
+                codigo: "operacao-com-erro",
+                tela: projeto.start.clone(),
+                componente: fonte.nome.clone(),
+                descricao: format!(
+                    "a fonte \"{}\" tem operação de escrita quebrada: {erro}",
+                    fonte.nome
+                ),
+            }),
+            Ok(Some(operacao)) => {
+                if !matches!(
+                    fonte.conector().ok().flatten(),
+                    Some(crate::Conector::Http { .. })
+                ) {
+                    rel.achados.push(Achado {
+                        gravidade: Gravidade::Bloqueiro,
+                        codigo: "operacao-sem-conector",
+                        tela: projeto.start.clone(),
+                        componente: fonte.nome.clone(),
+                        descricao: format!(
+                            "a fonte \"{}\" declara {} mas a origem dela não é REST — \
+                             escrita de volta só faz sentido em endereço com verbo",
+                            fonte.nome,
+                            operacao.escrever()
+                        ),
+                    });
+                }
+                for marcador in operacao.marcadores() {
+                    if fonte.field_index(&marcador).is_none() {
+                        let colunas = fonte
+                            .campos
+                            .iter()
+                            .map(|c| c.nome.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        rel.achados.push(Achado {
+                            gravidade: Gravidade::Bloqueiro,
+                            codigo: "operacao-sem-coluna",
+                            tela: projeto.start.clone(),
+                            componente: fonte.nome.clone(),
+                            descricao: format!(
+                                "a operação de \"{}\" pede {{{marcador}}} e a fonte tem apenas {colunas}",
+                                fonte.nome
+                            ),
+                        });
+                    }
+                }
+                let faltando = operacao
+                    .variaveis()
+                    .into_iter()
+                    .filter(|nome| std::env::var_os(nome).is_none())
+                    .collect::<Vec<_>>();
+                if !faltando.is_empty() {
+                    rel.achados.push(Achado {
+                        gravidade: Gravidade::Aviso,
+                        codigo: "operacao-sem-variavel",
+                        tela: projeto.start.clone(),
+                        componente: fonte.nome.clone(),
+                        descricao: format!(
+                            "o endereço de escrita de \"{}\" pede {} — sem a variável, o aperto \
+                             não tem para onde mandar",
+                            fonte.nome,
+                            faltando
+                                .iter()
+                                .map(|v| format!("%{v}%"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    });
+                }
+            }
+            Ok(None) => {}
+        }
     }
 
     let mut vizinhos: std::collections::BTreeMap<String, Vec<String>> =
@@ -770,6 +847,7 @@ mod tests {
             linhas: vec![vec![DataValue::texto("Ana"), DataValue::Inteiro(2)]],
             origem: None,
             ttl: None,
+            escrita: None,
         }
     }
 
@@ -969,6 +1047,91 @@ mod tests {
             rel.texto()
         );
         let aviso = codigo(&rel, "conector-sem-variavel").expect("avisa da variável faltando");
+        assert_eq!(aviso.gravidade, Gravidade::Aviso);
+        assert!(
+            aviso.descricao.contains("%AETHER_TESTE_AUSENTE%"),
+            "{aviso:?}"
+        );
+        assert!(rel.pode_gerar(), "{}", rel.texto());
+    }
+
+    /// A escrita de volta é a metade do conector que alguém aperta. Operação torta no
+    /// manifesto tem de aparecer no relatório F6: a alternativa é o botão silencioso.
+    #[test]
+    fn a_operacao_torta_bloqueia_e_a_recta_nao_acha_nada() {
+        let docs = docs_inteiros();
+
+        let mut reto = projeto();
+        reto.sources[0].origem = Some("https://acme.test/v1/pedidos".into());
+        reto.sources[0].escrita = Some("PUT https://acme.test/v1/pedidos/{cliente}".into());
+        let rel = auditar_projeto(&reto, &docs);
+        for marca in [
+            "operacao-com-erro",
+            "operacao-sem-conector",
+            "operacao-sem-coluna",
+        ] {
+            assert!(
+                codigo(&rel, marca).is_none(),
+                "{marca} achado em operação reta:\n{}",
+                rel.texto()
+            );
+        }
+        assert!(rel.esta_limpo(), "{}", rel.texto());
+
+        for (escrita, marca, trecho) in [
+            ("PUT", "operacao-com-erro", "escreva o verbo"),
+            ("escrever agora", "operacao-com-erro", "não escreve nada"),
+            (
+                "PUT dados/pedidos.csv",
+                "operacao-com-erro",
+                "não é um endereço",
+            ),
+            (
+                "DELETE https://acme.test/v1/pedidos",
+                "operacao-com-erro",
+                "não diz qual registro é",
+            ),
+            (
+                "PUT https://acme.test/v1/pedidos/{id}",
+                "operacao-sem-coluna",
+                "pede {id}",
+            ),
+        ] {
+            let mut p = projeto();
+            p.sources[0].origem = Some("https://acme.test/v1/pedidos".into());
+            p.sources[0].escrita = Some(escrita.into());
+            let rel = auditar_projeto(&p, &docs);
+            let achado = codigo(&rel, marca)
+                .unwrap_or_else(|| panic!("«{escrita}» devia dar {marca}:\n{}", rel.texto()));
+            assert_eq!(achado.gravidade, Gravidade::Bloqueiro, "{escrita}");
+            assert_eq!(achado.componente, "pedido", "{escrita}");
+            assert!(achado.descricao.contains(trecho), "{achado:?}");
+            assert!(!rel.pode_gerar(), "«{escrita}» gera app?");
+        }
+
+        // Origem que não é REST não tem para onde mandar: o achado diz o verbo.
+        let mut sql = projeto();
+        sql.sources[0].origem = Some("sqlite:loja.db#pedidos".into());
+        sql.sources[0].escrita = Some("PUT https://acme.test/v1/pedidos/{cliente}".into());
+        let rel = auditar_projeto(&sql, &docs);
+        let achado = codigo(&rel, "operacao-sem-conector").expect("sqlite não tem endereço PUT");
+        assert_eq!(achado.gravidade, Gravidade::Bloqueiro);
+        assert!(achado.descricao.contains("PUT"), "{achado:?}");
+        assert!(!rel.pode_gerar());
+
+        // Endereço certo que pede uma variável desta máquina: avisa e deixa gerar, como a
+        // origem de leitura — o app abre com as linhas salvas no projeto.
+        let mut sem_variavel = projeto();
+        sem_variavel.sources[0].origem = Some("https://acme.test/v1/pedidos".into());
+        sem_variavel.sources[0].escrita =
+            Some("PUT https://acme.test/%AETHER_TESTE_AUSENTE%/pedidos/{cliente}".into());
+        let rel = auditar_projeto(&sem_variavel, &docs);
+        assert!(
+            codigo(&rel, "operacao-com-erro").is_none(),
+            "{}",
+            rel.texto()
+        );
+        let aviso = codigo(&rel, "operacao-sem-variavel").expect("avisa da variável faltando");
         assert_eq!(aviso.gravidade, Gravidade::Aviso);
         assert!(
             aviso.descricao.contains("%AETHER_TESTE_AUSENTE%"),

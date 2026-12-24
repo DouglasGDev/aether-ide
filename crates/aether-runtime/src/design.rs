@@ -306,6 +306,7 @@ mod tests {
             ],
             origem: None,
             ttl: None,
+            escrita: None,
         }
     }
 

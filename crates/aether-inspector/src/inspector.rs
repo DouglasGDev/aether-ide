@@ -1706,6 +1706,7 @@ mod tests {
             ],
             origem: None,
             ttl: None,
+            escrita: None,
         }]
     }
 
@@ -1775,6 +1776,7 @@ mod tests {
             linhas: Vec::new(),
             origem: None,
             ttl: None,
+            escrita: None,
         }]
     }
 
