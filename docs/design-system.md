@@ -34,6 +34,7 @@ Daí as proibições, todas nascidas de tela poluída que já existiu:
 | Painel de teste que passa do `screen_rect` | o `Area` sobe entre quadros e o retângulo lido no quadro anterior já era | viewport de teste com altura de sobra e leitura sempre depois da pintura |
 | Recusa de escrita marcada só no aperto | o autor já fechou o painel quando descobre que a operação estava torta | `DataSource::validate` lê a operação no manifesto; o aperto só confirma o que a validação deixou passar |
 | Endereço com o ambiente dentro na prévia | o token do acesso entra na tela, no log e no histórico do IDE | `aether-data::prever` devolve o endereço como o autor o escreveu, com `%VAR%` por expandir |
+| Botão de escrita ligado por decisão do painel | o autor aperta numa origem que o conector não escreve e descobre no erro, depois de fechar o painel | o `ligado` e a dica desligada saem da mesma conta que `gravar_na_origem` despacha (`Conector::analisar` + a regra de tabela inteira) |
 
 ## Anatomia de uma superfície
 

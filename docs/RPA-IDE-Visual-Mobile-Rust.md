@@ -1451,6 +1451,10 @@ banco pelo driver instalado na máquina, e quem falava o SQL era o driver.
    em vez de só do token do REST. A recusa da escrita continua nomeando o que aceita:
    "só sqlite: recebe escrita por tabela".
 
+   *Estado daquele momento*: a frase acima e a dica desligada duraram até a **Fase 42**, que entrega a
+   escrita no ODBC pela chave primária que o catálogo do driver devolve. O que a 35 deixou de pé — o
+   leitor nunca executar o SQL escrito na origem, e segredo só como `%VAR%` — continua valendo.
+
 **Onde o plano desviou.** Duas coisas, ambas contra o meu plano inicial. (a) Eu ia escrever o
 conector para "qualquer plataforma"; o `odbc-sys` não acha cabeçalho para linkar fora do Windows, então
 a dependência virou de alvo e o `odbc()` ganhou um irmão `#[cfg(not(windows))]` que recusa com nome. A
@@ -2148,6 +2152,133 @@ ODBC pela chave primária que o catálogo do driver devolve (`primary_keys()`), 
 IDE de 64 bits alcançar drivers de 32 bits, o **Padding** do layout — que hoje só se lê no resumo de estilo
 e só se escreve no `.aether` —, a `Switch` que falta na paleta de peças, o `DELETE` guiado pelo inspetor
 para o autor apagar a linha da API sem abrir a origem, e a conferência nativa com NVDA/讲述人.
+
+### Fase 42 — Escrita de volta no ODBC pela chave primária do catálogo
+
+**O que era.** A Fase 34 reconciliava a grade com uma tabela SQLite pela chave que o
+`PRAGMA table_info` declarava. A Fase 35 abriu o ODBC e o deixou só ler: o botão
+"gravar na origem" respondia *"odbc: é leitura — a escrita de volta num banco de fora ainda
+não foi entregue"*, e a dica desligada dizia o mesmo. O motivo da recusa era verdadeiro em
+34 e emprestado de 35: no SQLite o arquivo manda no esquema, num banco de fora quem sabe é
+o driver.
+
+**O que foi feito.**
+
+1. A escrita de tabela saiu de `lib.rs` e virou `crates/aether-data/src/tabela.rs` (~1470
+   linhas): o mesmo `esquema_de` → `chaves_da_fonte` → `planejar` → `sql_do` que a Fase 34
+   deixou, agora com um `Dialeto::{Sqlite, Odbc}` que muda só como se escreve um nome —
+   colchete `[x]` nos dois lados do ODBC, porque é o que Jet e SQL Server entendem igual. O
+   despacho de `reconciliar` aceita `sqlite:arquivo.db#tabela` e `odbc:DSN#tabela` e recusa o
+   resto com o nome na frase: *"tabela inteira recebe escrita por tabela — «{origem}» não é
+   sqlite:arquivo.db#tabela nem odbc:DSN#tabela"*.
+2. O esquema vem do catálogo, não de dicionário copiado pelo Aether: `esquema_odbc` chama
+   `SQLColumns`, guarda nome + tipo declarado + `ordinal_position`, ordena pela posição, e
+   depois chama `SQLPrimaryKeys` para marcar `chave = key_seq` na coluna que o driver
+   apontar. Cada recusa nomeia a tabela e avisa que nada foi gravado — *"o driver não
+   devolveu o catálogo das colunas de «{tabela}»: {e} — sem o tipo declarado de cada coluna
+   o Aether não escreve"*, *"o catálogo do driver não conhece nenhuma coluna de
+   «{tabela}»"*, e *"o catálogo diz que «{coluna}» é chave de «{tabela}» e ela não está entre
+   as colunas que o driver devolveu"*. Driver que não responde catálogo é recusa, não chute
+   de tipo por fora.
+3. Nome de catálogo é texto que pode chegar torto. `nome_do_catalogo<const N>` devolve erro
+   quando o UTF-8 não fecha — *"o catálogo do driver devolveu um nome de coluna torto em
+   «{tabela}» — nada foi gravado"* — em vez de trocar por vazio em silêncio, e `tabela_bate`
+   compara sem caixa (`DBO.Pedidos` e `dbo.pedidos` são a mesma tabela) porque o `Conector`
+   guarda o texto do autor. `dividir_tabela` reparte `dbo.pedidos` em dono e tabela, e o
+   filtro vazio é enviado como `%` — é assim que o SQL Server devolve a tabela.
+4. As mesmas regras de chave dos dois lados, com a chave normalizada: uma coluna só,
+   presente na fonte, sem repetição na grade — e `chave_celula` desfaz o que o banco escreve
+   por fora da grade: o `-1`/`0` que o Access usa para SIM, o `" 00:00:00"` de meia-noite e o
+   espaço que o `CHAR(10)` almofada. Sem isso toda linha existente seria também uma inserção
+   e um delete, e o ensaio prometeria escrita que não existe.
+5. Valor nunca é texto de SQL: `para_odbc` liga cada `Ligadura` a um parâmetro tipado
+   (`IntoParameter`) e o nulo leva a afinidade da coluna — `None::<i64>`, `None::<f64>` ou
+   `None::<String>` — para o driver não receber nulo sem tipo. A chave fica fora do `SET` e
+   fora dos valores do `UPDATE`, e uma grade que só tem a coluna de chave não tem `UPDATE`
+   nenhum a enviar.
+6. Ou tudo ou nada, com estorno pedido a dedo: ODBC não tem `transaction()`, então
+   `set_autocommit(false)` → aplicar → `commit`, e qualquer erro no meio faz `rollback` com a
+   frase *"{erro} — nada foi gravado"*; se o estorno também falhar, a mensagem manda conferir a
+   tabela. O ensaio percorre a mesma reconciliação e devolve a contagem sem tocar em nada —
+   no SQLite ele continua abrindo o arquivo `READ_ONLY`. Fora do Windows o braço recusa com o
+   mesmo nome que o leitor dá, depois de cortar a consulta torta.
+7. O que está escrito na origem continua sendo sempre leitura: um `SELECT … WHERE` na origem
+   é recusado antes de qualquer conexão — *"a origem «{consulta}» é uma consulta — o Aether só
+   grava em tabela inteira"* — a gramática da Fase 35 segue cortando `DROP`/`UPDATE`/`INSERT`,
+   e quem escreve é o reconciliador com o SQL que ele mesmo monta. Segredo continua `%VAR%`,
+   aberto só na hora de conectar (Fases 36 e 41).
+8. No IDE, `gravar_na_origem` despacha `Sqlite | Odbc => ensaiar_gravacao`, o botão acende em
+   origem de tabela inteira com a dica nova, e `gravar_sqlite` virou `gravar_tabela` junto com
+   a recusa antiga. O ligado/desligado do botão e o despacho consultam a mesma coisa
+   (`consulta.contains(char::is_whitespace)`): não existe origem em que o botão acenda para o
+   gravar recusar embaixo.
+
+**O que esta máquina não provou.** A escrita feliz de caminho no ODBC não rodou contra banco
+vivo aqui. O gerenciador de 64 bits só tem `SQL Server` e não há servidor a apontar; os
+drivers de arquivo de 32 bits respondem `HYC00` a `SQLColumns` — é exatamente o que o teste
+do catálogo verifica, recusa com nome e o CSV byte por byte igual — e o driver do Access não
+cria um `.mdb` neste ambiente. Está provado o plano, as recusas, e que a escrita alcança o
+gerenciador nomeando a conexão: o DSN fantasma volta com *"não conectei em
+«DSN_AETHER_QUE_NAO_EXISTE»"* e sem abrir confirmação. A primeira escrita real deve acontecer
+num DSN que o autor possa restaurar.
+
+**Provas de mutação.** Dezessete, cada uma com o teste que a matou nomeado na corrida:
+
+- chave entrando no `SET` → cai `o_dialeto_muda_o_nome_e_nao_a_reconciliacao`;
+- chave entrando nos valores do `UPDATE` → cai `o_plano_muda_insere_e_remove_pela_chave`;
+- escrever linha que não mudou → cai `o_plano_muda_insere_e_remove_pela_chave`;
+- comparar o texto cru da chave no `DELETE` e no mapa das linhas do banco (duas mutações) →
+  caem `a_chave_almofadada_do_char_nao_vira_linha_nova`;
+- `-1` do Access deixando de ser lido como SIM e data com meia-noite virando outro dia (duas)
+  → caem `o_formato_do_banco_nao_vira_escrita`;
+- nulo perdendo a afinidade da coluna nos três braços → cai `a_ligadura_leva_o_tipo_do_vazio`;
+- chave composta deixando de ser recusa → cai `a_chave_unicas_do_catalogo_manda`;
+- chave repetida na fonte deixando de ser recusa → cai
+  `linha_sem_chave_e_chave_repetida_recusam_antes_de_ler`;
+- despacho aceitando conector que não é tabela → cai `a_origem_que_nao_e_tabela_recusa_por_nome`;
+- consulta no ODBC passando pelo caminho de tabela → cai
+  `a_consulta_no_odbc_recusa_antes_de_falar_com_o_driver`;
+- `tem_set` virando verdade constante → cai `a_grade_so_com_a_chave_nao_tem_update`;
+- filtro do catálogo passando a exigir a caixa do autor e nome indecodável virando vazio
+  (duas) → caem `o_nome_que_o_driver_devolve_manda_no_filtro`;
+- `dbo.pedidos` trocando as partes de papel → cai `o_nome_da_tabela_se_divide_como_o_catalogo_ped`;
+- ensaio escrevendo no banco → cai `tests::o_ensaio_conta_o_que_a_escrita_faria_sem_tocar_no_banco`.
+
+Depois da última mutação o arquivo voltou ao hash da linha de base e a suíte inteira ficou
+verde — a corrida não aceita contagem de testes como substituto: o que vale é o teste nomeado
+morrer.
+
+**Armadilhas de ferramenta.** A árvore `.rs` deste repositório está em LF e os `.md`/`.html`
+em CRLF (medido: `tabela.rs` com 0 `\r\n` e 1469 `\n`) — a âncora de mutação montada com
+`\r\n` batia zero vezes até trocar para `\n`. Um padrão de 4 espaços é substring do mesmo
+padrão com 8, e a âncora do `ensaio` casou duas vezes até ganhar quebra de linha na frente.
+`odbc_api::parameter::VarCharArray<N>` é `VarChar<[u8; N]>` com `new(&[u8])` e `const NULL`,
+então dá para fabricar a linha do catálogo num teste sem driver nenhum — é assim que
+`o_nome_que_o_driver_devolve_manda_no_filtro` existe. `.or(Ok(String::new()))` num
+`Result<_, Utf8Error>` não infere (E0283); precisa de `.or(Ok::<String,
+std::str::Utf8Error>(String::new()))`. E o veredicto de um mutante não pode ser "apareceu a
+palavra error": `error: test failed, to rerun pass` vem junto com teste vermelho — a checagem
+passou a ser a existência da linha `test result:`.
+
+**As suítes.** aether-data **58** (+14, todos em `tabela::testes`; no i686 o crate fecha em
+**60**, onde acendem os dois testes gated por 32 bits — um deles o catálogo pedido ao
+Microsoft Text Driver real). core 179, codegen 37 (+1 ignorado), designer 21, IDE 82,
+inspector 14, runtime 153, widgets 15 — **559 passes**, 0 falhas (eram 545). Nenhum teste
+escreveu em `examples/loja/dados/loja.db` nem chamou endereço real; o caminho ODBC desta
+máquina para em DSN fantasma ou em driver de arquivo.
+
+**Nível de risco: médio, e o risco é o de sempre escrever num banco que não é um arquivo
+meu.** O que baixa: só tabela inteira, chave única declarada pelo driver, tipo declarado pelo
+driver, valor como parâmetro, transação com estorno, ensaio antes de tudo e confirmação
+quando há remoção — e o texto da origem continua incapaz de escrever. O que sobe: o caminho
+feliz não foi andado aqui, e um driver que devolve `SQLPrimaryKeys` numa ordem diferente do
+`SQLColumns` só aparece no primeiro banco de verdade.
+
+**Fica para a Fase 43:** empacotamento mobile (Android/iOS), `onLongPress` no desktop, o
+helper de 32 bits para o IDE de 64 bits alcançar drivers de 32 bits — que hoje só escrevem no
+binário de 32 bits —, o **Padding** do layout no inspetor, a `Switch` que falta na paleta de
+peças, o `DELETE` guiado pelo inspetor para o autor apagar a linha da API sem abrir a origem,
+e a conferência nativa com NVDA/讲述人, que continua devendo desde as fases 30 a 42.
 
 ## 6. Matriz de Risco e Realismo
 
