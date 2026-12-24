@@ -1952,6 +1952,100 @@ alcançar drivers de 32 bits, os campos de distribuição que só se escrevem no
 `TabOrder` autoral como o do Delphi — hoje a ordem é a de pintura, e a conferência na janela nativa
 das fases 30 a 39.
 
+### Fase 40 — O autor escreve a distribuição e a ordem do Tab sem abrir o `.aether`
+
+**O que era.** A Fase 39 deixou duas dívidas nomeadas. A primeira: o flex existia no documento e no
+runtime, mas metade dos campos só se escrevia à mão no RON — `justify_content`, `align_items`,
+`min_*`, `max_*`, `margin` e `flex_grow` não tinham campo no inspetor, então o autor ligava o flex e
+não conseguia dizer *como* distribuir. A segunda: a ordem do Tab era a ordem de pintura. Quem
+quisesse o botão de confirmar antes do campo de nome tinha de arrastar o componente na paleta ou
+editar o arquivo — e no Delphi, berço deste IDE, `TabOrder` é propriedade, não consequência.
+
+**O que foi feito.**
+
+1. O inspetor ganha a distribuição inteira do container: **Distribui** (`justify_content`) e
+   **Alinha** (`align_items`) como escolhas, **Espaço** (`gap`) em px, os quatro limites
+   **Largura/Altura mínima/máxima** com seletor de modo (`auto` / px / `%`), **Margem** com os
+   quatro lados escritos um por um (`c`/`b`/`d`/`e`) e **Cresce** (`flex_grow`, "da sobra do eixo").
+   Tudo dentro de `draw_flex`/`draw_distribuicao`, e **só em quem aceita filhos** —
+   `a_distribuicao_e_dos_filhos_de_quem_distribui` pina que um botão não tem o que distribuir.
+2. Tirar um limite do `auto` não fecha a caixa: `semente` entra com a medida que o componente já
+   tem (`Dimension::Px(v) => v`) e, quando a largura foi desenhada em `%` ou automática, com um piso
+   que não esmaga (`160×32`, `×4`/`×6` para os tetos). É o motivo de `o_modo_do_limite_pega_a_medida_que_o_componente_tem`
+   existir — trocar a semente por um número fixo derruba esse teste.
+3. `tab_order: Option<i32>` nasce em `LayoutConstraints`, não em `ComponentNode`. O motivo é
+   mecânico: `design.rs` faz `w.layout = node.layout.clone()`, então um campo no layout é **um campo,
+   uma cópia** até o `Widget`; e como a prancheta, o teclado e o leitor de tela leem o mesmo vetor,
+   não há segunda conta a refazer. `UpdateComponentCommand` fotografa o nó inteiro, então o undo do
+   número vem de graça. O campo é `#[serde(default, skip_serializing_if = "Option::is_none")]` —
+   `o_tab_order_nao_suja_o_documento_de_quem_nao_escreveu` exige RON byte-idêntico.
+4. A regra mora num lugar só: `aether_core::ordem_por_tab_order(&[Option<i32>]) -> Vec<usize>`, com
+   chave `(número escrito, não_escreveu, índice_de_pintura)`. O número é absoluto entre irmãos e só
+   entre irmãos; quem não escreveu fica na casa em que foi desenhado; empate é decidido pela pintura.
+   `filhos_na_ordem_do_tab` é a única leitura de filhos em `collect_ordem` **e** em `recolher`, que é
+   de onde saem a casa no Tab e o rótulo emprestado — `o_rotulo_empresta_a_fala_na_ordem_escrita` é a
+   prova de que inverter a ordem inverte a fala.
+5. A auditoria ganhou `tab-order-duplicado`: dois componentes com o mesmo número na mesma caixa são
+   ambiguidade do autor, não erro, então é aviso com os nomes e a frase diz que o Tab passa por eles
+   na ordem de pintura.
+6. No runtime, o conflito era de índice: **tudo** na cena, nos retângulos e em `inter.focused` é a
+   ordem de pintura que `layout::flatten` produz. Renumerar o `flatten` quebraria o hit-test. Então
+   `percurso_do_tab(root)` coleta cada componente com a **rota de casas** que ele ocupa dentro das
+   caixas por onde passa e ordena por essa rota, devolvendo índices de pintura na ordem do autor.
+   `interact::tab_focus` agora recebe `root` e percorre esses índices filtrando por
+   `pode_interagir`, e `probe`/`gpu` passaram a chamar a mesma porta.
+7. A árvore da plataforma continua filha da ordem de pintura — é o que o Win32/MSAA faz — e só
+   `position_in_set`/`size_of_set` carregam a casa autoral. Para isso `a11y::itens` percorre na ordem
+   escrita (para o `passo` e para o rótulo emprestado) e **depois** ordena a saída por
+   `item.indice`, mantendo os nós vizinhos onde o AccessKit espera.
+8. Codegen escreve `.tab_order(n)` **só** em quem numerou, ao lado da mesma regra de ruído zero de
+   `.layout(...)` e `.accessible_name(...)`. No inspetor, a linha **TabOrder** fica abaixo da
+   "Ordem do Tab" de leitura: **numerar** grava a casa de pintura (não move nada sozinho), o
+   `DragValue` escreve 0–64, **auto** apaga a autoria e devolve a peça para onde foi desenhada.
+9. `examples/loja/pedido.aether` passou a usar o campo: o `ListView` Pedidos levou `tab_order: 3` e
+   foi para antes dos botões, que é o que um dedo faria. A validação do exemplo fecha com **0
+   achados**, inclusive com o novo código de aviso no inventário.
+
+**Um defeito que a fase achou, não procurou.** Os testes de interação do inspetor pintavam num
+`screen_rect` de 1280×900. Quando a nova linha entrou, o painel passou a caber justo, e o egui
+**constrangeu o `Area` para cima entre quadros**: o retângulo lido no paint N já não era o do paint
+N+1, e um teste de distribuição passou a reclamar que "no centro" não tinha sido pintado. Não era o
+controle — era a janela de teste. A altura do viewport de teste subiu para 1600 px, com a razão
+escrita ao lado, e a asserção voltou a ler o quadro que pintou.
+
+**Provas de mutação.** Oito, cada uma com o teste que a matou nomeado na corrida:
+
+- chave de empate trocada em `ordem_por_tab_order` → cai `o_tab_order_autoral_muda_a_casa_entre_irmaos`;
+- `percurso_do_tab` sem ordenar pelas rotas → cai `o_tab_order_do_design_manda_no_teclado`;
+- `a11y::itens` voltando a iterar o `flatten` plano → cai `o_tab_order_do_documento_manda_no_teclado_e_na_fala`;
+- codegen sem emitir `.tab_order` → cai `o_tab_order_vai_para_o_widget_so_quem_tem`;
+- `numerar` gravando um número fixo em vez da casa de pintura → caem
+  `o_inspetor_numerar_nao_move_nada_sozinho` **e** `escrever_o_tab_order_no_inspetor_move_o_teclado`;
+- `semente` devolvendo piso em vez da medida do componente → cai
+  `o_modo_do_limite_pega_a_medida_que_o_componente_tem`;
+- `recolher` voltando a descer pelos filhos na ordem de pintura → cai
+  `o_rotulo_empresta_a_fala_na_ordem_escrita`;
+- `tab_orders_duplicados` esvaziado → cai `a_auditoria_ava_o_tab_order_repetido_na_caixa`.
+
+**As suítes.** core **159**, data 36, codegen **33** (+1 ignorado), IDE 74, runtime **152**,
+designer **21**, inspector **14**, widgets 15 — **504 passes**, 0 falhas (eram 487). O salto é
+inspector +6 (quatro da distribuição, dois do TabOrder), core +7 (a regra, o rótulo emprestado, o
+documento limpo e a auditoria), runtime +2, designer +1 (a prancheta numerando pelo campo), codegen +1.
+
+**Nível de risco: baixo.** Um campo novo que não existia antes, ausente por padrão, com as três
+garantias pinadas em teste: o `.aether` de quem não escreve nada é byte-idêntico, o `ui.rs` de quem
+não escreve nada não ganha linha, e o Tab de quem não escreve nada anda pela ordem de pintura de
+antes. A árvore AccessKit não muda de forma — muda de número. `cargo clippy` exigiu a vida de
+`filhos_na_ordem_do_tab` elidida, que é o preço de escrever o retorno como `Vec<&'a ComponentNode>`.
+
+**Fica para a Fase 41:** empacotamento mobile (Android/iOS), `onLongPress` no desktop, escrita de
+volta em REST com a operação declarada no manifesto, escrita de volta no ODBC pela chave primária
+que o catálogo do driver devolve (`primary_keys()`), o helper de 32 bits para o IDE de 64 bits
+alcançar drivers de 32 bits, o **Padding** do layout — que hoje só se lê no resumo de estilo e só se escreve no
+`.aether` —, a
+`Switch` que falta na paleta de peças e a conferência na janela nativa com NVDA/讲述人 das fases
+30 a 40, que depende da tela estar livre.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

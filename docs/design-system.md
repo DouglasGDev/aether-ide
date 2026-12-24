@@ -30,6 +30,8 @@ Daí as proibições, todas nascidas de tela poluída que já existiu:
 | Lista de painel feita de `selectable_label` com a contagem no hover | o dado só aparece se o autor desconfia dele | `line_row` / `item` |
 | Célula de grade com a largura do próprio texto | uma coluna comprida empurra as vizinhas para fora | `cell` / `cell_editor` na largura combinada |
 | Fala do componente decidida onde ele é pintado | a prancheta diz uma coisa e o app fala outra | `aether-core::acessibilidade` é o dono; quem pinta só traduz |
+| Ordem do Tab contada por quem percorre o teclado | a prancheta numera uma casa e o app visita outra | `layout.tab_order` no documento, `ordem_por_tab_order` como único dono |
+| Painel de teste que passa do `screen_rect` | o `Area` sobe entre quadros e o retângulo lido no quadro anterior já era | viewport de teste com altura de sobra e leitura sempre depois da pintura |
 
 ## Anatomia de uma superfície
 
