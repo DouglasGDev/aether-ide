@@ -29,10 +29,15 @@ pub(crate) struct CriandoAcao {
     codigo: Option<String>,
 }
 
-/// Se a linha passa no que o autor digitou. A busca uma coisa só e atravessa tela,
-/// botão, evento, função, destino e defeito — é o que falta para achar a linha sem
-/// contar grupos a olho.
-fn bate(acao: &aether_codegen::Acao, defeito: Option<&str>, busca: &str) -> bool {
+/// Se a linha passa no que o autor digitou. A busca uma coisa só e atravessa tela, botão,
+/// evento, função, destino, defeito e — desde a fase 44 — o que o corpo da função faz no
+/// arquivo. É o que falta para achar a linha sem contar grupos a olho e sem lembrar o nome.
+fn bate(
+    acao: &aether_codegen::Acao,
+    defeito: Option<&str>,
+    busca: &str,
+    achados: &[aether_codegen::Achado],
+) -> bool {
     if busca.trim().is_empty() {
         return true;
     }
@@ -44,7 +49,7 @@ fn bate(acao: &aether_codegen::Acao, defeito: Option<&str>, busca: &str) -> bool
         defeito.unwrap_or_default()
     )
     .to_lowercase();
-    texto.contains(&alvo)
+    texto.contains(&alvo) || achados.iter().any(|a| a.funcao == acao.funcao)
 }
 
 fn passa(acao: &aether_codegen::Acao, filtro: FiltroAcao, idx: &aether_codegen::Indice) -> bool {
@@ -98,6 +103,8 @@ impl AetherIde {
         } else {
             aether_codegen::indice(&self.doc, &fonte)
         };
+        self.acoes_corpo_busca = self.acoes_busca.clone();
+        self.acoes_corpo = aether_codegen::busca_no_corpo(&fonte, &self.acoes_corpo_busca);
     }
 
     /// F12 do índice: o editor de código na função dita, com o buffer que já está
@@ -414,9 +421,13 @@ impl AetherIde {
             self.acoes_refresh = self.quadro + 24;
             self.rebuild_acoes();
         }
+        if self.acoes_busca != self.acoes_corpo_busca {
+            self.rebuild_acoes();
+        }
         let idx = self.acoes_indice.clone();
         let (total, batizadas, tortas) = idx.contagem();
         let busca = self.acoes_busca.clone();
+        let achados = self.acoes_corpo.clone();
         let filtro = self.acoes_filtro;
         let criando = self.acoes_criando.clone();
         let renomeando = self.acoes_renomeando.clone();
@@ -443,13 +454,21 @@ impl AetherIde {
                         )
                         .on_hover_text("nada roda, ou o corpo escrito está fora do caminho");
                     }
+                    if !busca.trim().is_empty() && !achados.is_empty() {
+                        panel::chip(
+                            ui,
+                            &panel::plural(achados.len(), "linha no corpo", "linhas no corpo"),
+                            Tone::Accent,
+                        )
+                        .on_hover_text("a busca também foi dita dentro das funções do handlers.rs");
+                    }
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [300.0, 24.0],
                         egui::TextEdit::singleline(&mut self.acoes_busca)
-                            .hint_text("buscar tela, botão, evento, função, destino…"),
+                            .hint_text("buscar tela, botão, evento, função, destino, o que o corpo faz…"),
                     );
                     if !self.acoes_busca.is_empty()
                         && ui.small_button("limpar").clicked()
@@ -491,7 +510,7 @@ impl AetherIde {
                                 idx.acoes.iter().any(|acao| {
                                     &acao.tela == *tela
                                         && passa(acao, filtro, &idx)
-                                        && bate(acao, idx.defeito(acao), &busca)
+                                        && bate(acao, idx.defeito(acao), &busca, &achados)
                                 })
                             })
                             .cloned()
@@ -509,7 +528,7 @@ impl AetherIde {
                                 .filter(|acao| {
                                     acao.tela == tela
                                         && passa(acao, filtro, &idx)
-                                        && bate(acao, idx.defeito(acao), &busca)
+                                        && bate(acao, idx.defeito(acao), &busca, &achados)
                                 })
                                 .collect();
                             panel::section(
@@ -673,7 +692,7 @@ impl AetherIde {
                             }
                             ui.add_space(4.0);
                         }
-                        funcoes_do_arquivo_ui(ui, self, &idx, &renomeando, &busca);
+                        funcoes_do_arquivo_ui(ui, self, &idx, &renomeando, &busca, &achados);
                     });
                 panel::footer(ui, |ui| {
                     if ui
@@ -808,14 +827,15 @@ fn amarrar(node: &mut ComponentNode, id: ComponentId, evento: &str, nome: &str) 
     true
 }
 
-/// A segunda metade da janela: o que existe no `handlers.rs` e quem chama cada um.
-/// É onde a pergunta "esta função ainda é de alguém?" tem resposta.
+/// A segunda metade da janela: o que existe no `handlers.rs`, quem chama cada um e o que o
+/// corpo faz. É onde a pergunta "esta função ainda é de alguém?" e a "o que ela faz?" têm resposta.
 fn funcoes_do_arquivo_ui(
     ui: &mut egui::Ui,
     ide: &mut AetherIde,
     idx: &aether_codegen::Indice,
     renomeando: &Option<String>,
     busca: &str,
+    achados: &[aether_codegen::Achado],
 ) {
     panel::section(
         ui,
@@ -829,9 +849,10 @@ fn funcoes_do_arquivo_ui(
     for funcao in &idx.funcoes {
         let quem = idx.quem_chama(&funcao.nome);
         let aberta = renomeando.as_deref() == Some(funcao.nome.as_str());
-        if !bate_nome(&funcao.nome, &quem, busca) {
+        if !bate_nome(&funcao.nome, &quem, busca, achados) {
             continue;
         }
+        let eco = eco_do_corpo(&funcao.nome, busca, achados);
         let chamada = if quem.is_empty() {
             "ninguém chama".to_string()
         } else if quem.len() == 1 {
@@ -839,6 +860,7 @@ fn funcoes_do_arquivo_ui(
         } else {
             format!("{} chamam: {}", quem.len(), quem[0])
         };
+        let fichas = funcao.prosa.rotulos();
         panel::line_row(ui, aberta, |ui| {
             let tom = if quem.is_empty() {
                 Tone::Warn
@@ -853,7 +875,15 @@ fn funcoes_do_arquivo_ui(
                     .size(11.5)
                     .color(tom.cor()),
             )
-            .on_hover_text("a linha do arquivo onde a função começa");
+            .on_hover_text(if fichas.is_empty() {
+                "a linha do arquivo onde a função começa — o corpo não faz nada que o índice conheça"
+                    .to_string()
+            } else {
+                format!(
+                    "a linha do arquivo onde a função começa\no corpo: {}",
+                    fichas.join(" · ")
+                )
+            });
             ui.label(
                 RichText::new(panel::compacta(&chamada, 42))
                     .size(11.0)
@@ -864,6 +894,23 @@ fn funcoes_do_arquivo_ui(
             } else {
                 quem.join("\n")
             });
+            if let Some(eco) = &eco {
+                let trechos: Vec<String> = achados
+                    .iter()
+                    .filter(|a| a.funcao == funcao.nome)
+                    .map(|a| format!("  {}: {}", a.linha, a.trecho))
+                    .collect();
+                ui.label(
+                    RichText::new(eco)
+                        .monospace()
+                        .size(10.5)
+                        .color(Tone::Accent.cor()),
+                )
+                .on_hover_text(format!("a busca bateu no corpo:\n{}", trechos.join("\n")));
+                for ficha in fichas.iter().take(2) {
+                    panel::chip(ui, ficha, Tone::Neutral);
+                }
+            }
             if funcao.stub {
                 panel::chip(ui, "stub", Tone::Neutral)
                     .on_hover_text("corpo ainda é o placeholder do IDE");
@@ -904,8 +951,8 @@ fn funcoes_do_arquivo_ui(
     }
 }
 
-/// A busca também atravessa a lista de funções: nome, linha e quem chama.
-fn bate_nome(nome: &str, quem: &[String], busca: &str) -> bool {
+/// A busca também atravessa a lista de funções: nome, linha, quem chama e o corpo no arquivo.
+fn bate_nome(nome: &str, quem: &[String], busca: &str, achados: &[aether_codegen::Achado]) -> bool {
     if busca.trim().is_empty() {
         return true;
     }
@@ -913,6 +960,19 @@ fn bate_nome(nome: &str, quem: &[String], busca: &str) -> bool {
     format!("{nome} {}", quem.join(" "))
         .to_lowercase()
         .contains(&alvo)
+        || achados.iter().any(|a| a.funcao == nome)
+}
+
+/// Onde a busca foi dita no corpo: a primeira linha e o trecho tal qual. `None` quando a
+/// linha passou pelo nome — aí a janela não tem nada do arquivo para mostrar.
+fn eco_do_corpo(nome: &str, busca: &str, achados: &[aether_codegen::Achado]) -> Option<String> {
+    if busca.trim().is_empty() {
+        return None;
+    }
+    achados
+        .iter()
+        .find(|a| a.funcao == nome)
+        .map(|a| format!(":{}  {}", a.linha, panel::compacta(&a.trecho, 48)))
 }
 
 #[cfg(test)]
@@ -1184,20 +1244,21 @@ mod testes {
         app.rebuild_acoes();
         let acao = &app.acoes_indice.acoes[0];
         let defeito = app.acoes_indice.defeito(acao);
-        assert!(bate(acao, defeito, "salvar"));
-        assert!(bate(acao, defeito, "cardapio"));
-        assert!(bate(acao, defeito, "onClick"));
-        assert!(bate(acao, defeito, "não existe"));
-        assert!(!bate(acao, defeito, "cardapio2"));
+        assert!(bate(acao, defeito, "salvar", &[]));
+        assert!(bate(acao, defeito, "cardapio", &[]));
+        assert!(bate(acao, defeito, "onClick", &[]));
+        assert!(bate(acao, defeito, "não existe", &[]));
+        assert!(!bate(acao, defeito, "cardapio2", &[]));
         assert!(passa(acao, FiltroAcao::Batizadas, &app.acoes_indice));
         assert!(!passa(acao, FiltroAcao::Derivadas, &app.acoes_indice));
         assert!(passa(acao, FiltroAcao::Tortas, &app.acoes_indice));
         assert!(bate_nome(
             "salvar_pedido",
             &["Pedido · Salvar [onClick]".into()],
-            "pedido"
+            "pedido",
+            &[]
         ));
-        assert!(!bate_nome("salvar_pedido", &[], "outro"));
+        assert!(!bate_nome("salvar_pedido", &[], "outro", &[]));
         assert_eq!(
             corpo_de_codigo(
                 "salvar_pedido",
@@ -1206,6 +1267,50 @@ mod testes {
             ),
             "\n/// chamado por: X · Salvar [onClick]\npub fn salvar_pedido(app: &mut App) {\n    app.message(\"a\");\n    app.message(\"b\");\n}\n"
         );
+    }
+
+    #[test]
+    fn a_busca_puxa_a_linha_pelo_que_o_corpo_faz() {
+        let (mut app, _) = app_com_botao(
+            |_| EventHandler::CallFunction("salvar_on_click".into()),
+            None,
+        );
+        app.handlers_buffer = Some(
+            "pub fn salvar_on_click(app: &mut App) {\n    let Some(f) = app.fonte(\"pedido\") else { return };\n    app.set_text(\"cliente\", f.texto(\"nome\"));\n}\n"
+                .to_string(),
+        );
+        app.acoes_busca = "cliente".into();
+        app.rebuild_acoes();
+        let acao = &app.acoes_indice.acoes[0];
+        assert!(
+            bate(
+                acao,
+                app.acoes_indice.defeito(acao),
+                "cliente",
+                &app.acoes_corpo
+            ),
+            "a ação passa pela busca mesmo sem a palavra no desenho: {:?}",
+            app.acoes_corpo
+        );
+        assert!(bate_nome(
+            "salvar_on_click",
+            &[],
+            "cliente",
+            &app.acoes_corpo
+        ));
+        assert!(!bate_nome("outra_funcao", &[], "cliente", &app.acoes_corpo));
+        let eco = eco_do_corpo("salvar_on_click", "cliente", &app.acoes_corpo)
+            .expect("a janela diz onde no corpo a palavra foi dita");
+        assert!(eco.contains(":3"), "{eco}");
+        assert!(eco.contains("app.set_text"), "{eco}");
+        let prosa = app.acoes_indice.prosa_de("salvar_on_click").unwrap();
+        assert_eq!(prosa.fontes, vec!["pedido".to_string()]);
+        assert_eq!(prosa.escreve, vec!["cliente".to_string()]);
+        assert_eq!(prosa.le, vec!["nome".to_string()]);
+        app.acoes_busca = String::new();
+        app.rebuild_acoes();
+        assert!(app.acoes_corpo.is_empty(), "busca vazia não varre corpo");
+        assert!(eco_do_corpo("salvar_on_click", "", &app.acoes_corpo).is_none());
     }
 
     /// O inspetor não conhece o `ui.rs`: é daqui que ele aprende o nome, e o nome tem que

@@ -340,6 +340,10 @@ struct AetherIde {
     acoes_nome: String,
     acoes_indice: aether_codegen::Indice,
     acoes_refresh: u64,
+    /// As linhas do `handlers.rs` onde a busca atual é dita dentro de um corpo, e a
+    /// busca que as produziu — é o que faz a busca achar a função pelo que ela faz.
+    acoes_corpo: Vec<aether_codegen::Achado>,
+    acoes_corpo_busca: String,
     acoes_criando: Option<CriandoAcao>,
     acoes_renomeando: Option<String>,
     /// O `cargo run` do app gerado, enquanto a janela do console estiver viva.
@@ -441,6 +445,8 @@ impl Default for AetherIde {
             acoes_nome: String::new(),
             acoes_indice: aether_codegen::Indice::default(),
             acoes_refresh: 0,
+            acoes_corpo: Vec::new(),
+            acoes_corpo_busca: String::new(),
             acoes_criando: None,
             acoes_renomeando: None,
             run_child: None,
