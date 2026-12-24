@@ -322,6 +322,9 @@ struct AetherIde {
     handlers_buffer: Option<String>,
     handlers_dirty: bool,
     jump_fn: Option<String>,
+    /// A linha exata do `handlers.rs` pedida por um clique no eco da busca. Manda em `jump_fn`:
+    /// quem sabe a linha não precisa procurar o nome.
+    jump_linha: Option<usize>,
     message: String,
     options: IdeOptions,
     options_window: bool,
@@ -430,6 +433,7 @@ impl Default for AetherIde {
             handlers_buffer: None,
             handlers_dirty: false,
             jump_fn: None,
+            jump_linha: None,
             message: "Designer de telas · layout absoluto · preview de design".into(),
             options: load_options(),
             options_window: false,
@@ -1046,6 +1050,7 @@ impl AetherIde {
         self.canvas.cancel_gesture();
         self.clear_handlers_buffer();
         self.jump_fn = None;
+        self.jump_linha = None;
         self.style_gesture = None;
         self.clipboard.clear();
         self.file_path = path.to_string();
@@ -1278,6 +1283,7 @@ impl AetherIde {
         self.inspector = ObjectInspector::default();
         self.fontes_dirty = true;
         self.jump_fn = None;
+        self.jump_linha = None;
     }
 
     fn switch_screen(&mut self, nome: &str) {
@@ -1673,6 +1679,7 @@ impl AetherIde {
             self.handlers_buffer = Some(merged);
         }
         self.jump_fn = Some(name);
+        self.jump_linha = None;
         self.code_window = true;
     }
 

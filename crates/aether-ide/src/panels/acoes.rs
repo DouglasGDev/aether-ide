@@ -114,6 +114,17 @@ impl AetherIde {
         self.code_tab = CodeTab::Handlers;
         self.load_handlers();
         self.jump_fn = Some(nome.to_string());
+        self.jump_linha = None;
+        self.code_window = true;
+    }
+
+    /// O clique no eco da busca: o editor desce até a linha dita do arquivo, não até a
+    /// declaração da função. É a linha onde a palavra foi escrita que interessa aqui.
+    pub(crate) fn abre_linha(&mut self, linha: usize) {
+        self.flush_inspector();
+        self.code_tab = CodeTab::Handlers;
+        self.load_handlers();
+        self.jump_linha = Some(linha);
         self.code_window = true;
     }
 
@@ -347,6 +358,7 @@ impl AetherIde {
             .map(|acao| (acao.tela.clone(), acao.id, acao.evento.clone()))
             .collect();
         let fonte = self.handlers_texto();
+        let irma = aether_codegen::chamadas_no_arquivo(&fonte, de).len();
         match aether_codegen::renomear_no_arquivo(&fonte, de, &para) {
             Err(error) => self.message = format!("Renomear não foi feita: {error}."),
             Ok(novo) => {
@@ -357,8 +369,13 @@ impl AetherIde {
                 self.rebuild_acoes();
                 self.acoes_renomeando = None;
                 self.abre_funcao(&para);
+                let corpo = if irma == 0 {
+                    String::new()
+                } else {
+                    format!(", {irma} chamada(s) no arquivo")
+                };
                 self.message = format!(
-                    "{de} → {para} no handlers.rs, {amarres} vínculo(s) repontado(s), {batizadas} batizada(s)."
+                    "{de} → {para} no handlers.rs, {amarres} vínculo(s) repontado(s), {batizadas} batizada(s){corpo}."
                 );
             }
         }
@@ -846,6 +863,19 @@ fn funcoes_do_arquivo_ui(
         panel::empty_state(ui, "nenhuma função no arquivo — gere o projeto (Ctrl+G)");
         return;
     }
+    if !idx.ajudas.is_empty() {
+        ui.horizontal(|ui| {
+            panel::chip(
+                ui,
+                &panel::plural(idx.ajudas.len(), "ajuda", "ajudas"),
+                Tone::Neutral,
+            )
+            .on_hover_text(
+                "fn privado ou método de impl: o buscador acha e o índice lê o corpo, mas \
+                 nenhum evento do desenho pode apontar para aqui",
+            );
+        });
+    }
     for funcao in &idx.funcoes {
         let quem = idx.quem_chama(&funcao.nome);
         let aberta = renomeando.as_deref() == Some(funcao.nome.as_str());
@@ -853,7 +883,9 @@ fn funcoes_do_arquivo_ui(
             continue;
         }
         let eco = eco_do_corpo(&funcao.nome, busca, achados);
-        let chamada = if quem.is_empty() {
+        let chamada = if !funcao.alcanca() {
+            "fora do alcance do desenho".to_string()
+        } else if quem.is_empty() {
             "ninguém chama".to_string()
         } else if quem.len() == 1 {
             quem[0].clone()
@@ -862,7 +894,9 @@ fn funcoes_do_arquivo_ui(
         };
         let fichas = funcao.prosa.rotulos();
         panel::line_row(ui, aberta, |ui| {
-            let tom = if quem.is_empty() {
+            let tom = if !funcao.alcanca() {
+                Tone::Neutral
+            } else if quem.is_empty() {
                 Tone::Warn
             } else if funcao.stub {
                 Tone::Neutral
@@ -900,22 +934,45 @@ fn funcoes_do_arquivo_ui(
                     .filter(|a| a.funcao == funcao.nome)
                     .map(|a| format!("  {}: {}", a.linha, a.trecho))
                     .collect();
-                ui.label(
-                    RichText::new(eco)
-                        .monospace()
-                        .size(10.5)
-                        .color(Tone::Accent.cor()),
-                )
-                .on_hover_text(format!("a busca bateu no corpo:\n{}", trechos.join("\n")));
+                let resposta = ui.add(
+                    egui::Button::new(
+                        RichText::new(eco)
+                            .monospace()
+                            .size(10.5)
+                            .color(Tone::Accent.cor()),
+                    )
+                    .frame(false),
+                );
+                let hover = format!(
+                    "a busca bateu no corpo:\n{}\nclica para descer à linha achada",
+                    trechos.join("\n")
+                );
+                if resposta.on_hover_text(hover).clicked() {
+                    let primeira = achados
+                        .iter()
+                        .find(|a| a.funcao == funcao.nome)
+                        .map_or(funcao.linha, |a| a.linha);
+                    ide.abre_linha(primeira);
+                }
                 for ficha in fichas.iter().take(2) {
                     panel::chip(ui, ficha, Tone::Neutral);
                 }
             }
-            if funcao.stub {
+            if let Some(papel) = funcao.papel() {
+                let irma = idx.quem_chama_no_arquivo(&funcao.nome);
+                panel::chip(ui, papel, Tone::Neutral).on_hover_text(if irma.is_empty() {
+                    "nenhum evento do desenho aponta para aqui e nenhum corpo chama este nome \
+                     — o índice busca, mas quem escreve é você"
+                        .to_string()
+                } else {
+                    format!("chamada por: {}", irma.join(", "))
+                });
+            }
+            if funcao.stub && funcao.alcanca() {
                 panel::chip(ui, "stub", Tone::Neutral)
                     .on_hover_text("corpo ainda é o placeholder do IDE");
             }
-            if quem.is_empty() {
+            if funcao.alcanca() && quem.is_empty() {
                 panel::chip(ui, "órfã", Tone::Warn)
                     .on_hover_text("nenhuma ação do projeto chama esta função");
             }
@@ -1311,6 +1368,105 @@ mod testes {
         app.rebuild_acoes();
         assert!(app.acoes_corpo.is_empty(), "busca vazia não varre corpo");
         assert!(eco_do_corpo("salvar_on_click", "", &app.acoes_corpo).is_none());
+    }
+
+    /// A ajuda escrita à mão entra no índice pelo que é: buscável, lida, e nunca órfã — órfã é
+    /// a acusação de que o desenho prometeu algo que ninguém chama, e o desenho não chama ajuda.
+    #[test]
+    fn a_ajuda_do_arquivo_e_buscaria_mas_nao_orfa() {
+        let (mut app, _) = app_com_botao(
+            |_| EventHandler::CallFunction("salvar_on_click".into()),
+            None,
+        );
+        app.handlers_buffer = Some(
+            "pub fn salvar_on_click(app: &mut App) {\n    prepara(app);\n}\n\nfn prepara(app: &mut App) {\n    app.set_text(\"cliente\", \"x\");\n}\n"
+                .to_string(),
+        );
+        app.acoes_busca = "cliente".into();
+        app.rebuild_acoes();
+        assert_eq!(
+            app.acoes_corpo
+                .iter()
+                .map(|a| (a.funcao.as_str(), a.linha))
+                .collect::<Vec<_>>(),
+            vec![("prepara", 6)],
+            "a busca desce no corpo da ajuda: {:?}",
+            app.acoes_corpo
+        );
+        assert_eq!(app.acoes_indice.ajudas, vec!["prepara".to_string()]);
+        assert!(
+            app.acoes_indice.orfas.is_empty(),
+            "{:?}",
+            app.acoes_indice.orfas
+        );
+        assert_eq!(
+            app.acoes_indice.quem_chama_no_arquivo("prepara"),
+            vec!["salvar_on_click".to_string()]
+        );
+    }
+
+    /// O eco não é enfeite: bater nele pede ao editor a linha onde a palavra foi escrita, que é
+    /// outra linha que a declaração da função.
+    #[test]
+    fn bater_no_eco_abre_o_codigo_na_linha_achada() {
+        let (mut app, _) = app_com_botao(
+            |_| EventHandler::CallFunction("salvar_on_click".into()),
+            None,
+        );
+        app.handlers_buffer = Some(
+            "pub fn salvar_on_click(app: &mut App) {\n    prepara(app);\n}\n\nfn prepara(app: &mut App) {\n    app.set_text(\"cliente\", \"x\");\n}\n"
+                .to_string(),
+        );
+        app.acoes_busca = "cliente".into();
+        app.acoes_window = true;
+        app.acoes_refresh = 0;
+        app.rebuild_acoes();
+        let ctx = egui::Context::default();
+        let mut alvo: Option<egui::Rect> = None;
+        for n in 0..3 {
+            let saida = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1200.0),
+                    )),
+                    time: Some(n as f64 * 0.1),
+                    ..Default::default()
+                },
+                |ctx| app.show_acoes_window(ctx),
+            );
+            alvo = None;
+            for clipped in &saida.shapes {
+                colecta_texto(&clipped.shape, &mut |texto, rect| {
+                    if texto.starts_with(":6") {
+                        alvo = Some(*rect);
+                    }
+                });
+            }
+        }
+        let ponto = alvo.expect("a linha achada foi pintada").center();
+        for pressionado in [false, false, true, false] {
+            let instante = ctx.input(|i| i.time) + 0.01;
+            let mut entrada = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1200.0),
+                )),
+                time: Some(instante),
+                ..Default::default()
+            };
+            entrada.events.push(egui::Event::PointerMoved(ponto));
+            entrada.events.push(egui::Event::PointerButton {
+                pos: ponto,
+                button: egui::PointerButton::Primary,
+                pressed: pressionado,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(entrada, |ctx| app.show_acoes_window(ctx));
+        }
+        assert_eq!(app.jump_linha, Some(6), "o clique não pediu a linha achada");
+        assert_eq!(app.code_tab, CodeTab::Handlers);
+        assert!(app.code_window, "o editor de código tem que abrir junto");
     }
 
     /// O inspetor não conhece o `ui.rs`: é daqui que ele aprende o nome, e o nome tem que

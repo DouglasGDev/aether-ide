@@ -75,7 +75,8 @@ impl AetherIde {
                         }
                         CodeTab::Handlers => {
                             let mut text = self.handlers_buffer.clone().unwrap_or_default();
-                            let jump = self.jump_fn.take();
+                            let nome = self.jump_fn.take();
+                            let linha = self.jump_linha.take();
                             let mut changed_now = false;
                             egui::ScrollArea::vertical()
                                 .id_salt("handlers_scroll")
@@ -88,22 +89,17 @@ impl AetherIde {
                                             .interactive(true),
                                     );
                                     changed_now = response.changed();
-                                    if let Some(target) = jump {
+                                    if let Some(index) = linha_alvo(&text, nome.as_deref(), linha) {
                                         response.request_focus();
-                                        let needle = format!("fn {target}(");
-                                        if let Some(index) =
-                                            text.lines().position(|line| line.contains(&needle))
-                                        {
-                                            let y = response.rect.min.y
-                                                + (index as f32 - 2.0).max(0.0) * line_h;
-                                            ui.scroll_to_rect(
-                                                egui::Rect::from_min_size(
-                                                    egui::pos2(response.rect.min.x, y),
-                                                    egui::vec2(response.rect.width(), line_h * 6.0),
-                                                ),
-                                                None,
-                                            );
-                                        }
+                                        let y = response.rect.min.y
+                                            + (index as f32 - 2.0).max(0.0) * line_h;
+                                        ui.scroll_to_rect(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(response.rect.min.x, y),
+                                                egui::vec2(response.rect.width(), line_h * 6.0),
+                                            ),
+                                            None,
+                                        );
                                     }
                                 });
                             if changed_now {
@@ -117,5 +113,47 @@ impl AetherIde {
                 });
             self.code_window = open;
         }
+    }
+}
+
+/// Onde o painel de código desce, em índice de linha (0-based). A linha dita do arquivo vence o
+/// nome: quem clicou num eco da busca já sabe onde a palavra foi escrita, e o nome só é pedido
+/// quando a linha não foi.
+fn linha_alvo(texto: &str, nome: Option<&str>, linha: Option<usize>) -> Option<usize> {
+    if let Some(numero) = linha {
+        return Some(numero.saturating_sub(1));
+    }
+    let alvo = nome?;
+    let agulha = format!("fn {alvo}(");
+    texto.lines().position(|l| l.contains(&agulha))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::linha_alvo;
+
+    #[test]
+    fn a_linha_dita_manda_sobre_o_nome() {
+        let texto = "pub fn salvar(app: &mut App) {\n    app.message(\"salvar\");\n}\n";
+        assert_eq!(linha_alvo(texto, Some("salvar"), Some(9)), Some(8));
+        assert_eq!(linha_alvo(texto, Some("salvar"), None), Some(0));
+        assert_eq!(linha_alvo(texto, None, None), None);
+    }
+
+    /// A linha 1 não desce para a zero nem para índice negativo: o deslocamento de dois que
+    /// centraliza a linha é cortado na pintura, não aqui.
+    #[test]
+    fn linha_um_para_na_primeira_linha_e_a_zero_nao_inventa_salto() {
+        assert_eq!(linha_alvo("a\nb\n", None, Some(1)), Some(0));
+        assert_eq!(linha_alvo("a\nb\n", None, Some(0)), Some(0));
+        assert_eq!(
+            linha_alvo(
+                "use x;\n\nfn ajuda(app: &mut App) {}\n",
+                Some("ajuda"),
+                None
+            ),
+            Some(2),
+            "o nome acha a declaração, não o uso em comentário"
+        );
     }
 }
