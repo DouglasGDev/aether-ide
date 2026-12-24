@@ -2534,6 +2534,94 @@ na **linha** achada (o `jump_fn` de hoje só sabe saltar para a declaração), e
 e função dentro de `impl` (o parser só vê `pub fn` no topo), e dar código próprio na auditoria para
 "a função batizada no desenho não lê nada no arquivo".
 
+### Fase 45 — O eco é clicável e o índice lê o que foi escrito à mão
+
+A Fase 44 deixou três confissões em aberto, e as três caíram nesta. A busca já dizia `:99
+app.set_text("cliente", …)`, mas não levava ninguém até a linha 99; o `handlers.rs` já tinha
+ajuda escrita à mão, e o índice era cego a ela; e renomear um nome trocava só a declaração — se
+três corpos chamavam aquela função, o projeto parava de compilar pela janela de índice.
+
+**O que era.** O salto do IDE sabia procurar `fn {nome}(` e nada além: a linha achada pela busca
+era dita na tela mas era inatingível. `nome_da_declaracao` aceitava apenas `pub fn` no topo, então
+o `fn prepara(app: &mut App)` que o autor escreve para não repetir cinco linhas — e o
+`impl App { fn … }` — não existiam para o índice: não apareciam na lista, não eram buscáveis, e
+`chama` nunca os nombrava. No arquivo gerado da loja o prejuízo era zero (29 funções, todas
+`pub fn` livres), e é exatamente aí que o buraco morava: ele só aparecia no código que o IDE não
+escreveu. `renomear_no_arquivo` comparava contagens de `fn nome(` no texto cru e trocava a
+declaração; chamada nenhuma era repontada.
+
+**O que foi feito.**
+
+1. `nome_da_declaracao` devolve `(nome, publica)` e aceita `pub fn`, `pub(crate) fn` e o `fn`
+   pelado. A visibilidade é um dado do autor, não uma peneira do índice: o que foi escrito à mão
+   passa a existir para a busca.
+2. `funcoes_do_arquivo` pré-calcula a profundidade de chaves antes de cada linha
+   (`profundidades`) e marca `metodo` — indentação não diz nada, o saldo de chaves diz. `Funcao`
+   ganha `publica`, `metodo`, `alcanca()` (o que o `ui.rs` gerado pode chamar) e `papel()`
+   (`ajuda` / `método` / nada).
+3. `cruzar` separa os dois mundos: `orfas`, `stubs` e `congelar_nomes` só olham handlers, porque
+   "órfã" acusa o desenho de prometer algo que ninguém chama, e o desenho nunca chama uma ajuda.
+   `Indice` ganha `ajudas` e `quem_chama_no_arquivo(nome)`, que responde "posso mexer nisto?" pelo
+   que os corpos dizem.
+4. A busca de corpo da Fase 44 herda os nomes novos: o mesmo `cliente` que achava o handler agora
+   acha a ajuda que escreve nele, com a linha da ajuda no arquivo.
+5. `renomear_no_arquivo` reponta a **declaração e as chamadas** no mesmo passo. `mascara_de_codigo`
+   troca por `\u{1}` tudo que não é código — dentro de texto entre aspas, de caractere, e depois de
+   `//` — e `troca_token` procura na máscara e corta na linha original, então
+   `app.message("use prepara(app) antes")` e `// prepara(app) era o nome antigo` saem ilesos e
+   `crate::handlers::prepara(app)` sai renomeada. A recusa de nome ambíguo passou a contar
+   declarações verdadeiras em vez de contar subcadenas. `chamadas_no_arquivo` devolve as linhas e o
+   IDE diz quantas chamadas foram junto com quantos vínculos.
+6. No IDE: `jump_linha` + `abre_linha`, e a pintura do código resolve o alvo em
+   `linha_alvo(texto, nome, linha)` — a linha dita vence o nome procurado. O eco da busca deixou de
+   ser etiqueta e virou botão sem moldura; clicar nele abre `handlers.rs` focado e desce até a
+   linha onde a palavra foi escrita. As linhas de função ganharam o chip `ajuda`/`método` com o
+   hover de quem chama, o cabeçalho conta as ajudas, e `stub`/`órfã` só aparecem em handler.
+
+**O que doeu.** A primeira prova de mutação do renomear **sobreviveu**: arrancar a máscara de
+texto não mudou resultado nenhum, porque meu fixture citava `"prepara"` sem parêntese — a agulha
+`prepara(` nunca bate na aspa. Refiz o fixture com `"use prepara(app) antes"` e com
+`// prepara(app) era o nome antigo`, e aí a mutação morreu na asserção da string. Erro meu de
+aritmética de novo: `linha_de("ajuda")` é 5, não 6, na fixture de cinco linhas. Um `Edit` ancorado
+no meio de uma literal longa duplicou o fim do teste e só apareceu quando reli o arquivo — âncora
+tem que cobrir o bloco inteiro. Clippy barrou um `format!` sem argumento no texto de hover. E o
+`chamadas_no_arquivo` nasceu com um `let _ = nova;` para descartar a linha trocada, que sumiu quando
+a função passou a pedir a contagem direto de `troca_token`.
+
+**As suítes.** `aether-codegen` **69** (+3), `aether-ide` **98** (+4), `aether-core` 181,
+`aether-inspector` 15, `aether-data` 58, `aether-designer` 21, `aether-runtime` 153,
+`aether-widgets` 15 = **610 passes**, eram 603. Quatro mutações mortas, uma por função nova:
+`orfas` voltando a contar ajuda quebra `ajuda_nao_fica_orfa_nem_conta_como_stub`; tirar a máscara
+de texto/comentário quebra `renomear_troca_a_declaracao_e_as_chamadas_do_arquivo`; fixar
+`metodo = false` quebra `o_indice_ve_a_ajuda_privada_e_o_metodo_de_impl`; inverter a prioridade de
+`linha_alvo` quebra `a_linha_dita_manda_sobre_o_nome`. `bater_no_eco_abre_o_codigo_na_linha_achada`
+pinta a janela, acha o retângulo do eco `:6` e aperta o mouse em cima — é a prova de que o eco é
+botão, não cor. `examples/loja/dados/loja.db` continua `95105d97144513834a161f2ab34aed93`: nada foi
+gravado em banco nem endpoint, e nada escreve no projeto gerado fora do buffer do autor.
+
+**O que isto não é.** Não é análise de fluxo nem type-check: o saldo de chaves ignora texto,
+caractere e comentário de linha, mas não persegue `/* … */` de várias linhas — bloco comentado com
+chave desbalanceada pode deslocar a profundidade e trocar o rótulo de uma ajuda por handler. É
+classificação de declaração, não de alcance: `fn` aninhado dentro de outro `fn` continua
+pertencendo ao corpo de cima, e `pub use`/`macro_rules!` continuam invisíveis. Repontar chamadas é
+nome + `(` fora de texto e comentário: um `prepara` usado como valor (`let f = prepara;`) não muda
+e o `handlers.rs` é do autor para conferir antes de salvar.
+
+**Nível de risco: médio-baixo.** O que sobe: renomear passou a tocar em mais linhas do arquivo do
+autor — um token chamado em lugar que o parser não entendeu como código é uma edição indesejada, e
+a máscara é a única barreira; por isso a operação recusa antes de tocar quando há mais de uma
+declaração com o mesmo nome. O que baixa: o índice não chama mais ajuda de "órfã", e o clique no
+eco encurta o caminho entre "a busca achou" e "estou olhando a linha". A conferência na janela
+nativa continua devendo desde a Fase 30 — nenhuma tecla ou clique é injetado nesta máquina, e as
+provas de UI desta fase são as do `egui::Context` headless.
+
+**Fica para a Fase 46:** o `Padding` do layout no inspetor, a `Switch` na paleta, `onLongPress` no
+desktop, o helper de 32 bits do ODBC, o `DELETE` guiado, o empacotamento mobile, a conferência
+NVDA/讲述人, e três filhas desta: escrever o bloco de comentário no `saldo_de_chaves` para a
+profundidade não errar em arquivo comentado, ofeecer "criar ajuda" quando a busca acha a palavra só
+em comentário, e levar o clique do eco para as linhas da primeira aba (ações), que hoje só saltam
+para a declaração.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |
