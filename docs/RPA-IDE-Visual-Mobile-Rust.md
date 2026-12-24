@@ -2046,6 +2046,109 @@ alcançar drivers de 32 bits, o **Padding** do layout — que hoje só se lê no
 `Switch` que falta na paleta de peças e a conferência na janela nativa com NVDA/讲述人 das fases
 30 a 40, que depende da tela estar livre.
 
+### Fase 41 — Escrita de volta em REST com a operação declarada no manifesto
+
+**O que era.** Desde a Fase 22 a origem REST só lia: o conector abria `GET`, a fonte mostrava as linhas
+e quem gravava de volta eram os duas fases de escrita — a 28 (CSV reescrito por cima) e a 34 (SQLite
+reconciliado pela chave primária). Numa API não há tabela nem `UPDATE`: há um caminho e um verbo, e o
+Aether não os adivinhava. O aperto na grade de REST devolvia um não sem saida, e o app gerado não tinha
+para onde mandar uma linha.
+
+**O que foi feito.**
+
+1. `DataSource` ganha `escrita: Option<String>` no manifesto, com o texto exatamente como o campo mostra
+   — `PUT https://api.acme.test/pedidos/{id}` — e `#[serde(default, skip_serializing_if =
+   "Option::is_none")]`: um `.aetherproj` de antes reabre, re-sava e fica byte-idêntico
+   (`a_fonte_sem_operacao_nao_escreve_a_chave`).
+2. `aether-core/src/escrita.rs` é o **dono único da gramática e da conta do caminho**: `Verbo`
+   (`POST`/`PUT`/`PATCH`/`DELETE` — sem `GET`, ler é o que a origem já faz), `Operacao { verbo, url }`,
+   `analisar`, `escrever` (a forma canônica que volta para o manifesto e para o código), `marcadores`,
+   `variaveis`, `url_resolvida`, `endereco`, `manda_corpo`, `pede_registro` e o `codifica` de peça de
+   caminho. Cada recusa nomeia o que o autor escreveu: «GET» *"não escreve nada"*, `ftp://…` *"não é um
+   endereço"*, `//` solto, `user:senha@` no acesso, `*P*`/`*N*` *"é da leitura"*, o `#` *"é do leitor"*,
+   `{1id}` *"não é nome de coluna"*, e `PUT` na coleção *"não diz qual registro é"* — POST é o único verbo
+   que não pede registro porque cria.
+3. A ordem é segurança, não escolha: `endereco` expande o `%VAR%` do ambiente **antes** de qualquer célula
+   entrar no endereço. Valor digitado com cara de variável é texto: `%PATH%` na linha vira `%25PATH%25` no
+   caminho, senão quem escreve numa célula faz a API falar com o ambiente de quem clica
+   (`celula_com_cara_de_variavel_nao_e_lida_como_variavel`).
+4. A recusa mora na validação do projeto, onde o autor ainda vê o que escreveu: `DataSource::validate`
+   lê `operacao()`, exige origem HTTP (*"não tem onde escrever"*) e exige coluna para cada `{campo}`
+   (*"pede {cliente}, e a fonte não tem essa coluna"*). `aether_core::auditoria` ganhou
+   `operacao-com-erro`, `operacao-sem-conector` e `operacao-sem-coluna` como bloqueiros e
+   `operacao-sem-variavel` como aviso — o último nomeia o `%VAR%` que falta no ambiente **sem** imprimir
+   valor nenhum.
+5. `aether-data` é o dono do transporte: `prever`, `enviar` e a porta do código gerado `enviar_por`, com
+   `Previa` (verbo, endereço como o autor escreveu, corpo compacto, **nomes** dos cabeçalhos) e `Envio`
+   (verbo, código, corpo JSON aparado em 64 KiB) e `resumo()` para a barra. O corpo é a linha nos tipos
+   dela, **sem as células vazias** — `null` apagaria coluna na API e `""` num inteiro daria erro de
+   validação; `DELETE` é o verbo que não tem o que mandar; `Content-Type` só vai junto de corpo; o acesso
+   vem da origem já expandida, herdado e não duplicado; a escrita não sai da casa da origem, senão o token
+   dela iria para um servidor que o autor não escolheu; 5 s de conexão, 20 s de leitura, e a recusa da API
+   volta com código e eco (`422` com "campo obrigatório" aparece na tela), sempre no endereço como foi
+   escrito — o aperto pode falhar na frente de outra pessoa.
+6. No painel **Fontes de dados**, a seção *operação de escrita* só existe em fonte com origem REST: campo
+   monoespaçado com a dica `PATCH https://api/acme/pedidos/{id}`, Enter ou **declarar** grava a forma
+   canônica no manifesto e **só leitura** apaga a chave (o CSV volta a ter o gravar por cima). A linha de
+   estado mostra a pílula da operação, "linha entra em `id`" com as colunas que alimentam o caminho e
+   "faltam no ambiente: …" na cor de aviso **antes** do aperto.
+7. O aperto é linha por linha, como o `Post` do `TDataSource`: **mandar** na barra da linha (só aparece
+   com operação declarada e a linha aberta) roda `prever` e abre o diálogo *Mandar para a API?* — verbo e
+   endereço, corpo aparado em 320 caracteres, cabeçalhos por nome e a frase de que o `%VAR%` é lido do
+   ambiente só na hora de mandar. A grade inteira continua recusada, agora com saida: *"a origem REST
+   recebe a linha pelo botão «mandar» … — esta grade não vira uma fila de POSTs"*.
+8. A linha que sai é a do cursor e a gravada, não o texto em edição: `DataSource::registro(linha)` no core
+   e `Dataset::no_cursor()`/`registro(i)` no runtime nomeiam as células pelas colunas da fonte (fora da
+   faixa é lista vazia, não pânico), e fechar a edição da fonte descarta o pedido pendente.
+9. O app gerado: `src/data.rs` ganha `pub fn enviar_<fonte>(app: &App) -> Result<String, String>` para cada
+   fonte que declara operação, chamando `aether_data::enviar_por(origem_do_app, "PUT …/{id}",
+   &fonte.no_cursor())` e devolvendo `envio.resumo()`. O handler do autor é
+   `crate::data::enviar_clientes(app)` — o `crate::` é obrigatório em edition 2024 para módulo irmão — e o
+   runtime continua sem conhecer o crate de dados. Fonte sem `escrita` não ganha função nenhuma: o app de
+   leitura sai exatamente como saía.
+
+**Um defeito de teste, não de produto.** O servidor falso do IDE respondia assim que aceitava a conexão;
+com `PUT` e corpo, o ` ureq` ainda estava escrevendo e o socket caía — um dos testes de aperto ficava
+vermelho uma vez a cada três. O servidor passou a drenar o cabeçalho e o `Content-Length` anunciado (com
+timeout de leitura de 5 s) antes de responder, e a flacidez sumiu: cinco corridas, cinco verdes.
+
+**Provas de mutação.** Sete, cada uma com o teste que a matou nomeado na corrida:
+
+- `endereco` mandando a linha antes do ambiente → cai `a_previsao_mostra_o_endereco_como_o_autor_escreveu`;
+- célula vazia virando `null` no corpo → cai `a_preve_mostra_o_pedido_sem_tocar_na_rede`;
+- guarda de mesma casa desligada → cai `a_escrita_nao_sai_da_casa_da_origem`;
+- `DELETE` passando a mandar corpo → cai `apagar_manda_s_o_endereco`;
+- prévia devolvendo o endereço expandido → cai `a_recusa_da_api_vem_com_codigo_e_motivo` (e os do IDE que
+  exigem o `%VAR%` escrito na tela);
+- código gerado apontando para a linha 0 em vez do cursor → cai `a_operacao_de_escrita_vira_um_enviar_no_app`;
+- validação deixando `{campo}` sem coluna passar → cai `a_operacao_fora_do_lugar_recusa_a_geracao`.
+
+**Armadilhas de ferramenta.** `cargo fmt` normaliza para LF o workspace inteiro em CRLF — os arquivos
+tocados voltaram a CRLF depois do formatador, e a checagem é por contagem de `\r\n` igual à de `\n`.
+`{id}` dentro de string de asserção precisa `{{id}}`. Uma origem com marcador de leitura (`…#itens`) não
+pode ser interpolada no texto da operação — a regra do `#` recusa, e os testes de escrita usam endereço
+limpo por isso. `let Some(Conector::Http { .. }) = plano else` não é padrão válido em let-else com `=`;
+desdobra em `let Some(plano)` e `matches!` na linha de baixo.
+
+**As suítes.** core **179** (+20: 12 da gramática em `escrita.rs`, 7 do manifesto/validação/registro, 1 da
+auditoria), data **44** (+8), codegen **37** (+4, um deles o `cargo check --offline` do app gerado),
+IDE **82** (+8), runtime **153** (+1), designer 21, inspector 14, widgets 15 — **545 passes**, 0 falhas
+(eram 504). Os oito testes novos do painel e os oito do transporte sobem um servidor TCP local: nenhum
+deles toca `examples/loja/dados/loja.db` nem endereço real. `aether-valida` fecha os dois exemplos com
+**0 achados**.
+
+**Nível de risco: baixo para quem não declara, e o aperto é todo ele confirmado.** Quem não escreve
+`escrita` não ganha botão, não ganha função gerada e o manifesto continua byte-idêntico. O que muda de
+comportamento é o diálogo: uma linha, com prévia antes de abrir a conexão, e o segredo nunca escrito em
+lugar que a tela mostre. Conferência na janela nativa das fases 30 a 41 continua pendente de a tela estar
+livre — a seção, o botão e o diálogo são código de pintura.
+
+**Fica para a Fase 42:** empacotamento mobile (Android/iOS), `onLongPress` no desktop, escrita de volta no
+ODBC pela chave primária que o catálogo do driver devolve (`primary_keys()`), o helper de 32 bits para o
+IDE de 64 bits alcançar drivers de 32 bits, o **Padding** do layout — que hoje só se lê no resumo de estilo
+e só se escreve no `.aether` —, a `Switch` que falta na paleta de peças, o `DELETE` guiado pelo inspetor
+para o autor apagar a linha da API sem abrir a origem, e a conferência nativa com NVDA/讲述人.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

@@ -856,17 +856,18 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Codegen <span class="contagem">5</span></h3>
+          <h3>Codegen <span class="contagem">6</span></h3>
           <ul>
             <li><code>Cargo.toml</code>, <code>main.rs</code>, <code>ui.rs</code>, <code>theme.rs</code> e <code>data.rs</code></li>
             <li>Mesclagem de <code>handlers.rs</code> — o gerador completa, nunca apaga</li>
             <li>Projeto multi-tela: um módulo por tela e registro no <code>main.rs</code></li>
             <li>Geração determinística a partir do documento salvo</li>
             <li><code>.tab_order(n)</code> só em quem numerou: um desenho de antes gera o mesmo <code>ui.rs</code>, linha por linha</li>
+            <li><code>crate::data::enviar_&lt;fonte&gt;(app)</code> para quem declarou operação: o handler chama e decide o que fazer com o resumo que volta</li>
           </ul>
         </div>
         <div class="grupo">
-          <h3>Dados <span class="contagem">15</span></h3>
+          <h3>Dados <span class="contagem">17</span></h3>
           <ul>
             <li>Fontes estilo <code>TDataSource</code>: esquema e registros no manifesto</li>
             <li>Conectores <code>csv:</code>, <code>sqlite:arquivo.db#tabela</code>, <code>odbc:DSN_LOJA#pedidos</code> e <code>https://api/x#data.itens</code></li>
@@ -883,6 +884,8 @@
             <li><strong>Lista virtualizada no app</strong>: o <code>ListView</code> desenha só a fatia que cabe na caixa — 5.000 registros custam o mesmo quadro de dez</li>
             <li><strong>Suspensa com teto e rolagem</strong>: o <code>ComboBox</code> ligado à fonte mostra dez linhas e a roda rola o que passa do teto — 5.000 registros não fazem 140.000 px de suspensa</li>
             <li><strong>Suspensa dentro da janela</strong>: perto do rodapé a lista vira para cima e se corta no lado que tem mais espaço — nunca sai da tela, e a fatia pintada cobre a janela visível sem faixa em branco no pé da caixa</li>
+            <li><strong>Operação de escrita no manifesto</strong>: <code>PUT https://api/pedidos/{id}</code> ao lado da origem REST — verbo, endereço e a coluna que entra no caminho são do autor, e o que não confere (origem que não é REST, <code>{campo}</code> sem coluna, URL torta) é recusado onde ele ainda vê o que escreveu</li>
+            <li><strong>Mandar a linha, uma por aperto</strong>: o botão <em>mandar</em> abre a prévia do pedido — verbo, endereço com a linha dentro, corpo sem as células vazias e só os nomes dos cabeçalhos — e o <code>%VAR%</code> do acesso é lido do ambiente na hora de conectar, nunca na tela; apagar é o único verbo sem corpo e a escrita não sai da casa da origem</li>
           </ul>
         </div>
         <div class="grupo">
@@ -903,9 +906,10 @@
       </div>
       <p class="pendencias">
         <strong>Ainda pendente:</strong> runtime Android e iOS, empacotamento
-        mobile, escrita de volta em REST e no ODBC (pela chave primária que o catálogo do driver
-        devolve), <code>onLongPress</code> no desktop, os campos de distribuição do flex no
-        inspetor e o helper de 32 bits para drivers ODBC de 32 bits. O plano
+        mobile, escrita de volta no ODBC (pela chave primária que o catálogo do driver
+        devolve), <code>onLongPress</code> no desktop, o <code>Padding</code> do layout e a
+        <code>Switch</code> que falta na paleta de peças, e o helper de 32 bits para drivers
+        ODBC de 32 bits. O plano
         chama essas fases e elas não são prazo garantido.
       </p>
     </div>
