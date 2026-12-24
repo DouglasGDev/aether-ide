@@ -8,9 +8,9 @@ pub mod acoes;
 pub mod generator;
 
 pub use acoes::{
-    Acao, Achado, EventoNominado, Funcao, Indice, Prosa, busca_no_corpo, congelar_nomes,
-    congelar_nomes_do_projeto, eventos_nominados, funcao_nova, funcoes_do_arquivo, indice,
-    indice_do_projeto, renomear_no_arquivo, sugestao,
+    Acao, Achado, EventoNominado, Funcao, Indice, Prosa, busca_no_corpo, chamadas_no_arquivo,
+    congelar_nomes, congelar_nomes_do_projeto, eventos_nominados, funcao_nova, funcoes_do_arquivo,
+    indice, indice_do_projeto, renomear_no_arquivo, sugestao,
 };
 pub use generator::{
     CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_project,

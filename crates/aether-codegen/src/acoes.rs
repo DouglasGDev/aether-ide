@@ -215,18 +215,42 @@ pub fn eventos_nominados(doc: &DesignDocument) -> Vec<EventoNominado> {
     out
 }
 
-/// Uma função escrita no `handlers.rs`.
+/// Uma função escrita no `handlers.rs` — pública ou não, livre ou dentro de `impl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Funcao {
     pub nome: String,
-    /// Linha (1-based) da declaração `pub fn` — é para onde o IDE salta.
+    /// Linha (1-based) da declaração — é para onde o IDE salta.
     pub linha: usize,
     /// Linha da chave que fecha o corpo; `linha..=fim` é o domínio do corpo no arquivo.
     pub fim: usize,
     /// Corpo que ainda é só o placeholder do IDE (`app.message("nome")`).
     pub stub: bool,
+    /// A declaração é `pub` — sem isto o `ui.rs` gerado não alcança a função.
+    pub publica: bool,
+    /// A declaração está dentro de um bloco (`impl App`), não livre no arquivo.
+    pub metodo: bool,
     /// O que o corpo faz, lido do texto.
     pub prosa: Prosa,
+}
+
+impl Funcao {
+    /// O que o runtime pode chamar de fora: `pub fn` livre no arquivo. Ajuda privada e método
+    /// de `impl` são do autor — o índice as conhece e busca, mas nenhuma ação do desenho aponta
+    /// para elas, então não são handlers e não ficam órfãs quando ninguém as chama.
+    pub fn alcanca(&self) -> bool {
+        self.publica && !self.metodo
+    }
+
+    /// A palavra que a janela põe na linha: nada para um handler, `ajuda` para o resto.
+    pub fn papel(&self) -> Option<&'static str> {
+        if self.alcanca() {
+            None
+        } else if self.metodo {
+            Some("método")
+        } else {
+            Some("ajuda")
+        }
+    }
 }
 
 /// O que o corpo de uma função faz.
@@ -305,21 +329,24 @@ pub struct Achado {
     pub trecho: String,
 }
 
-/// Lê o `handlers.rs` de verdade: nome, linhas do corpo, se ainda é placeholder e o que ele faz.
+/// Lê o `handlers.rs` de verdade: nome, linhas do corpo, se ainda é placeholder, o que ele faz
+/// e se é um handler que o runtime alcança ou código de ajuda do autor.
 ///
 /// Chaves dentro de texto, caractere e comentário não contam — é o que impede um
 /// `app.message("{")` de fechar a função antes da hora.
 pub fn funcoes_do_arquivo(fonte: &str) -> Vec<Funcao> {
     let linhas: Vec<&str> = fonte.lines().collect();
-    let mut brutas: Vec<(String, usize, usize, String)> = Vec::new();
+    let profundidade = profundidades(&linhas);
+    let mut brutas: Vec<(String, usize, usize, String, bool, bool)> = Vec::new();
     let mut i = 0;
     while i < linhas.len() {
-        let Some(nome) = nome_da_declaracao(linhas[i]) else {
+        let Some((nome, publica)) = nome_da_declaracao(linhas[i]) else {
             i += 1;
             continue;
         };
+        let metodo = profundidade[i] > 0;
         let inicio = i;
-        let mut profundidade = 0;
+        let mut profundidade_corpo = 0;
         let mut corpo = String::new();
         let mut aberto = false;
         while i < linhas.len() {
@@ -335,28 +362,44 @@ pub fn funcoes_do_arquivo(fonte: &str) -> Vec<Funcao> {
                 });
                 corpo.push('\n');
             }
-            profundidade += delta;
+            profundidade_corpo += delta;
             i += 1;
-            if aberto && profundidade == 0 {
+            if aberto && profundidade_corpo == 0 {
                 break;
             }
         }
-        brutas.push((nome, inicio + 1, i, corpo));
+        brutas.push((nome, inicio + 1, i, corpo, publica, metodo));
     }
-    let nomes: Vec<String> = brutas.iter().map(|(n, _, _, _)| n.clone()).collect();
+    let nomes: Vec<String> = brutas.iter().map(|(n, _, _, _, _, _)| n.clone()).collect();
     brutas
         .into_iter()
-        .map(|(nome, linha, fim, corpo)| {
+        .map(|(nome, linha, fim, corpo, publica, metodo)| {
             let prosa = prosa_do_corpo(&corpo, &nome, &nomes);
             Funcao {
                 stub: corpo_e_placeholder(&corpo),
                 nome,
                 linha,
                 fim,
+                publica,
+                metodo,
                 prosa,
             }
         })
         .collect()
+}
+
+/// A profundidade de chaves antes de cada linha. É o que distingue um `fn` livre no arquivo de
+/// um `fn` escrito dentro de `impl App` — indentação sozinha não diz, porque o arquivo gerado é
+/// indentado por costume de quem escreve, não por regra.
+fn profundidades(linhas: &[&str]) -> Vec<i32> {
+    let mut out = Vec::with_capacity(linhas.len());
+    let mut fundo = 0i32;
+    for linha in linhas {
+        out.push(fundo);
+        let (delta, _) = saldo_de_chaves(linha);
+        fundo = (fundo + delta).max(0);
+    }
+    out
 }
 
 /// Varre o corpo chamando cada linha de `metodo("texto")` que conhece. Chamada sem literal
@@ -557,13 +600,26 @@ pub fn busca_no_corpo(fonte: &str, alvo: &str) -> Vec<Achado> {
     out
 }
 
-fn nome_da_declaracao(linha: &str) -> Option<String> {
-    let apos = linha.trim_start().strip_prefix("pub fn ")?;
+/// O nome declarado na linha e se ele é `pub`. Vale `pub fn`, `pub(crate) fn` e o `fn` pelado
+/// que se escreve à mão para uma ajuda — os três moram no mesmo arquivo e o autor espera
+/// encontrar qualquer um deles pelo buscador.
+fn nome_da_declaracao(linha: &str) -> Option<(String, bool)> {
+    let trim = linha.trim_start();
+    let (apos, publica) = if let Some(apos) = trim
+        .strip_prefix("pub fn ")
+        .or_else(|| trim.strip_prefix("pub(crate) fn "))
+    {
+        (apos, true)
+    } else if let Some(apos) = trim.strip_prefix("fn ") {
+        (apos, false)
+    } else {
+        return None;
+    };
     let nome = apos.split(['(', '<', ' ']).next()?;
     if nome.is_empty() || !nome.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    Some(nome.to_string())
+    Some((nome.to_string(), publica))
 }
 
 /// `+1` ao abrir, `-1` ao fechar, ignorando o que está dentro de texto, caractere ou
@@ -633,6 +689,8 @@ pub struct Indice {
     pub stubs: Vec<String>,
     /// A ação é código solto: nada roda.
     pub nao_rodam: Vec<String>,
+    /// Nomes do arquivo que nenhum evento pode apontar: `fn` privado e método de `impl`.
+    pub ajudas: Vec<String>,
 }
 
 impl Indice {
@@ -650,6 +708,16 @@ impl Indice {
             .iter()
             .filter(|a| a.funcao == funcao)
             .map(|a| a.origem())
+            .collect()
+    }
+
+    /// Quem chama esta função dentro do arquivo — as irmãs que o índice viu no corpo das outras.
+    /// É a resposta de "posso mexer nisto?" para uma ajuda, que o desenho nunca chama.
+    pub fn quem_chama_no_arquivo(&self, funcao: &str) -> Vec<String> {
+        self.funcoes
+            .iter()
+            .filter(|f| f.nome != funcao && f.prosa.chama.iter().any(|c| c == funcao))
+            .map(|f| f.nome.clone())
             .collect()
     }
 
@@ -708,16 +776,23 @@ fn cruzar(acoes: Vec<Acao>, fonte: &str) -> Indice {
     sem_funcao.dedup();
     let mut orfas: Vec<String> = funcoes
         .iter()
-        .filter(|f| !chamadas.contains(f.nome.as_str()))
+        .filter(|f| f.alcanca() && !chamadas.contains(f.nome.as_str()))
         .map(|f| f.nome.clone())
         .collect();
     orfas.sort_unstable();
     orfas.dedup();
     let stubs = funcoes
         .iter()
-        .filter(|f| f.stub)
+        .filter(|f| f.alcanca() && f.stub)
         .map(|f| f.nome.clone())
         .collect();
+    let mut ajudas: Vec<String> = funcoes
+        .iter()
+        .filter(|f| !f.alcanca())
+        .map(|f| f.nome.clone())
+        .collect();
+    ajudas.sort_unstable();
+    ajudas.dedup();
     let nao_rodam = acoes
         .iter()
         .filter(|a| a.codigo_solto.is_some())
@@ -730,6 +805,7 @@ fn cruzar(acoes: Vec<Acao>, fonte: &str) -> Indice {
         orfas,
         stubs,
         nao_rodam,
+        ajudas,
     }
 }
 
@@ -754,7 +830,7 @@ fn congelar(acoes: Vec<Acao>, fonte: &str) -> Vec<(ComponentId, String, String)>
     let funcoes = funcoes_do_arquivo(fonte);
     let escritas: HashSet<&str> = funcoes
         .iter()
-        .filter(|f| !f.stub)
+        .filter(|f| f.alcanca() && !f.stub)
         .map(|f| f.nome.as_str())
         .collect();
     acoes
@@ -772,8 +848,11 @@ pub fn sugestao(componente: &str, evento: &str, tomadas: &[String]) -> String {
     unique_snake(&raiz, &mut usados)
 }
 
-/// O `handlers.rs` com uma função trocada de nome: só a declaração muda, o corpo é do autor.
-/// Recusa antes de tocar em qualquer coisa.
+/// O `handlers.rs` com uma função trocada de nome: a declaração e cada chamada que o índice viu
+/// no arquivo mudam juntos; o resto do corpo é do autor. Recusa antes de tocar em qualquer coisa.
+///
+/// Trocar a chamada junto é o que impede o rename de um `fn` privado — que o desenho nunca
+/// aponta, mas três corpos chamam — de deixar o projeto sem compilar.
 pub fn renomear_no_arquivo(fonte: &str, de: &str, para: &str) -> Result<String, String> {
     let alvo = snake_case(para);
     if alvo.is_empty() {
@@ -785,20 +864,121 @@ pub fn renomear_no_arquivo(fonte: &str, de: &str, para: &str) -> Result<String, 
         ));
     }
     let existentes = funcoes_do_arquivo(fonte);
-    if !existentes.iter().any(|f| f.nome == de) {
+    let declaracoes = existentes.iter().filter(|f| f.nome == de).count();
+    if declaracoes == 0 {
         return Err(format!("não há função «{de}» no handlers.rs"));
+    }
+    if declaracoes > 1 {
+        return Err(format!(
+            "«{de}» está declarado {declaracoes} vezes no arquivo — renomeie uma por uma"
+        ));
     }
     if existentes.iter().any(|f| f.nome == alvo) {
         return Err(format!("já existe uma função «{alvo}» no handlers.rs"));
     }
-    let marker = format!("fn {de}(");
-    if fonte.matches(&marker).count() != 1 {
-        return Err(format!(
-            "«{de}» aparece {} vezes no arquivo — renomeie uma por uma",
-            fonte.matches(&marker).count()
-        ));
+    let saida: Vec<String> = fonte
+        .split('\n')
+        .map(|linha| troca_token(linha, de, &alvo).0)
+        .collect();
+    Ok(saida.join("\n"))
+}
+
+/// As linhas do arquivo onde o nome é chamado em código de verdade — declaração e texto entre
+/// aspas fora. É o número que o IDE mostra quando troca um nome de função ajudante.
+pub fn chamadas_no_arquivo(fonte: &str, nome: &str) -> Vec<usize> {
+    let declaracao = funcoes_do_arquivo(fonte)
+        .into_iter()
+        .find(|f| f.nome == nome)
+        .map(|f| f.linha);
+    let mut out = Vec::new();
+    for (i, linha) in fonte.split('\n').enumerate() {
+        if troca_token(linha, nome, nome).1 > 0 && declaracao != Some(i + 1) {
+            out.push(i + 1);
+        }
     }
-    Ok(fonte.replace(&marker, &format!("fn {alvo}(")))
+    out
+}
+
+/// Troca o token seguido de `(` numa linha, olhando só o que é código. Devolve a linha nova e
+/// quantas vezes trocou — com o nome igual, a mesma conta diz quantas chamadas a linha tem.
+fn troca_token(linha: &str, de: &str, para: &str) -> (String, usize) {
+    let chars: Vec<char> = linha.chars().collect();
+    let mascara = mascara_de_codigo(linha);
+    let agulha: Vec<char> = format!("{de}(").chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut trocados = 0usize;
+    let mut i = 0;
+    while i < chars.len() {
+        let comeca_token = i == 0 || {
+            let anterior = chars[i - 1];
+            !(anterior.is_ascii_alphanumeric() || anterior == '_')
+        };
+        let bate = comeca_token
+            && mascara.len() >= i + agulha.len()
+            && mascara[i..i + agulha.len()] == agulha[..];
+        if bate {
+            out.extend(para.chars());
+            out.push('(');
+            i += agulha.len();
+            trocados += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    (out.into_iter().collect(), trocados)
+}
+
+/// A linha com o que não é código virado `\u{1}`: dentro de texto entre aspas, de caractere, ou
+/// depois de `//`. Buscar na máscara e cortar na linha original é o que impede um
+/// `app.message("salvar(")` de sair renomeado da operação.
+fn mascara_de_codigo(linha: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::with_capacity(linha.chars().count());
+    let mut texto = false;
+    let mut caractere = false;
+    let mut escape = false;
+    let mut comentario = false;
+    let mut anterior = '\0';
+    for ch in linha.chars() {
+        if comentario {
+            out.push('\u{1}');
+            continue;
+        }
+        if texto || caractere {
+            let fechar = if texto { '"' } else { '\'' };
+            out.push('\u{1}');
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == fechar {
+                texto = false;
+                caractere = false;
+            }
+            continue;
+        }
+        if ch == '/' && anterior == '/' {
+            if let Some(ultimo) = out.last_mut() {
+                *ultimo = '\u{1}';
+            }
+            out.push('\u{1}');
+            comentario = true;
+            continue;
+        }
+        match ch {
+            '"' => {
+                texto = true;
+                out.push(ch);
+            }
+            '\'' => {
+                caractere = true;
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+        anterior = ch;
+    }
+    out
 }
 
 /// A função nova, no formato dos stubs do IDE, com a linha de quem a chama em cima — é o
@@ -1350,6 +1530,78 @@ pub fn confirmar_on_click(app: &mut App) {
         assert_eq!(prosa.vai, vec!["voltar".to_string()]);
         assert_eq!(prosa.rotulos(), vec!["vai para voltar".to_string()]);
         assert!(idx.prosa_de("inexistente").is_none());
+    }
+
+    /// O arquivo não é só o que o IDE escreve: `fn` privado e método de `impl` também estão
+    /// lá, e é neles que a palavra procurada mora quando o autor ajuda a si mesmo.
+    #[test]
+    fn o_indice_ve_a_ajuda_privada_e_o_metodo_de_impl() {
+        let fonte = "use aether_runtime::prelude::*;\n\npub fn salvar(app: &mut App) {\n    confirma(app);\n}\n\nfn confirma(app: &mut App) {\n    app.goto(\"Pedido\");\n}\n\nimpl App {\n    fn reinicia(&mut self) {}\n}\n";
+        let funcoes = funcoes_do_arquivo(fonte);
+        assert_eq!(
+            funcoes
+                .iter()
+                .map(|f| (f.nome.as_str(), f.alcanca(), f.papel()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("salvar", true, None),
+                ("confirma", false, Some("ajuda")),
+                ("reinicia", false, Some("método")),
+            ],
+            "{funcoes:?}"
+        );
+        assert_eq!(funcoes[0].prosa.chama, vec!["confirma".to_string()]);
+        assert_eq!(
+            funcoes[1].linha, 7,
+            "a ajuda tem linha no arquivo como qualquer função"
+        );
+        let achados = busca_no_corpo(fonte, "goto");
+        assert_eq!(
+            achados.iter().map(|a| a.linha).collect::<Vec<_>>(),
+            vec![8],
+            "a busca acha o corpo da ajuda, não só o do handler"
+        );
+    }
+
+    #[test]
+    fn ajuda_nao_fica_orfa_nem_conta_como_stub() {
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Salvar");
+        botao.events.push(EventBinding::new(
+            botao.id,
+            "onClick",
+            EventHandler::CallFunction("salvar".into()),
+        ));
+        let doc = documento(vec![botao]);
+        let fonte = "pub fn salvar(app: &mut App) {\n    ajuda(app);\n}\n\nfn ajuda(app: &mut App) {\n    app.message(\"ajuda\");\n}\n";
+        let idx = indice(&doc, fonte);
+        assert!(idx.orfas.is_empty(), "{:?}", idx.orfas);
+        assert!(idx.stubs.is_empty(), "{:?}", idx.stubs);
+        assert_eq!(idx.ajudas, vec!["ajuda".to_string()]);
+        assert_eq!(
+            idx.quem_chama_no_arquivo("ajuda"),
+            vec!["salvar".to_string()]
+        );
+        assert_eq!(idx.linha_de("ajuda"), Some(5));
+    }
+
+    /// Renomear uma ajuda que três corpos chamam sem repontar as chamadas é quebrar o build do
+    /// autor pela janela de índice. E o `prepara(app)` citado em texto ou em comentário não é
+    /// chamada de nada.
+    #[test]
+    fn renomear_troca_a_declaracao_e_as_chamadas_do_arquivo() {
+        let fonte = "pub fn salvar(app: &mut App) {\n    prepara(app);\n    app.message(\"use prepara(app) antes\");\n    prepara_tudo(app);\n}\n\n// prepara(app) era o nome antigo\nfn prepara(app: &mut App) {\n    limpa(app);\n    crate::handlers::prepara(app);\n}\n";
+        let novo = renomear_no_arquivo(fonte, "prepara", "prepara_tela").unwrap();
+        assert_eq!(novo.matches("fn prepara_tela(").count(), 1);
+        assert!(
+            novo.contains("app.message(\"use prepara(app) antes\");"),
+            "{novo}"
+        );
+        assert!(novo.contains("// prepara(app) era o nome antigo"), "{novo}");
+        assert!(novo.contains("    prepara_tudo(app);"), "{novo}");
+        assert!(novo.contains("crate::handlers::prepara_tela(app);"));
+        assert!(novo.contains("    prepara_tela(app);"), "{novo}");
+        assert!(novo.contains("crate::handlers::prepara_tela(app);"));
+        assert_eq!(chamadas_no_arquivo(fonte, "prepara"), vec![2, 10]);
     }
 
     #[test]
