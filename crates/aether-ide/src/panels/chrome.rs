@@ -266,6 +266,17 @@ impl AetherIde {
                                     self.nav_refresh = 0;
                                     ui.close_menu();
                                 }
+                                if ui
+                                    .button("Ações do app…")
+                                    .on_hover_text(
+                                        "Buscador de ações: que função cada evento chama, onde ela está e como criá-la",
+                                    )
+                                    .clicked()
+                                {
+                                    self.acoes_window = true;
+                                    self.acoes_refresh = 0;
+                                    ui.close_menu();
+                                }
                             });
                             ui.menu_button("Ferramentas", |ui| {
                                 if ui
@@ -514,6 +525,15 @@ impl AetherIde {
                                 self.nav_window = true;
                                 self.nav_refresh = 0;
                             }
+                            if design::action(ui, Icon::Button, "", true, false)
+                                .on_hover_text(
+                                    "Ações do app · que função cada botão chama e onde ela está",
+                                )
+                                .clicked()
+                            {
+                                self.acoes_window = true;
+                                self.acoes_refresh = 0;
+                            }
                             if design::action(ui, Icon::Theme, "", true, false)
                                 .on_hover_text("Tema · tokens de cor, raio, fonte e sombra")
                                 .clicked()
@@ -716,6 +736,7 @@ impl AetherIde {
                                 self.inspector.fontes = self.project.sources.clone();
                                 self.fontes_dirty = false;
                             }
+                            self.inspector.nomes = panels::acoes::nomes_para_inspetor(&self.doc);
                             let hints = aether_inspector::StyleHints::new(&self.doc);
                             self.inspector.draw(ui, node, is_root, &hints)
                         };
@@ -727,6 +748,12 @@ impl AetherIde {
                         }
                         if let Some((id, event)) = self.inspector.take_pending_handler() {
                             self.open_handler_for(id, &event);
+                        }
+                        if let Some(busca) = self.inspector.take_pending_acoes() {
+                            self.acoes_busca = busca;
+                            self.acoes_filtro = FiltroAcao::Todas;
+                            self.acoes_window = true;
+                            self.acoes_refresh = 0;
                         }
                     });
             });

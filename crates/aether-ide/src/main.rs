@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 mod panels;
 
+use panels::acoes::{CriandoAcao, FiltroAcao};
+
 #[derive(Clone, Copy)]
 enum FileAction {
     Open,
@@ -329,6 +331,17 @@ struct AetherIde {
     styles_window: bool,
     style_gesture: Option<StyleGesture>,
     clipboard: Vec<(ComponentId, ComponentNode)>,
+    /// A janela "Ações do app": o índice que cruza o desenho com o `handlers.rs`, com
+    /// busca, criador de função e renomeador. O recorte e a busca são do autor.
+    acoes_window: bool,
+    acoes_busca: String,
+    acoes_filtro: FiltroAcao,
+    /// O texto do formulário aberto — o nome no criador, o nome novo no renomeador.
+    acoes_nome: String,
+    acoes_indice: aether_codegen::Indice,
+    acoes_refresh: u64,
+    acoes_criando: Option<CriandoAcao>,
+    acoes_renomeando: Option<String>,
     /// O `cargo run` do app gerado, enquanto a janela do console estiver viva.
     run_child: Option<std::process::Child>,
     quadro: u64,
@@ -422,6 +435,14 @@ impl Default for AetherIde {
             styles_window: false,
             style_gesture: None,
             clipboard: Vec::new(),
+            acoes_window: false,
+            acoes_busca: String::new(),
+            acoes_filtro: FiltroAcao::Todas,
+            acoes_nome: String::new(),
+            acoes_indice: aether_codegen::Indice::default(),
+            acoes_refresh: 0,
+            acoes_criando: None,
+            acoes_renomeando: None,
             run_child: None,
             quadro: 0,
         }
@@ -462,9 +483,24 @@ fn rename_branch(node: &mut ComponentNode, usados: &mut HashSet<String>) {
 impl AetherIde {
     fn flush_inspector(&mut self) {
         if let Some(node) = self.inspector.flush() {
-            self.history
-                .execute(Box::new(UpdateComponentCommand::new(node)), &mut self.doc);
+            self.aplica_inspetor(node);
         }
+    }
+
+    /// Aplica o rascunho do inspetor. Mudar a etiqueta de um componente muda também o nome
+    /// derivado que a geração escreve — por isso o corpo já escrito se fixa antes do passo.
+    pub(crate) fn aplica_inspetor(&mut self, mut node: ComponentNode) {
+        let trocou_nome = self
+            .doc
+            .root
+            .find(node.id)
+            .is_some_and(|atual| atual.name != node.name);
+        if trocou_nome {
+            self.fixar_nomes_no_rascunho(&mut node);
+            self.congelar_acoes();
+        }
+        self.history
+            .execute(Box::new(UpdateComponentCommand::new(node)), &mut self.doc);
     }
 
     fn canvas_options(&self) -> CanvasOptions {
@@ -2003,6 +2039,7 @@ impl eframe::App for AetherIde {
         self.show_theme_window(ctx);
         self.show_styles_window(ctx);
         self.show_nav_window(ctx);
+        self.show_acoes_window(ctx);
         self.show_data_window(ctx);
         self.show_validar_window(ctx);
         self.draw_code_window(ctx);
