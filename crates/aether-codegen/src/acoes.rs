@@ -221,17 +221,97 @@ pub struct Funcao {
     pub nome: String,
     /// Linha (1-based) da declaração `pub fn` — é para onde o IDE salta.
     pub linha: usize,
+    /// Linha da chave que fecha o corpo; `linha..=fim` é o domínio do corpo no arquivo.
+    pub fim: usize,
     /// Corpo que ainda é só o placeholder do IDE (`app.message("nome")`).
     pub stub: bool,
+    /// O que o corpo faz, lido do texto.
+    pub prosa: Prosa,
 }
 
-/// Lê o `handlers.rs` de verdade: nome, linha e se o corpo ainda é placeholder.
+/// O que o corpo de uma função faz.
+///
+/// Não é análise de fluxo: é o que dá para saber olhando chamada por chamada, linha a linha,
+/// sem comentário nem texto entre aspas contar como código. Serve para o autor buscar
+/// "qual função lê a fonte pedido" sem ter que abrir o `handlers.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prosa {
+    /// `app.fonte("pedido")`, `app.fonte_mut("pedido")`.
+    pub fontes: Vec<String>,
+    /// Campos lidos: `fonte.texto("cliente")`, `app.text("nome")`, `app.value(…)`, `app.checked(…)`.
+    pub le: Vec<String>,
+    /// Campos escritos: `app.set_text("nome", …)`, `app.set_value(…)`, `app.set_checked(…)`.
+    pub escreve: Vec<String>,
+    /// Destinos: `app.goto("Pedido")`, `app.push("Pedido")`, e `app.back()` como `voltar`.
+    pub vai: Vec<String>,
+    /// `app.message(…)`.
+    pub mensagem: bool,
+    /// Irmãs chamadas no corpo: `ir_embora(app)` ou `crate::handlers::ir_embora(app)`.
+    pub chama: Vec<String>,
+}
+
+impl Prosa {
+    fn guarda(lista: &mut Vec<String>, valor: &str) {
+        if !valor.is_empty() && !lista.iter().any(|v| v == valor) {
+            lista.push(valor.to_string());
+        }
+    }
+
+    /// Alguma coisa acontece aqui além da mensagem de origem?
+    pub fn faz_algo(&self) -> bool {
+        !self.fontes.is_empty()
+            || !self.le.is_empty()
+            || !self.escreve.is_empty()
+            || !self.vai.is_empty()
+            || !self.chama.is_empty()
+    }
+
+    /// As fichas que a janela mostra: nas mesmas palavras do `Acao::resumo`, para o autor
+    /// não ter que aprender outro vocabulário entre o desenho e o código.
+    pub fn rotulos(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for fonte in &self.fontes {
+            out.push(format!("lê a fonte «{fonte}»"));
+        }
+        for campo in &self.le {
+            out.push(format!("lê «{campo}»"));
+        }
+        for campo in &self.escreve {
+            out.push(format!("escreve em «{campo}»"));
+        }
+        for destino in &self.vai {
+            out.push(if destino == "voltar" {
+                "vai para voltar".to_string()
+            } else {
+                format!("vai para «{destino}»")
+            });
+        }
+        for outra in &self.chama {
+            out.push(format!("chama «{outra}»"));
+        }
+        if self.mensagem {
+            out.push("mostra mensagem".to_string());
+        }
+        out
+    }
+}
+
+/// Uma linha do `handlers.rs` onde a palavra procurada aparece dentro de um corpo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Achado {
+    pub funcao: String,
+    pub linha: usize,
+    /// A linha do arquivo, tal qual escrita, aparada nos espaços.
+    pub trecho: String,
+}
+
+/// Lê o `handlers.rs` de verdade: nome, linhas do corpo, se ainda é placeholder e o que ele faz.
 ///
 /// Chaves dentro de texto, caractere e comentário não contam — é o que impede um
 /// `app.message("{")` de fechar a função antes da hora.
 pub fn funcoes_do_arquivo(fonte: &str) -> Vec<Funcao> {
-    let mut out = Vec::new();
     let linhas: Vec<&str> = fonte.lines().collect();
+    let mut brutas: Vec<(String, usize, usize, String)> = Vec::new();
     let mut i = 0;
     while i < linhas.len() {
         let Some(nome) = nome_da_declaracao(linhas[i]) else {
@@ -261,11 +341,218 @@ pub fn funcoes_do_arquivo(fonte: &str) -> Vec<Funcao> {
                 break;
             }
         }
-        out.push(Funcao {
-            nome,
-            linha: inicio + 1,
-            stub: corpo_e_placeholder(&corpo),
-        });
+        brutas.push((nome, inicio + 1, i, corpo));
+    }
+    let nomes: Vec<String> = brutas.iter().map(|(n, _, _, _)| n.clone()).collect();
+    brutas
+        .into_iter()
+        .map(|(nome, linha, fim, corpo)| {
+            let prosa = prosa_do_corpo(&corpo, &nome, &nomes);
+            Funcao {
+                stub: corpo_e_placeholder(&corpo),
+                nome,
+                linha,
+                fim,
+                prosa,
+            }
+        })
+        .collect()
+}
+
+/// Varre o corpo chamando cada linha de `metodo("texto")` que conhece. Chamada sem literal
+/// (`app.goto(destino)`) não inventa destino: fica de fora.
+fn prosa_do_corpo(corpo: &str, dona: &str, nomes: &[String]) -> Prosa {
+    let mut p = Prosa::default();
+    for bruta in corpo.lines() {
+        let linha = sem_comentario(bruta);
+        for metodo in ["fonte", "fonte_mut"] {
+            if let Some(alvo) = argumento_texto(&linha, metodo) {
+                Prosa::guarda(&mut p.fontes, &alvo);
+            }
+        }
+        for metodo in ["texto", "text", "value", "checked", "selected", "state"] {
+            if let Some(alvo) = argumento_texto(&linha, metodo) {
+                Prosa::guarda(&mut p.le, &alvo);
+            }
+        }
+        for metodo in ["set_text", "set_value", "set_checked"] {
+            if let Some(alvo) = argumento_texto(&linha, metodo) {
+                Prosa::guarda(&mut p.escreve, &alvo);
+            }
+        }
+        for metodo in ["goto", "push"] {
+            if let Some(alvo) = argumento_texto(&linha, metodo) {
+                Prosa::guarda(&mut p.vai, &alvo);
+            }
+        }
+        if linha.contains(".back()") {
+            Prosa::guarda(&mut p.vai, "voltar");
+        }
+        if linha.contains(".message(") {
+            p.mensagem = true;
+        }
+        for irma in chamada_de_irma(&linha, nomes) {
+            if irma != dona {
+                Prosa::guarda(&mut p.chama, irma);
+            }
+        }
+    }
+    p
+}
+
+/// A linha sem comentário — de cauda (`//`) e de bloco fechado na mesma linha (`/* … */`) —
+/// e só fora de texto: `"http://x"` não é comentário.
+fn sem_comentario(linha: &str) -> String {
+    let mut out = String::with_capacity(linha.len());
+    let mut texto = false;
+    let mut escape = false;
+    let mut bloco = false;
+    let chars: Vec<char> = linha.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if bloco {
+            if ch == '*' && chars.get(i + 1) == Some(&'/') {
+                bloco = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if texto {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                texto = false;
+            }
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' => {
+                texto = true;
+                out.push(ch);
+                i += 1;
+            }
+            '/' if chars.get(i + 1) == Some(&'/') => break,
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                bloco = true;
+                i += 2;
+            }
+            _ => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// O literal entre aspas que abre o argumento de `.metodo(`, nesta linha.
+fn argumento_texto(linha: &str, metodo: &str) -> Option<String> {
+    let chave = format!(".{metodo}(");
+    let mut busca = 0;
+    while let Some(pos) = linha[busca..].find(&chave) {
+        let apos = busca + pos + chave.len();
+        let resto = linha[apos..].trim_start();
+        if let Some(literal) = literal_aberta(resto) {
+            return Some(literal);
+        }
+        busca = apos;
+    }
+    None
+}
+
+/// Lê `"…"` no começo de `s`, devolvendo o conteúdo sem as aspas e sem os escapes.
+fn literal_aberta(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut escape = false;
+    let mut chars = s.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    for ch in chars {
+        if escape {
+            out.push(ch);
+            escape = false;
+        } else if ch == '\\' {
+            escape = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// `ir_embora(app` e `crate::handlers::ir_embora(app` são as duas formas de chamar irmã.
+fn chamada_de_irma<'a>(linha: &'a str, nomes: &[String]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let bytes = linha.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i] as char).is_ascii_alphanumeric() && bytes[i] as char != '_' {
+            i += 1;
+            continue;
+        }
+        let inicio = i;
+        while i < bytes.len()
+            && ((bytes[i] as char).is_ascii_alphanumeric() || bytes[i] as char == '_')
+        {
+            i += 1;
+        }
+        let depois = linha[i..].trim_start();
+        if depois.starts_with("(app") && nomes.iter().any(|n| n == &linha[inicio..i]) {
+            out.push(&linha[inicio..i]);
+        }
+    }
+    out
+}
+
+/// Minúsculas e sem cedilha nem agudo: quem busca `funcao` acha `função`, e quem cola uma
+/// palavra do código — sem acento por natureza — acha o texto comentado da mesma forma.
+fn normaliza(texto: &str) -> String {
+    let de: Vec<char> = "áàâãäéèêëíìîïóòôõöúùûüçñ".chars().collect();
+    let para: Vec<char> = "aaaaaeeeeiiiiooooouuuucn".chars().collect();
+    let mut out = String::with_capacity(texto.len());
+    for ch in texto.to_lowercase().chars() {
+        match de.iter().position(|d| *d == ch) {
+            Some(i) => out.push(para[i]),
+            None => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Onde a palavra é dita dentro dos corpos. Linha de declaração, `use` e comentário de cabeçalho
+/// ficam de fora: é o corpo que responde "o que esta função faz".
+pub fn busca_no_corpo(fonte: &str, alvo: &str) -> Vec<Achado> {
+    let alvo = normaliza(alvo.trim());
+    if alvo.is_empty() {
+        return Vec::new();
+    }
+    let funcoes = funcoes_do_arquivo(fonte);
+    let mut out = Vec::new();
+    for (n, linha) in fonte.lines().enumerate() {
+        let numero = n + 1;
+        let Some(dona) = funcoes
+            .iter()
+            .find(|f| numero > f.linha && numero <= f.fim && sem_comentario(linha).trim() != "")
+        else {
+            continue;
+        };
+        if normaliza(linha).contains(&alvo) {
+            out.push(Achado {
+                funcao: dona.nome.clone(),
+                linha: numero,
+                trecho: linha.trim().to_string(),
+            });
+        }
     }
     out
 }
@@ -364,6 +651,14 @@ impl Indice {
             .filter(|a| a.funcao == funcao)
             .map(|a| a.origem())
             .collect()
+    }
+
+    /// O que a função faz no corpo — `None` quando o nome não tem corpo nenhum no arquivo.
+    pub fn prosa_de(&self, funcao: &str) -> Option<&Prosa> {
+        self.funcoes
+            .iter()
+            .find(|f| f.nome == funcao)
+            .map(|f| &f.prosa)
     }
 
     /// O que o índice sabe sobre uma ação: existe no arquivo? tem corpo escrito?
@@ -882,6 +1177,179 @@ mod testes {
             !nomes.iter().any(|nome| nome.evento == "onLongPress"),
             "o que o runtime desktop não dispara não entra na lista"
         );
+    }
+
+    #[test]
+    fn prosa_diz_o_que_o_corpo_faz_em_vozes_do_autor() {
+        let fonte = "\
+pub fn pedir_on_click(app: &mut App) {
+    let Some(fonte) = app.fonte_mut(\"pedido\") else { return };
+    app.set_text(\"cliente\", fonte.texto(\"nome\"));
+    app.goto(\"Confirmar\");
+    app.message(\"pedir_on_click\");
+}
+";
+        let f = &funcoes_do_arquivo(fonte)[0];
+        assert!(!f.stub, "corpo escrito não é mais placeholder");
+        assert_eq!(f.prosa.fontes, vec!["pedido".to_string()]);
+        assert_eq!(f.prosa.le, vec!["nome".to_string()]);
+        assert_eq!(f.prosa.escreve, vec!["cliente".to_string()]);
+        assert_eq!(f.prosa.vai, vec!["Confirmar".to_string()]);
+        assert!(f.prosa.mensagem);
+        assert!(f.prosa.faz_algo());
+        assert_eq!(
+            f.prosa.rotulos(),
+            vec![
+                "lê a fonte «pedido»".to_string(),
+                "lê «nome»".to_string(),
+                "escreve em «cliente»".to_string(),
+                "vai para «Confirmar»".to_string(),
+                "mostra mensagem".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn stub_so_mostra_mensagem_e_nao_faz_nada() {
+        let fonte =
+            "pub fn vazio_on_click(app: &mut App) {\n    app.message(\"vazio_on_click\");\n}\n";
+        let f = &funcoes_do_arquivo(fonte)[0];
+        assert!(f.stub);
+        assert!(!f.prosa.faz_algo());
+        assert_eq!(f.prosa.rotulos(), vec!["mostra mensagem".to_string()]);
+    }
+
+    #[test]
+    fn comentario_e_url_na_finge_prosa() {
+        let fonte = "\
+pub fn falar_on_click(app: &mut App) {
+    // app.fonte(\"fantasma\") ficou de fora porque está comentado
+    app.message(\"site: http://exemplo.com/função\");
+    /* app.goto(\"Rodape\") ainda é comentário de bloco */
+}
+";
+        let f = &funcoes_do_arquivo(fonte)[0];
+        assert!(f.prosa.fontes.is_empty(), "{:?}", f.prosa.fontes);
+        assert!(f.prosa.vai.is_empty(), "{:?}", f.prosa.vai);
+        assert!(f.prosa.mensagem);
+    }
+
+    #[test]
+    fn chamar_irma_aparece_e_a_propria_fica_de_fora() {
+        let fonte = "\
+pub fn salvar(app: &mut App) {
+    avisar(app);
+}
+
+pub fn avisar(app: &mut App) {
+    salvar(app);
+    avisar(app);
+    app.message(\"oi\");
+}
+";
+        let funcoes = funcoes_do_arquivo(fonte);
+        assert_eq!(funcoes[0].prosa.chama, vec!["avisar".to_string()]);
+        assert_eq!(
+            funcoes[1].prosa.chama,
+            vec!["salvar".to_string()],
+            "a função não se chama a si mesma no resumo: {:?}",
+            funcoes[1].prosa.chama
+        );
+        assert_eq!(funcoes[1].linha, 5);
+        assert_eq!(funcoes[1].fim, 9, "o corpo não fechou na linha certa");
+    }
+
+    #[test]
+    fn busca_no_corpo_da_a_linha_e_o_trecho_do_arquivo() {
+        let fonte = "\
+pub fn pedidos_on_change(app: &mut App) {
+    let aviso = match app.fonte(\"pedido\") {
+        Some(fonte) => fonte.texto(\"cliente\"),
+        None => return,
+    };
+    app.message(&aviso);
+}
+";
+        let achados = busca_no_corpo(fonte, "cliente");
+        assert_eq!(achados.len(), 1, "{achados:?}");
+        assert_eq!(achados[0].funcao, "pedidos_on_change");
+        assert_eq!(achados[0].linha, 3);
+        assert_eq!(
+            achados[0].trecho,
+            "Some(fonte) => fonte.texto(\"cliente\"),"
+        );
+    }
+
+    #[test]
+    fn busca_no_corpo_nao_ped_acento_e_nao_le_fora_do_corpo() {
+        let fonte = "\
+pub fn confirmar_on_click(app: &mut App) {
+    app.message(\"Confirmação do pedido\");
+}
+";
+        assert_eq!(busca_no_corpo(fonte, "confirmacao").len(), 1);
+        assert_eq!(busca_no_corpo(fonte, "CONFIRMAÇÃO").len(), 1);
+        assert_eq!(
+            busca_no_corpo(fonte, "pub").len(),
+            0,
+            "linha de declaração não é corpo"
+        );
+        assert!(busca_no_corpo(fonte, "   ").is_empty());
+    }
+
+    #[test]
+    fn prosa_no_handlers_rs_de_verdade_da_loja() {
+        let caminho = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/loja/loja_app/src/handlers.rs");
+        let fonte = std::fs::read_to_string(&caminho).expect("o app gerado da loja está no repo");
+        let funcoes = funcoes_do_arquivo(&fonte);
+        assert_eq!(funcoes.len(), 29, "uma função por pub fn do arquivo");
+        assert_eq!(
+            funcoes.iter().filter(|f| !f.stub).count(),
+            2,
+            "só pedidos_on_change e fornecedor_on_change têm corpo escrito na loja"
+        );
+        let achados = busca_no_corpo(&fonte, "cliente");
+        assert_eq!(
+            achados
+                .iter()
+                .map(|a| (a.funcao.as_str(), a.linha))
+                .collect::<Vec<_>>(),
+            vec![("pedidos_on_change", 99)],
+            "{achados:?}"
+        );
+        let f = funcoes
+            .iter()
+            .find(|f| f.nome == "fornecedor_on_change")
+            .unwrap();
+        assert_eq!(f.prosa.fontes, vec!["fornecedores".to_string()]);
+        assert_eq!(f.prosa.le, vec!["nome".to_string(), "prazo".to_string()]);
+        assert!(f.prosa.mensagem);
+        assert_eq!(
+            f.prosa.rotulos()[0],
+            "lê a fonte «fornecedores»".to_string(),
+            "{:?}",
+            f.prosa.rotulos()
+        );
+        assert_eq!(f.linha, 110);
+        assert_eq!(f.fim, 120);
+    }
+
+    #[test]
+    fn indice_empresta_a_prosa_de_cada_funcao() {
+        let mut botao = ComponentNode::new(ComponentType::Button).with_name("Salvar");
+        botao.events.push(EventBinding::new(
+            botao.id,
+            "onClick",
+            EventHandler::CallFunction("confirmar".into()),
+        ));
+        let doc = documento(vec![botao]);
+        let fonte = "pub fn confirmar(app: &mut App) {\n    app.back();\n}\n";
+        let idx = indice(&doc, fonte);
+        let prosa = idx.prosa_de("confirmar").expect("a função está no arquivo");
+        assert_eq!(prosa.vai, vec!["voltar".to_string()]);
+        assert_eq!(prosa.rotulos(), vec!["vai para voltar".to_string()]);
+        assert!(idx.prosa_de("inexistente").is_none());
     }
 
     #[test]
