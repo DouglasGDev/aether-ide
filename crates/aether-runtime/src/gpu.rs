@@ -542,11 +542,7 @@ impl Runner {
     /// desenho é ampliado até caber inteiro na tela.
     fn scale(&self) -> f32 {
         if cfg!(target_os = "android") {
-            let tela = self.window.inner_size();
-            zoom_para_caber(
-                (tela.width as f32, tela.height as f32),
-                (self.root.width, self.root.height),
-            )
+            zoom_para_caber(self.tamanho_util(), (self.root.width, self.root.height))
         } else {
             self.window.scale_factor() as f32
         }
@@ -606,13 +602,24 @@ impl Runner {
     /// Área útil da janela em coordenadas lógicas — onde o root e a tela vivem.
     fn client_rect(&self) -> RectF {
         let scale = self.scale();
-        let size = self.window.inner_size();
+        let (largura, altura) = self.tamanho_util();
         RectF::new(
             0.0,
             0.0,
             (size.width as f32 / scale).max(1.0),
             (size.height as f32 / scale).max(1.0),
         )
+    }
+
+    /// Os pixels da janela em que o app pode desenhar. No celular a janela passa por baixo
+    /// dos botões do sistema, e o que ficasse ali não se veria nem se tocaria.
+    fn tamanho_util(&self) -> (f32, f32) {
+        let tela = self.window.inner_size();
+        #[cfg(target_os = "android")]
+        if let Some(base) = crate::android::base_da_area_util() {
+            return (tela.width as f32, altura_visivel(tela.height, base) as f32);
+        }
+        (tela.width as f32, tela.height as f32)
     }
 
     /// Os rect da tela como a janela os vê (âncora e flex pela mesma conta de
@@ -1353,6 +1360,17 @@ fn zoom_para_caber(tela: (f32, f32), desenho: (f32, f32)) -> f32 {
     if zoom > 0.0 { zoom } else { 1.0 }
 }
 
+/// Quanto da janela o app usa, dado onde termina a área útil que o sistema informa. A barra
+/// de botões come um pedaço pequeno; o teclado também encolhe essa área, mas passa por cima
+/// da tela em vez de diminuir o desenho.
+#[cfg(any(target_os = "android", test))]
+fn altura_visivel(janela: u32, base: i32) -> u32 {
+    match u32::try_from(base) {
+        Ok(base) if base < janela && janela - base <= janela / 6 => base,
+        _ => janela,
+    }
+}
+
 /// As fontes do sistema. No Android o `fontdb` não sabe onde procurar.
 fn fontes_do_sistema() -> FontSystem {
     #[allow(unused_mut)]
@@ -1671,6 +1689,15 @@ mod tests {
     /// 256 px × 4 bytes: a linha de cópia já nasce alinhada.
     const LARGURA: u32 = 256;
     const ALTURA: u32 = 128;
+
+    #[test]
+    fn a_barra_de_botoes_encolhe_o_app_e_o_teclado_nao() {
+        assert_eq!(altura_visivel(2257, 2131), 2131);
+        assert_eq!(altura_visivel(2257, 1300), 2257, "teclado aberto");
+        // Antes de o sistema informar, ou informando mais que a janela, vale a janela.
+        assert_eq!(altura_visivel(2257, 0), 2257);
+        assert_eq!(altura_visivel(2257, 2400), 2257);
+    }
 
     #[test]
     fn a_vista_pintada_nunca_codifica_srgb() {

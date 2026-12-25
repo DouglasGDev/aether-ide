@@ -23,6 +23,13 @@ pub(crate) fn no_laco<T>(construtor: &mut EventLoopBuilder<T>) {
     }
 }
 
+/// Onde termina, em pixels da janela, a área que o sistema diz estar livre. `None`
+/// enquanto ele não informou.
+pub(crate) fn base_da_area_util() -> Option<i32> {
+    let area = atividade()?.content_rect();
+    (area.bottom > area.top).then_some(area.bottom)
+}
+
 /// Mostra ou esconde o teclado da tela.
 pub(crate) fn teclado(mostrar: bool) {
     if let Some(atividade) = atividade() {
