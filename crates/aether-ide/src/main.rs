@@ -1052,9 +1052,21 @@ impl AetherIde {
                     self.message = format!("Não foi possível criar a pasta: {error}");
                     return false;
                 }
+                // De um projeto já salvo, o código e o ícone vão junto para o nome novo.
+                let antes = (!self.project_path.is_empty())
+                    .then(|| (self.app_dir(), self.project_folder()));
                 self.set_save_target(&dialog.path);
                 match self.save_project() {
                     Ok(gravadas) => {
+                        if let Some((app, pasta)) = antes
+                            && let Err(error) = levar_para_o_nome_novo(
+                                (&app, &pasta),
+                                (&self.app_dir(), &self.project_folder()),
+                            )
+                        {
+                            self.message = format!("Não foi possível copiar o código: {error}");
+                            return false;
+                        }
                         self.message = if self.project_path.is_empty() {
                             format!("Tela salva: {}", self.file_path)
                         } else {
@@ -1898,7 +1910,7 @@ impl AetherIde {
         if self.handlers_dirty {
             return;
         }
-        let path = self.app_dir().join("src").join("handlers.rs");
+        let path = handlers_de_partida(&self.app_dir());
         self.handlers_buffer = Some(match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(_) => self.project_handlers_source(),
@@ -2243,7 +2255,7 @@ fn base_dos_handlers(dir: &Path, do_editor: Option<&str>) -> Result<Option<Strin
     if let Some(texto) = do_editor {
         return Ok(Some(texto.to_string()));
     }
-    let path = dir.join("src").join("handlers.rs");
+    let path = handlers_de_partida(dir);
     if !path.exists() {
         return Ok(None);
     }
@@ -2252,10 +2264,47 @@ fn base_dos_handlers(dir: &Path, do_editor: Option<&str>) -> Result<Option<Strin
         .map_err(|error| error.to_string())
 }
 
+/// O `handlers.rs` do app; enquanto ele não existe, o que veio ao lado do projeto — é
+/// como um exemplo baixado abre já com o código dele.
+fn handlers_de_partida(dir: &Path) -> PathBuf {
+    let do_app = dir.join("src").join("handlers.rs");
+    if do_app.exists() {
+        return do_app;
+    }
+    dir.parent()
+        .map(|pasta| pasta.join("handlers.rs"))
+        .filter(|ao_lado| ao_lado.is_file())
+        .unwrap_or(do_app)
+}
+
 fn escritas_em(base: &Option<String>) -> std::collections::HashSet<String> {
     base.as_deref()
         .map(aether_codegen::funcoes_escritas)
         .unwrap_or_default()
+}
+
+/// "Salvar como" com outro nome muda a pasta do app: o `handlers.rs` e o `icone.png`
+/// são do projeto e vão junto. O que já existe no destino fica como está.
+fn levar_para_o_nome_novo(
+    (app, pasta): (&Path, &Path),
+    (app_novo, pasta_nova): (&Path, &Path),
+) -> std::io::Result<()> {
+    let arquivos = [
+        (
+            handlers_de_partida(app),
+            app_novo.join("src").join("handlers.rs"),
+        ),
+        (pasta.join("icone.png"), pasta_nova.join("icone.png")),
+    ];
+    for (de, para) in arquivos {
+        if de.is_file() && !para.exists() {
+            if let Some(destino) = para.parent() {
+                std::fs::create_dir_all(destino)?;
+            }
+            std::fs::copy(&de, &para)?;
+        }
+    }
+    Ok(())
 }
 
 /// Pasta do app gerado a partir do nome do projeto e da pasta onde ele mora.
@@ -3433,6 +3482,53 @@ mod tests {
             "Fantasma"
         );
         assert_eq!(app.other_screens(), vec!["Cadastro".to_string()]);
+    }
+
+    #[test]
+    fn salvar_com_outro_nome_leva_o_codigo_e_o_icone() {
+        let base = std::env::temp_dir().join(format!("aether-renomeia-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (pasta, nova) = (base.join("cafe"), base.join("padaria"));
+        let (app, app_novo) = (pasta.join("cafe_app"), nova.join("padaria_app"));
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::create_dir_all(&nova).unwrap();
+        std::fs::write(app.join("src/handlers.rs"), "// meu\n").unwrap();
+        std::fs::write(pasta.join("icone.png"), "png").unwrap();
+        levar_para_o_nome_novo((&app, &pasta), (&app_novo, &nova)).unwrap();
+        let ler = |caminho: PathBuf| std::fs::read_to_string(caminho).unwrap();
+        assert_eq!(ler(app_novo.join("src/handlers.rs")), "// meu\n");
+        assert_eq!(ler(nova.join("icone.png")), "png");
+
+        std::fs::write(app_novo.join("src/handlers.rs"), "// outro\n").unwrap();
+        levar_para_o_nome_novo((&app, &pasta), (&app_novo, &nova)).unwrap();
+        assert_eq!(
+            ler(app_novo.join("src/handlers.rs")),
+            "// outro\n",
+            "o que já existe no destino fica"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn o_app_novo_parte_do_codigo_que_veio_ao_lado_do_projeto() {
+        let pasta = std::env::temp_dir().join(format!("aether-partida-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let app = pasta.join("loja_app");
+        assert_eq!(handlers_de_partida(&app), app.join("src/handlers.rs"));
+        std::fs::write(pasta.join("handlers.rs"), "// do exemplo\n").unwrap();
+        assert_eq!(
+            base_dos_handlers(&app, None).unwrap().as_deref(),
+            Some("// do exemplo\n")
+        );
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(app.join("src/handlers.rs"), "// do autor\n").unwrap();
+        assert_eq!(
+            base_dos_handlers(&app, None).unwrap().as_deref(),
+            Some("// do autor\n"),
+            "o código do app manda"
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     #[test]
