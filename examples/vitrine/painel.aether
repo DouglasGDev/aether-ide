@@ -876,7 +876,17 @@
                 ],
             ),
         ],
-        events: [],
+        events: [
+            (
+                source: (34),
+                event_name: "onSwipeRight",
+                handler: CallFunction("voltar_ao_deslizar"),
+                nav: Some((
+                    screen: "",
+                    mode: Back,
+                )),
+            ),
+        ],
         visible: true,
         classes: [
             "bg-background",

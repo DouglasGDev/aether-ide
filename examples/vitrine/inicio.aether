@@ -564,6 +564,12 @@
                         handler: CallFunction("registrar_venda_on_click"),
                         nav: None,
                     ),
+                    (
+                        source: (15),
+                        event_name: "onLongPress",
+                        handler: CallFunction("registrar_venda_on_long_press"),
+                        nav: None,
+                    ),
                 ],
                 visible: true,
                 classes: [
@@ -681,7 +687,17 @@
                 ],
             ),
         ],
-        events: [],
+        events: [
+            (
+                source: (14),
+                event_name: "onSwipeLeft",
+                handler: CallFunction("abrir_painel_ao_deslizar"),
+                nav: Some((
+                    screen: "Painel",
+                    mode: Push,
+                )),
+            ),
+        ],
         visible: true,
         classes: [
             "bg-background",

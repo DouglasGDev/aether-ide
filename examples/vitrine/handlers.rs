@@ -23,6 +23,13 @@ pub fn registrar_venda_on_click(app: &mut App) {
     app.message("Venda registrada!");
 }
 
+/// chamado por: Inicio · RegistrarVenda [onLongPress]
+pub fn registrar_venda_on_long_press(app: &mut App) {
+    // Segurar o botão só mostra o total, sem somar venda.
+    let total = app.text("TotalVendas").unwrap_or("R$ 0").to_string();
+    app.message(&format!("Total do mês: {total}"));
+}
+
 /// chamado por: Ajustes · Salvar [onClick]
 pub fn salvar_on_click(app: &mut App) {
     // Lê o que foi digitado. O aviso aparece no rodapé, já na tela anterior.
