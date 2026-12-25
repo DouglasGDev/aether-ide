@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 aether-core = { path = "../aether-core" }
 aether-data = { path = "../aether-data" }
+aether-apk = { path = "../aether-apk" }
 aether-designer = { path = "../aether-designer" }
 aether-espelho = { path = "../aether-espelho" }
 aether-inspector = { path = "../aether-inspector" }

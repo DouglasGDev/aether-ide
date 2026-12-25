@@ -387,6 +387,7 @@ struct AetherIde {
 enum Depois {
     Rodar,
     Gerar,
+    Apk { instalar: bool },
     Sair,
 }
 
@@ -1062,6 +1063,7 @@ impl AetherIde {
                         match self.depois_de_salvar.take() {
                             Some(Depois::Rodar) => self.run_project(),
                             Some(Depois::Gerar) => self.generate_project(),
+                            Some(Depois::Apk { instalar }) => self.gerar_apk(instalar),
                             Some(Depois::Sair) => self.fechar_janela(),
                             None => {}
                         }
@@ -1675,9 +1677,16 @@ impl AetherIde {
             return;
         }
         self.run_child = None;
+        let apk = self.saida.apk.is_some();
         if status.is_some_and(|s| s.success()) {
-            self.saida.fase = Fase::Encerrado;
-            self.message = "App encerrado — F5 roda de novo.".into();
+            if apk {
+                self.saida.fase = Fase::Pronto;
+                self.saida.visivel = true;
+                self.message = "APK pronto — o caminho está na Saída.".into();
+            } else {
+                self.saida.fase = Fase::Encerrado;
+                self.message = "App encerrado — F5 roda de novo.".into();
+            }
             return;
         }
         let compilando = self.saida.fase == Fase::Compilando;
@@ -1687,7 +1696,11 @@ impl AetherIde {
         if !compilando {
             return;
         }
-        self.message = "O app não compilou — veja os erros na Saída.".into();
+        self.message = if apk {
+            "O APK não saiu — o motivo está na Saída.".into()
+        } else {
+            "O app não compilou — veja os erros na Saída.".into()
+        };
         // Como no Delphi: o editor já abre na linha do primeiro erro do seu código.
         let no_codigo = self
             .saida
@@ -1743,6 +1756,39 @@ impl AetherIde {
                     "Não foi possível rodar o cargo: {error}. O Rust está instalado (rustup.rs)?"
                 );
             }
+        }
+    }
+
+    /// Gera o projeto e monta o APK; com `instalar`, manda para o celular ligado por USB e
+    /// abre. Quem trabalha é esta mesma IDE no modo `--apk`, e o que ela diz cai na Saída.
+    fn gerar_apk(&mut self, instalar: bool) {
+        if self.sem_lugar() {
+            self.salvar_antes(Depois::Apk { instalar });
+            return;
+        }
+        if self.run_child.is_some() {
+            self.stop_project();
+        }
+        self.generate_project();
+        if self.message.starts_with("Não foi possível gerar") {
+            return;
+        }
+        let dir = self.app_dir();
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(erro) => {
+                self.message = format!("Não achei o executável da IDE: {erro}");
+                return;
+            }
+        };
+        match comando_do_apk(&exe, &dir, instalar).spawn() {
+            Ok(mut child) => {
+                self.saida.acompanhar(&mut child, self.ctx.clone());
+                self.saida.apk = Some(dir.join("apk"));
+                self.run_child = Some(child);
+                self.message = "Gerando o APK — Ctrl+F5 para parar.".into();
+            }
+            Err(erro) => self.message = format!("Não foi possível gerar o APK: {erro}"),
         }
     }
 
@@ -2037,6 +2083,27 @@ fn next_class_name(sheet: &StyleSheet) -> String {
 fn run_command(dir: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("cargo");
     cmd.arg("run").current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// A IDE chamada de novo, sem janela, para montar o APK do app gerado em `dir`.
+fn comando_do_apk(exe: &Path, dir: &Path, instalar: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(if instalar { "--instalar" } else { "--apk" })
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("CARGO_TERM_COLOR", "never");
+    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+        cmd.env("CARGO_TARGET_DIR", target_dos_apps());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2429,9 +2496,16 @@ fn parse_cli() -> Cli {
 fn cli_action(args: &[String]) -> Cli {
     let mut generate = false;
     let mut validate = false;
+    let mut apk = false;
+    let mut instalar = false;
     let mut file: Option<String> = None;
     for arg in args {
-        if arg == "--gerar" {
+        if arg == "--apk" {
+            apk = true;
+        } else if arg == "--instalar" {
+            apk = true;
+            instalar = true;
+        } else if arg == "--gerar" {
             generate = true;
         } else if arg == "--validar" {
             validate = true;
@@ -2440,8 +2514,11 @@ fn cli_action(args: &[String]) -> Cli {
         }
     }
     let Some(path) = file else {
-        if generate || validate {
-            eprintln!("Uso: aether-ide [--gerar|--validar] <arquivo.aether|arquivo.aetherproj>");
+        if generate || validate || apk {
+            eprintln!(
+                "Uso: aether-ide [--gerar|--validar|--apk|--instalar] \
+                 <arquivo.aether|arquivo.aetherproj>"
+            );
             return Cli::Exit(2);
         }
         return Cli::Window(None);
@@ -2454,6 +2531,9 @@ fn cli_action(args: &[String]) -> Cli {
             println!("validação ok: as ações levam aonde o desenho manda.");
             Cli::Exit(0)
         };
+    }
+    if apk {
+        return Cli::Exit(empacotar(Path::new(&path), instalar));
     }
     if !generate {
         return Cli::Window(Some(path));
@@ -2481,6 +2561,60 @@ fn cli_action(args: &[String]) -> Cli {
         Err(error) => {
             eprintln!("Não foi possível gerar o projeto: {error}");
             Cli::Exit(1)
+        }
+    }
+}
+
+/// Onde o `--gerar` escreve o app: pelo nome do projeto, ou pelo nome do desenho solto.
+fn pasta_gerada(caminho: &Path) -> PathBuf {
+    let manifesto = std::fs::read_to_string(caminho)
+        .ok()
+        .and_then(|texto| AppProject::from_ron(&texto).ok());
+    match manifesto {
+        Some(projeto) => {
+            let pasta = caminho
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            app_dir_of(&projeto.name, pasta)
+        }
+        None => project_dir(&caminho.to_string_lossy()),
+    }
+}
+
+/// `--apk` e `--instalar`: monta o APK do app já gerado (uma pasta) ou gera antes (um
+/// desenho ou manifesto). É o mesmo caminho que o menu da IDE chama, com a saída na tela.
+fn empacotar(caminho: &Path, instalar: bool) -> i32 {
+    use std::io::Write as _;
+    // Uma linha por vez, na hora: a Saída da IDE acompanha por este cano.
+    let diga = |linha: &str| {
+        println!("{linha}");
+        let _ = std::io::stdout().flush();
+    };
+    let pasta = if caminho.is_dir() {
+        caminho.to_path_buf()
+    } else {
+        let gerar = cli_action(&["--gerar".into(), caminho.to_string_lossy().into_owned()]);
+        if !matches!(gerar, Cli::Exit(0)) {
+            return 1;
+        }
+        pasta_gerada(caminho)
+    };
+    let resultado = aether_apk::Ferramentas::achar().and_then(|ferramentas| {
+        let app = aether_apk::App::ler(&pasta)?;
+        let apk = aether_apk::montar(&app, &ferramentas, &diga)?;
+        diga(&format!("APK pronto: {}", apk.display()));
+        if instalar {
+            aether_apk::instalar(&app, &ferramentas, &diga)?;
+            diga("App aberto no celular.");
+        }
+        Ok(())
+    });
+    match resultado {
+        Ok(()) => 0,
+        Err(erro) => {
+            diga(&format!("error: {erro}"));
+            1
         }
     }
 }
@@ -2968,6 +3102,15 @@ mod tests {
         }
         assert!(app.run_child.is_none());
         assert!(app.message.contains("App encerrado"), "msg {}", app.message);
+    }
+
+    #[test]
+    fn o_apk_e_montado_pela_propria_ide_na_pasta_do_app() {
+        let cmd = comando_do_apk(Path::new("aether-ide"), Path::new("loja_app"), false);
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--apk", "loja_app"]);
+        let cmd = comando_do_apk(Path::new("aether-ide"), Path::new("loja_app"), true);
+        assert_eq!(cmd.get_args().next().unwrap(), "--instalar");
     }
 
     #[test]

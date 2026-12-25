@@ -409,6 +409,24 @@ impl AetherIde {
                                     self.abrir_celular();
                                     ui.close_menu();
                                 }
+                                if ui
+                                    .button("Gerar APK (Android)")
+                                    .on_hover_text("Cria o arquivo de instalação do app.")
+                                    .clicked()
+                                {
+                                    self.gerar_apk(false);
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button("Instalar no celular (USB)")
+                                    .on_hover_text(
+                                        "Gera o APK, instala no celular ligado pelo cabo e abre.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.gerar_apk(true);
+                                    ui.close_menu();
+                                }
                                 if ui.button("Mostrar a saída").clicked() {
                                     self.saida.visivel = true;
                                     ui.close_menu();

@@ -19,6 +19,8 @@ pub(crate) enum Fase {
     Compilando,
     Rodando,
     Encerrado,
+    /// O APK ficou pronto.
+    Pronto,
     Falhou,
 }
 
@@ -28,6 +30,8 @@ pub(crate) struct Saida {
     pub(crate) fase: Fase,
     linhas: Vec<String>,
     canal: Option<Receiver<String>>,
+    /// Quando a execução é a montagem de um APK: a pasta em que ele sai.
+    pub(crate) apk: Option<std::path::PathBuf>,
 }
 
 impl Saida {
@@ -42,6 +46,7 @@ impl Saida {
         }
         self.canal = Some(recebe);
         self.linhas.clear();
+        self.apk = None;
         self.fase = Fase::Compilando;
         self.visivel = true;
     }
@@ -126,6 +131,19 @@ pub(crate) struct Diagnostico {
 }
 
 /// Uma thread por cano: `cargo` fala no stderr, o `println!` do app no stdout.
+fn abrir_pasta(pasta: &std::path::Path) {
+    let programa = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    // O Explorer só entende as barras do Windows.
+    let caminho: std::path::PathBuf = pasta.components().collect();
+    let _ = std::process::Command::new(programa).arg(caminho).spawn();
+}
+
 fn ler(fluxo: impl Read + Send + 'static, envia: Sender<String>, aviso: egui::Context) {
     std::thread::spawn(move || {
         let mut leitor = BufReader::new(fluxo);
@@ -263,6 +281,7 @@ impl AetherIde {
             Fase::Compilando => ("compilando…", Tone::Warn),
             Fase::Rodando => ("app aberto", Tone::Accent),
             Fase::Encerrado => ("app encerrado", Tone::Neutral),
+            Fase::Pronto => ("APK pronto", Tone::Accent),
             Fase::Falhou => ("falhou", Tone::Bad),
         };
         let erros = self.saida.erros();
@@ -288,6 +307,12 @@ impl AetherIde {
                 }
                 if ui.button("Copiar").clicked() {
                     ui.ctx().copy_text(self.saida.linhas.join("\n"));
+                }
+                if self.saida.fase == Fase::Pronto
+                    && let Some(pasta) = &self.saida.apk
+                    && ui.button("Abrir a pasta do APK").clicked()
+                {
+                    abrir_pasta(pasta);
                 }
             });
         });
