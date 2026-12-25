@@ -4,5 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Só a biblioteca padrão: o trabalho é chamar o cargo e as ferramentas do SDK.
+# O trabalho é chamar o cargo e as ferramentas do SDK. O resto é para desenhar o ícone,
+# com o que a IDE já compila.
 [dependencies]
+ab_glyph = "0.2"
+epaint_default_fonts = "0.31"
+image = { version = "0.25", default-features = false, features = ["png"] }

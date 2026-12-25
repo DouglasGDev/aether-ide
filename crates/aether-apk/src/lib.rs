@@ -5,9 +5,11 @@
 //! serve para instalar no seu aparelho, não para publicar em loja.
 
 mod ferramentas;
+mod icone;
 mod montagem;
 
 pub use ferramentas::Ferramentas;
+pub use icone::{ARQUIVO as ARQUIVO_DO_ICONE, Icone};
 pub use montagem::{App, instalar, montar};
 
 /// O alvo do Rust: os celulares de 64 bits.

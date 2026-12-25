@@ -13,8 +13,8 @@ pub use acoes::{
     funcoes_escritas, indice, indice_do_projeto, nome_no_projeto, renomear_no_arquivo, sugestao,
 };
 pub use generator::{
-    CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_com,
-    generate_project, generate_project_com, handler_for_event, handler_stubs, handlers_source,
-    merge_handlers, merge_handlers_project, project_handler_stubs, project_handlers_source,
-    screen_module, snake_case, theme_source, ui_source, ui_source_com,
+    CodegenConfig, GeneratedFile, ProjectScreen, cor_do_icone, default_event_handler, generate,
+    generate_com, generate_project, generate_project_com, handler_for_event, handler_stubs,
+    handlers_source, merge_handlers, merge_handlers_project, project_handler_stubs,
+    project_handlers_source, screen_module, snake_case, theme_source, ui_source, ui_source_com,
 };

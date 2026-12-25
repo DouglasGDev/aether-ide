@@ -39,7 +39,7 @@ pub fn generate_com(
     let files = vec![
         GeneratedFile {
             path: "Cargo.toml".into(),
-            content: cargo_toml(config, false, &[]),
+            content: cargo_toml(config, false, &[], cor_do_icone(doc)),
         },
         GeneratedFile {
             path: "src/main.rs".into(),
@@ -739,7 +739,9 @@ fn cargo_toml(
     config: &CodegenConfig,
     com_conector: bool,
     bibliotecas: &[aether_core::Biblioteca],
+    cor: [u8; 3],
 ) -> String {
+    let [r, g, b] = cor;
     let proprias = linhas_das_bibliotecas(bibliotecas);
     let dados = if com_conector {
         format!(
@@ -750,9 +752,21 @@ fn cargo_toml(
         String::new()
     };
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}{proprias}\n# A entrada do APK. O `cargo run` do computador não compila exemplos.\n[[example]]\nname = \"aether_app\"\npath = \"src/android.rs\"\ncrate-type = [\"cdylib\"]\n\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}{proprias}\n# A entrada do APK. O `cargo run` do computador não compila exemplos.\n[[example]]\nname = \"aether_app\"\npath = \"src/android.rs\"\ncrate-type = [\"cdylib\"]\n\n# A cor do ícone no Android, quando o projeto não tem icone.png.\n[package.metadata.aether]\ncor = \"#{r:02x}{g:02x}{b:02x}\"\n\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
+}
+
+/// A cor do ícone quando o tema não tem uma principal.
+const COR_DO_ICONE: [u8; 3] = [37, 99, 235];
+
+/// A cor principal do tema, no modo em que a tela abre: o fundo do ícone do app.
+pub fn cor_do_icone(doc: &DesignDocument) -> [u8; 3] {
+    doc.theme
+        .color("primary", doc.mode)
+        .map_or(COR_DO_ICONE, |c| {
+            [c.r, c.g, c.b].map(|canal| (canal.clamp(0.0, 1.0) * 255.0).round() as u8)
+        })
 }
 
 /// O crate de dados mora ao lado do runtime: reaproveitar o caminho dispensa mais
@@ -1015,6 +1029,11 @@ pub fn generate_project_com(
             config,
             tem_conector(&project.sources)?,
             &project.bibliotecas,
+            screens
+                .iter()
+                .find(|(nome, _)| *nome == project.start)
+                .or(screens.first())
+                .map_or(COR_DO_ICONE, |(_, doc)| cor_do_icone(doc)),
         ),
     });
     files.push(GeneratedFile {

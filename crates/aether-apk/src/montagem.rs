@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::ferramentas::{ANDROID_MINIMO, Ferramentas, script};
+use crate::icone::{self, Icone};
 use crate::{ALVO, BIBLIOTECA};
 
 const ABI: &str = "arm64-v8a";
@@ -13,6 +14,8 @@ const ANDROID_ALVO: u32 = 34;
 /// A chave de teste do Android: senha e apelido são convenção pública.
 const SENHA_DE_TESTE: &str = "android";
 const APELIDO_DE_TESTE: &str = "androiddebugkey";
+/// A cor do ícone quando o app gerado não diz a do tema.
+const COR_PADRAO: [u8; 3] = [37, 99, 235];
 
 /// O app gerado que vai virar APK.
 #[derive(Debug)]
@@ -24,6 +27,10 @@ pub struct App {
     pub rotulo: String,
     /// O identificador no Android, `br.aether.<nome>`.
     pub pacote: String,
+    /// O `icone.png` do projeto, quando há um.
+    pub icone: Option<PathBuf>,
+    /// A cor principal do tema, para o ícone feito com a inicial.
+    pub cor: [u8; 3],
 }
 
 impl App {
@@ -50,12 +57,26 @@ impl App {
             rotulo: rotulo(&nome),
             pacote: pacote(&nome),
             nome,
+            icone: icone::procurar(pasta),
+            cor: cor(&manifesto).unwrap_or(COR_PADRAO),
         })
     }
 
     pub fn apk(&self) -> PathBuf {
         self.pasta.join("apk").join(format!("{}.apk", self.nome))
     }
+}
+
+/// A linha `cor = "#rrggbb"` que o gerador escreve nos metadados do pacote.
+fn cor(manifesto: &str) -> Option<[u8; 3]> {
+    let hex = manifesto
+        .lines()
+        .find_map(|l| l.strip_prefix("cor = \"#")?.strip_suffix('"'))?;
+    let numero = u32::from_str_radix(hex, 16)
+        .ok()
+        .filter(|_| hex.len() == 6)?;
+    let [_, r, g, b] = numero.to_be_bytes();
+    Some([r, g, b])
 }
 
 fn rotulo(nome: &str) -> String {
@@ -95,7 +116,8 @@ fn manifesto(app: &App) -> String {
     package="{pacote}" android:versionCode="1" android:versionName="0.1.0">
   <uses-sdk android:minSdkVersion="{ANDROID_MINIMO}" android:targetSdkVersion="{ANDROID_ALVO}" />
   <uses-permission android:name="android.permission.INTERNET" />
-  <application android:label="{rotulo}" android:hasCode="false" android:debuggable="true">
+  <application android:label="{rotulo}" android:icon="@mipmap/icone"
+      android:roundIcon="@mipmap/icone" android:hasCode="false" android:debuggable="true">
     <activity android:name="android.app.NativeActivity" android:exported="true"
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
@@ -203,6 +225,17 @@ fn chave(f: &Ferramentas) -> Result<PathBuf, String> {
 
 /// Compila e fecha o APK. `diga` recebe uma linha por passo.
 pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    // Antes de compilar: imagem ruim não pode custar minutos de espera.
+    let icone = match &app.icone {
+        Some(caminho) => {
+            diga(&format!("Ícone: {}", caminho.display()));
+            Icone::do_arquivo(caminho)?
+        }
+        None => {
+            diga("Ícone: a inicial do nome. Para usar o seu: Projeto → Ícone do app…");
+            Icone::da_inicial(&app.rotulo, app.cor)
+        }
+    };
     diga("1/4 Compilando para Android (a primeira vez demora alguns minutos)…");
     let biblioteca = compilar(app, f)?;
 
@@ -217,6 +250,13 @@ pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf
         .map_err(|erro| format!("Não achei {}: {erro}", biblioteca.display()))?;
     std::fs::write(montagem.join("AndroidManifest.xml"), manifesto(app))
         .map_err(|e| e.to_string())?;
+    icone.escrever(&montagem.join("res"))?;
+    rodar(
+        Command::new(&f.aapt2)
+            .args(["compile", "--dir", "res", "-o", "res.zip"])
+            .current_dir(&montagem),
+        "O aapt2",
+    )?;
     rodar(
         Command::new(&f.aapt2)
             .args([
@@ -228,6 +268,7 @@ pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf
                 "-I",
             ])
             .arg(&f.android_jar)
+            .arg("res.zip")
             .current_dir(&montagem),
         "O aapt2",
     )?;
@@ -364,11 +405,23 @@ mod tests {
             nome: "x".into(),
             rotulo: "Pão & <Cia>".into(),
             pacote: "br.aether.x".into(),
+            icone: None,
+            cor: COR_PADRAO,
         };
         let texto = manifesto(&app);
         assert!(texto.contains("android:value=\"aether_app\""));
         assert!(texto.contains("Pão &amp; &lt;Cia&gt;"));
         assert!(texto.contains("package=\"br.aether.x\""));
+        assert!(texto.contains("android:icon=\"@mipmap/icone\""));
+    }
+
+    #[test]
+    fn a_cor_do_icone_vem_do_manifesto_do_app() {
+        let texto = "[package.metadata.aether]\ncor = \"#0a80ff\"\n";
+        assert_eq!(cor(texto), Some([10, 128, 255]));
+        // Uma biblioteca chamada `cor` não é a cor.
+        assert_eq!(cor("cor = \"1.0\"\n"), None);
+        assert_eq!(cor("cor = \"#fff\"\n"), None);
     }
 
     #[test]
