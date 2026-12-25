@@ -2719,6 +2719,119 @@ e três novas desta: disparar a pressão longa com o dedo ainda em cima — o qu
 loop da janela; um selo visual do padding no canvas, como o selo `flex`; e o campo do `style.padding`
 na aba de estilo, que hoje só se escreve por classe.
 
+### Fase 47 — Várias telas dentro de um form: a página de abas do Delphi
+
+**O que era.** O autor tinha N formulários e um roteador para saltar entre eles. O Delphi resolve o
+outro caso — várias telas *dentro* de um form — com `TPageControl` + `TTabSheet`, e o Aether não
+tinha nada: `ComponentType` parava em 15 peças, a tira de abas não existia no modelo, na pintura, na
+prancheta nem no código gerado. Sem ela, um cadastro com «Dados / Itens / Anexo» vira três forms e
+três botões, e o botão voltar do usuário sai da tela inteira em vez de voltar uma aba.
+
+**O que foi feito.**
+
+1. `aether-core/src/model.rs`: `PageControl` (o `TPageControl`) e `TabPage` (o `TTabSheet`) entram
+   no modelo — 17 componentes, 17 lugares na paleta — com a regra do par numa linha,
+   `aceita_como_filho(child) = self.is_page_control() == child.is_tab_page()`. As duas metades se
+   definem juntas: fora do controle a folha não tem tira para virar, dentro do controle uma peça
+   solta nunca apareceria na tela.
+2. `aether-core/src/layout.rs` é o dono único da geometria: `ABA_ALTURA = 28.0`,
+   `larguras_das_abas(&[rótulos], largura)` (5·8 + 24 por aba, cortadas na largura do controle) e
+   `caixa_da_pagina(largura, altura, borda, escala) -> (dy, w, h)`. Runtime, sonda e prancheta tiram
+   a tira daqui — três pinturas diferentes, uma conta.
+3. `aether-widgets`: a paleta ganha **Página de abas** (Layout, 260×180) e **Aba** (Layout, com
+   `caption`), e `create_node()` faz o controle nascer com `selected = 0` e **duas** folhas dentro,
+   cada uma com a legenda e o rect que `caixa_da_pagina` dá — a tira tem o que mostrar no primeiro
+   clique, e as outras o autor acrescenta soltando «Aba».
+4. `aether-runtime`: `Widget::page_control` / `Widget::tab_page`, os dois `WidgetKind`, a tira
+   desenhada em `scene.rs` e a **máscara**: `na_tela(widgets, app)` devolve um bool por índice e é
+   lida pelo `hit_test`, pelo Tab, pela cena (o `walk` nem empurra quad, texto nem glifo) e pela
+   árvore da plataforma. O que mora atrás de outra aba não é pintado, não recebe clique, não conta
+   no Tab e sai da leitura como `Hidden`.
+5. Teclado e fala em `aether-core/src/acessibilidade.rs`: o controle é **um** ponto de parada
+   (`focavel_por_tab(PageControl)` verdadeiro, `TabPage` falso) com papel `TabList`, a folha é `Tab`;
+   a legenda da tira vem de `caption`, com `text` e `label` atrás. No `gpu.rs`, Enter não é mais só
+   `submit`: `interact::enter` vê o controle de abas e chama `virar_pagina_ao_lado`, que gira com
+   wrap e dispara `onChange` — virar a página é ação do app, não detalhe de pintura. Na árvore
+   AccessKit a folha da frente leva `Selected = true` e as outras `Selected = false`, porque
+   `Selected` é valor nas duas direções.
+6. `aether-codegen`: `WidgetKind::PageControl => "page_control"`, `TabPage => "tab_page"`,
+   `.caption(...)` em cada folha e `.selected(casa)` com a casa **inteira** — o teste recusa
+   `selected(1.0)` porque o runtime pede `usize`.
+7. A porta do histórico: `AddComponentCommand` e `MoveComponentCommand` **recusam** o par errado em
+   vez de consertar em silêncio, e o `to_ron()` depois da recusa é byte-idêntico ao antes — o arrasto
+   não tem caminho de lado.
+8. `aether-core/src/auditoria.rs`: `pagina-de-abas-com-peca-solta` e `aba-fora-da-pagina-de-abas`,
+   os dois **Bloqueiro**, os dois apontando para o **filho** que está errado — quem salta do aviso
+   tem de cair na peça errada, não no pai dela. É a rede para o `.aether` escrito à mão, que não
+   passa por `commands.rs`.
+9. A prancheta (`aether-designer/src/canvas.rs`): desenha a tira com a geometria do core e o zoom do
+   canvas, o clique na casa grava `selected` **pelo histórico** (um aperto, um passo de desfazer;
+   apertar a folha aberta não empurra nada), o arrasto solta peça que não é aba dentro da folha
+   aberta — onde ela aparece — e aba solta sobre o conteúdo sobe até o controle, e a folha obedece o
+   rect que o app devolve: `precisa_conta` agora inclui `tem_pagina_de_abas`, senão a prancheta
+   desenharia a página no tamanho velho depois de o autor esticar o controle.
+
+**O que doeu.**
+
+- **O aperto que não existia.** O teste do clique na tira fallhou acusando o código de produção, que
+  estava certo: o `clicked()` do egui só nasce quando pressão e soltura caem **em quadros
+  diferentes** — no mesmo quadro a área vê só a soltura. Era a mesma razão que já obrigava o helper
+  `dupla` do harness a espalhar os eventos; a lição é que o gesto sintético precisa de um quadro por
+  estado, e o `clicar` do harness agora existe para ninguém descobrir isso de novo.
+- **O aviso apontava para o pai.** A regra nova escrevia `componente: rotulo_do_componente(node)`, e
+  o teste que pedia o nome do botão («Solto») recebeu «Painel». Não era asserção errada: saltar do
+  aviso para o controle não mostra nada, porque o controle não tem o problema — quem tem é o filho
+  que não deveria estar ali.
+- **`is_selected` é tri-estado, `is_hidden` é bandeira.** accesskit 0.17 dá `Option<bool>` para um e
+  `bool` para o outro; `assert!(!node.is_selected())` não compila. A assimetria virou comentário no
+  teste, porque é o tipo de detalhe que se esquece e se readivinha.
+- **Oito argumentos num `walk`.** A máscara entrou como parâmetro novo da travessia de `scene.rs` e
+  `clippy -D warnings` barrou a função. Em vez de `#[allow]`, os quatro leitores fixos (`rects`,
+  `app`, `inter`, `na_tela`) viraram `Caminhada<'a>` — a assinatura caiu de oito para cinco e o
+  `clip`, que muda a cada nó, ficou solto.
+- **Um `mutable` e um argumento morto**: o `controle` do teste novo nunca era mutado, e
+  `virar_pagina_ao_lado(reverse = true)` ainda não tem tecla — o parâmetro fica porque o Ctrl+Tab da
+  lista de pendências é ele, e está escrito em «O que isto não é».
+
+**As suítes.** core 186 (+5), data 58, designer 26 (+5), widgets 18 (+1), codegen 70 (+1), IDE 98,
+inspector 16, runtime 161 (+6) — **633 passes**, 0 falhas (eram 615). Os quatro gates verdes.
+Mutação provada uma a uma: tirar o gate de casa repetida do clique cai
+`clicar_na_tira_da_prancheta_grava_a_pagina_aberta`; desligar o bloco inteiro cai o mesmo teste pelo
+outro lado; soltar o `aceita_como_filho` no destino do arrasto cai
+`soltar_sobre_a_pagina_de_abas_escolhe_a_caixa_certa` («o controle continua aceitando só as duas
+folhas»); trocar o redirecionamento para a folha aberta cai a mesma teste pelo botão que ia para trás
+da caixa. No runtime, quebrar a cláusula da aba ativa em `na_tela` derrubou cinco dos seis testes
+novos — hit-test, Tab, cena, árvore e sonda —, que é o que se espera de uma máscara lida por quatro
+superfícies. `aether-valida` fecha com 0 achados nos dois exemplos e
+`examples/loja/dados/loja.db` continua `95105d97144513834a161f2ab34aed93`; nenhuma tecla foi
+injetada no sistema operacional e a tela não foi capturada — os gestos novos são `egui::RawInput` e
+sonda em processo.
+
+**O que isto não é.** Não há tecla para **voltar** a aba: `virar_pagina_ao_lado` aceita `reverse` e
+ninguém passa `true` — Ctrl+Tab continua na lista. A tira não reordena as folhas por arrasto na
+prancheta (no Delphi se arrasta a aba; aqui se arrasta a peça *para* ela), não há aba com ícone, nem
+`TabWidth` fixa, nem abas que caibam em várias linhas quando o controle é estreito — a largura
+excedente é cortada, como no Delphi antigo. E a prancheta pinta a tira para o autor saber onde
+clicar; o desenho da folha continua sendo o retângulo que o app devolve, não uma segunda janela.
+
+**Nível de risco: médio.** O que sobe: `enter()` substituiu `submit()` no caminho da tecla Enter em
+todo widget, então a tecla passou a ter um ramo novo antes do antigo — um `TextInput` focado ainda
+sai pelo `submit`, pinado pelo teste de submissão; `na_tela` é chamada no caminho de pintura e no de
+hit, e um índice errado ali esconde conteúdo que o autor jura ter desenhado; e a paleta passou de 15
+para 17 peças, número que o contrato `cada_peca_do_modelo_tem_lugar_na_paleta` e o README agora
+carregam. O que baixa: nenhum `.aether` antigo ganha folha nem aba sozinha — os tipos novos são
+ausentes por padrão, o `selected` só existe em quem tem `PageControl`, e o código gerado de um
+documento sem abas sai byte-idêntico. A conferência na janela nativa continua devendo das Fases 30 a
+47 — a tira desenhada, o clique na aba e o NVDA/讲述人 lendo «conjunto de abas / aba» são os três
+itens novos dessa dívida.
+
+**Fica para a Fase 48:** Ctrl+Tab e Shift+Ctrl+Tab virando aba para trás, a reordenação das folhas
+por arrasto na tira, o ícone e a largura fixa de aba, e o que já estava carregado: o helper ODBC de
+32 bits, o `DELETE` guiado, o empacotamento mobile, o comentário de bloco no `saldo_de_chaves`,
+«criar ajuda» quando a palavra só aparece em comentário, o clique do eco também na aba de ações,
+disparar a pressão longa com o dedo ainda em cima, o selo visual do padding no canvas e o campo do
+`style.padding` na aba de estilo.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

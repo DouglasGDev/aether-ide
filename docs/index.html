@@ -823,10 +823,10 @@
       </p>
       <div class="grupos">
         <div class="grupo">
-          <h3>Designer <span class="contagem">11</span></h3>
+          <h3>Designer <span class="contagem">12</span></h3>
           <ul>
             <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
-            <li>Canvas, palette, seleção, preview, snap, réguas e zoom — a paleta tem as <strong>15 peças</strong> que o modelo entende, e um teste jura que nenhuma some de lá em silêncio</li>
+            <li>Canvas, palette, seleção, preview, snap, réguas e zoom — a paleta tem as <strong>17 peças</strong> que o modelo entende, e um teste jura que nenhuma some de lá em silêncio</li>
             <li><strong>Prévia de janela</strong>: a alça no canto do form arrasta uma janela de verdade e a prancheta resolve âncora e flex pela conta do app — <kbd>Esc</kbd> volta ao desenho gravado</li>
             <li>Abas <strong>Propriedades</strong> e <strong>Eventos</strong>, no jeito Delphi</li>
             <li>Multi-seleção <kbd>Ctrl</kbd>+clique, alinhar/distribuir, copiar/colar/duplicar</li>
@@ -835,6 +835,7 @@
             <li><strong>Acessibilidade na prancheta</strong>: os números do Tab saem da conta do documento — o apagado sai da contagem —, o selo diz <em>quem é</em> no hover e a mesma árvore vai para o leitor de tela do IDE</li>
             <li><strong>Layout escrito no inspetor</strong>: as alças de distribuição (<strong>Distribui</strong>, <strong>Alinha</strong>, <strong>Espaço</strong>, <strong>Padding</strong> pelas quatro bordas, <strong>Margem</strong>, <strong>Cresce</strong>, os tetos de largura e altura) e o <strong>TabOrder</strong> do Delphi — <em>numerar</em> põe a casa em que a peça foi desenhada, o campo troca o número, <em>auto</em> apaga a autoria — tudo sem abrir o <code>.aether</code></li>
             <li><strong>Buscador de ações</strong> — a janela <em>Ações do app</em> diz que função cada evento chama, em que linha do <code>handlers.rs</code> ela está, <strong>o que o corpo dela faz</strong> e o que está torto nela — clicar no achado abre o <code>handlers.rs</code> na linha dita — com <strong>criar</strong>, <strong>virar função</strong>, <strong>batizar</strong> e <strong>renomear</strong> repontando os vínculos de todas as telas</li>
+            <li><strong>Várias telas dentro de um form</strong>: a <em>Página de abas</em> do Delphi nasce com duas folhas, a tira se desenha na prancheta com a conta do app, o clique grava a página aberta no arquivo (com desfazer), Enter no app vira a aba e dispara <code>onChange</code> — e o que fica atrás não se pinta, não recebe clique, não conta no Tab e é lido <em>oculto</em> pelo leitor de tela</li>
             <li>A aba <strong>Eventos</strong> mostra o nome que o <code>ui.rs</code> vai escrever, na cor de onde ele veio: batizado por você, derivado do botão, código solto que <em>não roda</em> ou <strong>nenhuma função</strong> — e um clique leva ao buscador com a busca já escrita</li>
           </ul>
         </div>
