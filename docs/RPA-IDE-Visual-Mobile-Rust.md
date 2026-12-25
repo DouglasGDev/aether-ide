@@ -1,7 +1,7 @@
 # RPA — IDE Visual Mobile em Rust Puro
 
 **Projeto:** Aether IDE (nome provisório)
-**Objetivo:** IDE visual estilo Delphi para desenvolvimento mobile nativo, Rust puro, sem WebView.
+**Objetivo:** IDE visual para desenvolvimento mobile nativo, Rust puro, sem WebView.
 **Data:** 2026-12-18
 **Status:** Documento de design-alvo; não é um inventário de funcionalidades entregues.
 

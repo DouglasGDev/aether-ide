@@ -300,7 +300,7 @@ impl ObjectInspector {
                     panel::section(
                         ui,
                         "dados",
-                        Some("como DataSource + DataField no Delphi: o componente mostra o registro atual da fonte"),
+                        Some("o componente mostra o campo do registro atual da fonte"),
                     );
                     if draw_data_bind(ui, draft, &self.fontes) {
                         changed = true;
@@ -523,7 +523,7 @@ impl ObjectInspector {
                     panel::section(
                         ui,
                         "eventos",
-                        Some("como no Delphi: escolha a função de cada evento, ou dê duplo clique no nome dele para criar e escrever"),
+                        Some("escolha a função de cada evento, ou dê duplo clique no nome dele para criar e escrever"),
                     );
                     let contexto = ContextoEventos {
                         nomes: self

@@ -199,7 +199,7 @@ impl AetherIde {
                                 if ui
                                     .button("Nova tela")
                                     .on_hover_text(
-                                        "Um form novo no projeto, como File → New Form do Delphi",
+                                        "Uma tela nova no projeto",
                                     )
                                     .clicked()
                                 {
