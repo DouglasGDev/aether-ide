@@ -46,6 +46,10 @@ pub fn generate_com(
             content: main_rs(&doc.name),
         },
         GeneratedFile {
+            path: "src/android.rs".into(),
+            content: android_rs(MODULOS_DE_UMA_TELA, &chamada_de_uma_tela(&doc.name)),
+        },
+        GeneratedFile {
             path: "src/ui.rs".into(),
             content: ui,
         },
@@ -746,7 +750,7 @@ fn cargo_toml(
         String::new()
     };
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}{proprias}\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}{proprias}\n# A entrada do APK. O `cargo run` do computador não compila exemplos.\n[[example]]\nname = \"aether_app\"\npath = \"src/android.rs\"\ncrate-type = [\"cdylib\"]\n\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
 }
@@ -757,10 +761,33 @@ fn caminho_do_dados(config: &CodegenConfig) -> String {
     config.runtime_path.replace("aether-runtime", "aether-data")
 }
 
+const MODULOS_DE_UMA_TELA: &str = "mod handlers;\nmod theme;\nmod ui;\n";
+
+fn chamada_de_uma_tela(title: &str) -> String {
+    format!(
+        "    aether_runtime::run_styled({}, ui::build(), &theme::context());",
+        rust_string(title)
+    )
+}
+
 fn main_rs(title: &str) -> String {
     format!(
-        "mod handlers;\nmod theme;\nmod ui;\n\nfn main() {{\n    aether_runtime::run_styled({}, ui::build(), &theme::context());\n}}\n",
-        rust_string(title)
+        "{MODULOS_DE_UMA_TELA}\nfn main() {{\n{}\n}}\n",
+        chamada_de_uma_tela(title)
+    )
+}
+
+/// A entrada do APK. Repete os módulos do `main.rs` na raiz desta biblioteca, porque o
+/// código gerado e o do autor se chamam por `crate::…`.
+fn android_rs(mods: &str, chamada: &str) -> String {
+    format!(
+        "// Gerado pelo Aether IDE — não edite este arquivo.\n\
+         //! A entrada do APK: o Android carrega esta biblioteca e chama `android_main`.\n\
+         #![cfg(target_os = \"android\")]\n\n\
+         {mods}\n\
+         #[unsafe(no_mangle)]\n\
+         fn android_main(atividade: aether_runtime::android::AndroidApp) {{\n    \
+         aether_runtime::android::preparar(atividade);\n{chamada}\n}}\n"
     )
 }
 
@@ -961,15 +988,20 @@ pub fn generate_project_com(
             "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n{lista}"
         ),
     });
+    let entrada = entrada_do_projeto(
+        &project.name,
+        &project.start,
+        &registros,
+        &project.sources,
+        &vivas,
+    );
     files.push(GeneratedFile {
         path: "src/main.rs".into(),
-        content: main_rs_project(
-            &project.name,
-            &project.start,
-            &registros,
-            &project.sources,
-            &vivas,
-        ),
+        content: main_rs_project(&entrada),
+    });
+    files.push(GeneratedFile {
+        path: "src/android.rs".into(),
+        content: android_rs(&entrada.0, &entrada.1),
     });
     if !project.sources.is_empty() {
         files.push(GeneratedFile {
@@ -1014,13 +1046,13 @@ fn vivas_de(sources: &[aether_core::DataSource]) -> Result<Vec<(&str, String, u3
 
 /// O `main.rs` do app: com fontes declaradas ele pede o registro de dados ao runtime;
 /// sem fontes sai exatamente como antes.
-fn main_rs_project(
+fn entrada_do_projeto(
     nome: &str,
     start: &str,
     registros: &str,
     sources: &[aether_core::DataSource],
     vivas: &[(&str, String, u32)],
-) -> String {
+) -> (String, String) {
     let mods = if sources.is_empty() {
         "mod handlers;\nmod screens;\n".to_string()
     } else {
@@ -1045,6 +1077,10 @@ fn main_rs_project(
             rust_string(start)
         )
     };
+    (mods, chamada)
+}
+
+fn main_rs_project((mods, chamada): &(String, String)) -> String {
     format!(
         "// Gerado pelo Aether IDE a partir do projeto — não edite este arquivo.\n{mods}\nfn main() {{\n{chamada}\n}}\n"
     )
@@ -2545,6 +2581,24 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
     }
 
     #[test]
+    fn a_entrada_do_apk_repete_os_modulos_na_raiz() {
+        let config = CodegenConfig {
+            project_name: "tela_principal".into(),
+            runtime_path: "../aether-ide/crates/aether-runtime".into(),
+        };
+        let files = generate(&sample_doc(), &config).unwrap();
+        let android = content(&files, "src/android.rs");
+        // O código gerado chama `crate::handlers`: os módulos têm de estar na raiz.
+        for linha in ["mod handlers;", "mod theme;", "mod ui;"] {
+            assert!(android.contains(linha), "{android}");
+        }
+        assert!(android.contains("fn android_main("));
+        assert!(android.contains("aether_runtime::run_styled("));
+        let cargo = content(&files, "Cargo.toml");
+        assert!(cargo.contains("name = \"aether_app\"\npath = \"src/android.rs\""));
+    }
+
+    #[test]
     fn generated_files_cover_the_project_skeleton() {
         let doc = sample_doc();
         let config = CodegenConfig {
@@ -2558,6 +2612,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             [
                 "Cargo.toml",
                 "src/main.rs",
+                "src/android.rs",
                 "src/ui.rs",
                 "src/theme.rs",
                 "src/handlers.rs"
@@ -2572,13 +2627,13 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(
             cargo.contains("aether-runtime = { path = \"../aether-ide/crates/aether-runtime\" }")
         );
-        let main = &files[1].content;
+        let main = content(&files, "src/main.rs");
         assert!(main.contains(
             "aether_runtime::run_styled(\"Tela Principal\", ui::build(), &theme::context());"
         ));
-        let theme = &files[3].content;
+        let theme = content(&files, "src/theme.rs");
         assert!(theme.contains("pub fn context() -> StyleContext"));
-        let handlers = &files[4].content;
+        let handlers = content(&files, "src/handlers.rs");
         assert!(handlers.contains("pub fn botao_1_on_click(app: &mut App) {"));
         assert!(handlers.contains("pub fn campo_2_on_change(app: &mut App) {"));
     }

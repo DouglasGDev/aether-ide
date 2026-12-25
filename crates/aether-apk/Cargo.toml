@@ -1,0 +1,8 @@
+[package]
+name = "aether-apk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Só a biblioteca padrão: o trabalho é chamar o cargo e as ferramentas do SDK.
+[dependencies]

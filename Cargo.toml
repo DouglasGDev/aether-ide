@@ -10,6 +10,7 @@ members = [
     "crates/aether-data",
     "crates/aether-ide",
     "crates/aether-espelho",
+    "crates/aether-apk",
 ]
 
 [workspace.package]
