@@ -987,14 +987,12 @@ struct Look {
     shadow: Option<egui::epaint::Shadow>,
 }
 
+/// A transparência é aplicada direto no sRGB, como o app mistura. `from_rgba_unmultiplied`
+/// e `linear_multiply` fazem a conta em linear, e a prancheta sairia mais clara que a janela.
 fn canvas_color(color: &aether_core::Color, opacity: f32) -> Color32 {
     let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_unmultiplied(
-        channel(color.r),
-        channel(color.g),
-        channel(color.b),
-        channel(color.a * opacity.clamp(0.0, 1.0)),
-    )
+    Color32::from_rgb(channel(color.r), channel(color.g), channel(color.b))
+        .gamma_multiply((color.a * opacity).clamp(0.0, 1.0))
 }
 
 fn i8_offset(value: f32) -> i8 {
@@ -1115,12 +1113,12 @@ fn desenha_aba(
     let tinta = if na_frente {
         look.ink
     } else {
-        look.ink.linear_multiply(FAINT)
+        look.ink.gamma_multiply(FAINT)
     };
     let fundo = if na_frente {
         look.fill
     } else {
-        look.fill.linear_multiply(FAINT)
+        look.fill.gamma_multiply(FAINT)
     };
     painter.rect_filled(rect, look.radius, fundo);
     painter.rect_stroke(rect, look.radius, look.border, StrokeKind::Inside);
@@ -1174,7 +1172,7 @@ fn draw_widget(
                     content.left_center(),
                     egui::Align2::LEFT_CENTER,
                     property_text(node, "placeholder"),
-                    look.ink.linear_multiply(FAINT),
+                    look.ink.gamma_multiply(FAINT),
                 );
             } else {
                 look.text(
@@ -1234,7 +1232,7 @@ fn draw_widget(
                     egui::pos2(arrow + half, rect.center().y - half * 0.5),
                     egui::pos2(arrow, rect.center().y + half * 0.6),
                 ],
-                Stroke::new(1.5, look.ink.linear_multiply(FAINT)),
+                Stroke::new(1.5, look.ink.gamma_multiply(FAINT)),
             ));
         }
         ComponentType::Memo => {
@@ -1261,7 +1259,7 @@ fn draw_widget(
                     break;
                 }
                 if index == selected {
-                    painter.rect_filled(row, 0.0, look.accent.linear_multiply(TINT));
+                    painter.rect_filled(row, 0.0, look.accent.gamma_multiply(TINT));
                 }
                 look.text(
                     &painter,
@@ -1406,7 +1404,7 @@ fn draw_widget(
                         rect.center().y + height / 2.0,
                     ),
                 ],
-                Stroke::new(1.5, look.ink.linear_multiply(FAINT)),
+                Stroke::new(1.5, look.ink.gamma_multiply(FAINT)),
             ));
             painter.circle_filled(
                 egui::pos2(
@@ -1414,7 +1412,7 @@ fn draw_widget(
                     rect.center().y - height * 0.3,
                 ),
                 rect.width() * 0.06,
-                look.ink.linear_multiply(FAINT),
+                look.ink.gamma_multiply(FAINT),
             );
         }
         _ => {
@@ -1454,9 +1452,22 @@ mod tests {
         assert_eq!(look.radius, 6.0);
         assert_eq!(look.content.min, egui::pos2(4.0, 4.0));
         assert_eq!(look.content.max, egui::pos2(196.0, 96.0));
-        assert_eq!(look.fill, Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+        assert_eq!(look.fill, Color32::from_rgba_premultiplied(128, 0, 0, 128));
         assert_eq!(look.font.size, 8.0);
         assert!(look.bold);
+    }
+
+    /// Sobre branco, a prancheta tem de dar o pixel que o app dá: `#2563EB` a 24% é
+    /// `#CBDAFA` (o teste do runtime confere o mesmo número na GPU).
+    #[test]
+    fn a_transparencia_da_prancheta_mistura_como_o_app() {
+        let azul = Color::from_hex("#2563EB").expect("hex");
+        let pintado = canvas_color(&azul, 0.24);
+        let sobre_branco =
+            [pintado.r(), pintado.g(), pintado.b()].map(|canal| canal + (255 - pintado.a()));
+        for (canal, esperado) in sobre_branco.into_iter().zip([0xCB_u8, 0xDA, 0xFA]) {
+            assert!(canal.abs_diff(esperado) <= 1, "{sobre_branco:?}");
+        }
     }
 
     #[test]
