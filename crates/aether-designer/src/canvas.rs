@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use aether_core::{
-    AccessibleRole, AddComponentCommand, BoxF, CommandHistory, ComponentId, ComponentNode,
-    ComponentType, DesignDocument, Dimension, PropertyValue, ResolvedStyle, StyleResolver,
-    UpdateComponentCommand, nomes_acessiveis, ordem_de_tab, papel_acessivel, papel_da_plataforma,
+    AccessibleRole, AddComponentCommand, BoxF, ChangePropertyCommand, CommandHistory, ComponentId,
+    ComponentNode, ComponentType, DesignDocument, Dimension, PropertyValue, ResolvedStyle,
+    StyleResolver, UpdateComponentCommand, nomes_acessiveis, ordem_de_tab, papel_acessivel,
+    papel_da_plataforma,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -95,6 +96,45 @@ fn tem_flex(node: &ComponentNode) -> bool {
     node.layout.flex || node.children.iter().any(tem_flex)
 }
 
+/// Algum `PageControl` na tela? A página de abas não é o que o autor cravou em `(x, y)`: a caixa
+/// de cada folha vem da conta do controle, então a prancheta precisa dos retângulos resolvidos do
+/// app para desenhar onde ela desenha de verdade.
+fn tem_pagina_de_abas(node: &ComponentNode) -> bool {
+    node.component_type.is_page_control() || node.children.iter().any(tem_pagina_de_abas)
+}
+
+/// A aba que o documento marca como da frente — o que a prancheta pinta e clica, contado pela
+/// mesma propriedade `selected` que o runtime lê. Sem controle de abas, `None`.
+fn aba_do_desenho(node: &ComponentNode) -> Option<usize> {
+    if !node.component_type.is_page_control() {
+        return None;
+    }
+    let casa = match node.properties.get("selected") {
+        Some(PropertyValue::Number(n)) => (*n).max(0.0) as usize,
+        _ => 0,
+    };
+    Some(casa.min(node.children.len().saturating_sub(1)))
+}
+
+/// A casa da tira que um ponto do canvas toca, em larguras de px de desenho — a mesma conta que o
+/// app usa para o clique virar página.
+fn aba_no_ponto(rotulos: &[String], rect: Rect, escala: f32, pos: Pos2) -> Option<usize> {
+    if rotulos.is_empty() || !rect.contains(pos) {
+        return None;
+    }
+    let larguras = aether_core::larguras_das_abas(rotulos, rect.width() / escala);
+    let tira = aether_core::ABA_ALTURA * escala;
+    let faixa = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tira));
+    if !faixa.contains(pos) {
+        return None;
+    }
+    let mut x = rect.left();
+    larguras.iter().position(|largura| {
+        x += largura * escala;
+        pos.x < x
+    })
+}
+
 pub struct DesignerCanvas {
     pub zoom: f32,
     gesture: Option<Gesture>,
@@ -182,7 +222,7 @@ impl DesignerCanvas {
         // A alça do canto só existe onde há o que ver: ninguém arrasta uma tela que não reage
         // à janela. Flex já muda a prancheta mesmo no tamanho do arquivo.
         let reage = reage_a_janela(&doc.root);
-        let precisa_conta = previa || tem_flex(&doc.root);
+        let precisa_conta = previa || tem_flex(&doc.root) || tem_pagina_de_abas(&doc.root);
         let mut rects = HashMap::new();
         if precisa_conta {
             rects = tela(forma);
@@ -463,7 +503,7 @@ impl DesignerCanvas {
 
         if let Some(payload) = response.dnd_hover_payload::<ComponentType>()
             && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
-            && let Some(parent) = drop_parent(doc, &placed, pos)
+            && let Some(parent) = drop_parent(doc, &placed, pos, &payload)
         {
             painter.rect_stroke(
                 parent.rect,
@@ -497,6 +537,37 @@ impl DesignerCanvas {
             insert_at(
                 doc, &placed, pos, self.zoom, &payload, selection, history, options,
             );
+        }
+        // Clique na tira de uma página de abas: a prancheta mostra outra página gravando a casa no
+        // arquivo — é o desenho que muda, não uma prévia de execução. Casa repetida não empurra
+        // desfazer vazio para o histórico.
+        if response.clicked()
+            && !previa
+            && self.gesture.is_none()
+            && let Some(pos) = pointer
+            && let Some(item) = hit_test(&placed, pos)
+        {
+            let node = doc.root.find(item.id).unwrap();
+            if node.component_type.is_page_control() {
+                let rótulos: Vec<String> = node
+                    .children
+                    .iter()
+                    .map(|aba| property_text(aba, "caption").to_string())
+                    .collect();
+                if let Some(casa) = aba_no_ponto(&rótulos, item.rect, self.zoom, pos)
+                    && aba_do_desenho(node) != Some(casa)
+                {
+                    history.execute(
+                        Box::new(ChangePropertyCommand::new(
+                            item.id,
+                            "selected".into(),
+                            PropertyValue::Number(casa as f64),
+                        )),
+                        doc,
+                    );
+                    selection.select(item.id);
+                }
+            }
         }
         if response.clicked() && self.gesture.is_none() {
             if let Some(item) = pointer.and_then(|pos| hit_test(&placed, pos)) {
@@ -719,23 +790,32 @@ fn collect_nodes(
         rect,
         clip: clip.intersect(rect),
     });
-    for child in &node.children {
+    let da_frente = aba_do_desenho(node);
+    for (ordem, filha) in node.children.iter().enumerate() {
+        // O que mora atrás de outra aba não se pinta, não se seleciona e não se arrasta na
+        // prancheta — o autor edita a página que vê, que é a página que o app mostra.
+        if da_frente.is_some_and(|frente| frente != ordem) {
+            continue;
+        }
         let child = preview
-            .filter(|draft| draft.id == child.id)
-            .unwrap_or(child);
+            .filter(|draft| draft.id == filha.id)
+            .unwrap_or(filha);
         // Filho de container flex é do layout, não do `(x, y)` gravado no arquivo; em prévia,
         // todo nó vem da conta do app, porque a âncora também mexe ali. O resto fica na
         // coordenada do desenho — a prancheta continua o documento quando não há nada a rodar.
-        let do_layout = (resolvido.tudo || node.layout.flex)
-            .then(|| resolvido.rects.get(&child.id))
-            .flatten()
-            .map(|caixa| {
-                Rect::from_min_max(
-                    resolvido.base + Vec2::new(caixa.x, caixa.y) * scale,
-                    resolvido.base
-                        + Vec2::new(caixa.x + caixa.width, caixa.y + caixa.height) * scale,
-                )
-            });
+        // Filho de página de abas também é do layout: a folha ocupa a caixa que o controle dá,
+        // não o `(x, y)` de quando ela foi desenhada.
+        let do_layout = (resolvido.tudo
+            || node.layout.flex
+            || node.component_type.is_page_control())
+        .then(|| resolvido.rects.get(&child.id))
+        .flatten()
+        .map(|caixa| {
+            Rect::from_min_max(
+                resolvido.base + Vec2::new(caixa.x, caixa.y) * scale,
+                resolvido.base + Vec2::new(caixa.x + caixa.width, caixa.y + caixa.height) * scale,
+            )
+        });
         let child_rect = do_layout.unwrap_or_else(|| {
             Rect::from_min_size(
                 rect.min + Vec2::new(child.layout.x, child.layout.y) * scale,
@@ -772,20 +852,38 @@ fn hit_test(placed: &[PlacedNode], pointer: Pos2) -> Option<&PlacedNode> {
     placed.iter().rev().find(|p| p.clip.contains(pointer))
 }
 
+/// A caixa que recebe a peça sob o apontador. Varre de cima para baixo — o filho antes do pai —, e
+/// respeita o par do Delphi: soltar uma peça sobre uma página de abas a leva para a folha aberta,
+/// onde ela aparece, e não para a raiz, onde a caixa do controle a taparia; soltar uma Aba sobre o
+/// conteúdo de uma folha a leva até o `PageControl` que a contém. Par que nenhuma dessas caixas
+/// aceita fica sem destino — rejeitar aqui é o que faz o retângulo de destino mostrar a verdade.
 fn drop_parent<'a>(
     doc: &DesignDocument,
     placed: &'a [PlacedNode],
     pointer: Pos2,
+    tipo: &ComponentType,
 ) -> Option<&'a PlacedNode> {
-    placed.iter().rev().find(|p| {
-        p.clip.contains(pointer)
-            && doc
-                .root
-                .find(p.id)
-                .unwrap()
-                .component_type
-                .accepts_children()
-    })
+    for p in placed.iter().rev() {
+        if !p.clip.contains(pointer) {
+            continue;
+        }
+        let Some(node) = doc.root.find(p.id) else {
+            continue;
+        };
+        if node.component_type.accepts_children() && node.component_type.aceita_como_filho(tipo) {
+            return Some(p);
+        }
+        if !node.component_type.is_page_control() || tipo.is_tab_page() {
+            continue;
+        }
+        let Some(folha) = aba_do_desenho(node).and_then(|casa| node.children.get(casa)) else {
+            continue;
+        };
+        if let Some(alvo) = placed.iter().find(|caixa| caixa.id == folha.id) {
+            return Some(alvo);
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -799,7 +897,7 @@ fn insert_at(
     history: &mut CommandHistory,
     options: &CanvasOptions,
 ) {
-    let Some(parent) = drop_parent(doc, placed, pointer) else {
+    let Some(parent) = drop_parent(doc, placed, pointer, component_type) else {
         return;
     };
     let Some(def) = all_widget_defs()
@@ -999,6 +1097,44 @@ impl Look {
     }
 }
 
+/// É esta a aba que está na frente do controle?
+fn aba_da_frente_do_desenho(da_frente: Option<usize>, ordem: usize) -> bool {
+    da_frente == Some(ordem)
+}
+
+/// Uma aba da tira: o fundo da página para quem está na frente, o tom secundário para as outras,
+/// a borda e a legenda centrada na altura da tira. A mesma ordem e os mesmos tons do `scene` da GPU.
+fn desenha_aba(
+    painter: &egui::Painter,
+    look: &Look,
+    rect: Rect,
+    na_frente: bool,
+    rótulo: &str,
+    tira: f32,
+) {
+    let tinta = if na_frente {
+        look.ink
+    } else {
+        look.ink.linear_multiply(FAINT)
+    };
+    let fundo = if na_frente {
+        look.fill
+    } else {
+        look.fill.linear_multiply(FAINT)
+    };
+    painter.rect_filled(rect, look.radius, fundo);
+    painter.rect_stroke(rect, look.radius, look.border, StrokeKind::Inside);
+    if !rótulo.is_empty() {
+        look.text_with(
+            painter,
+            Pos2::new(rect.center().x, rect.top() + tira / 2.0),
+            egui::Align2::CENTER_CENTER,
+            rótulo,
+            tinta,
+        );
+    }
+}
+
 fn draw_widget(
     painter: &egui::Painter,
     node: &ComponentNode,
@@ -1158,6 +1294,59 @@ fn draw_widget(
                     galley,
                     Color32::WHITE,
                 );
+            }
+        }
+        // A folha não desenha nada: quem pinta a caixa e a tira é o `PageControl`, e o retângulo
+        // dela é onde o layout já pôs o conteúdo — o mesmo que a app pinta.
+        ComponentType::TabPage => {}
+        ComponentType::PageControl => {
+            let da_frente = aba_do_desenho(node);
+            let borda = look.border.width.max(scale);
+            let rótulos: Vec<String> = node
+                .children
+                .iter()
+                .map(|aba| property_text(aba, "caption").to_string())
+                .collect();
+            let (dy, largura, altura) =
+                aether_core::caixa_da_pagina(rect.width(), rect.height(), borda, scale);
+            let topo = rect.min + Vec2::new(borda, dy);
+            let pagina = Rect::from_min_max(
+                topo,
+                egui::pos2(
+                    topo.x + largura,
+                    (topo.y + altura).min(rect.bottom() - borda),
+                ),
+            );
+            let tira = aether_core::ABA_ALTURA * scale;
+            let mut x = rect.left();
+            let abas: Vec<(Rect, &str)> =
+                aether_core::larguras_das_abas(&rótulos, rect.width() / scale.max(f32::EPSILON))
+                    .into_iter()
+                    .zip(rótulos.iter().map(String::as_str))
+                    .map(|(largura, rótulo)| {
+                        // Uma borda além da tira: é o que faz a aba da frente emendar no fundo da página em
+                        // vez de parar na linha dela.
+                        let folha = Rect::from_min_size(
+                            Pos2::new(x, rect.top()),
+                            Vec2::new(largura * scale, tira + borda),
+                        );
+                        x += largura * scale;
+                        (folha, rótulo)
+                    })
+                    .collect();
+            // As de trás primeiro: a caixa da página corta pelo pé o que não está na frente.
+            for (ordem, (aba, rótulo)) in abas.iter().enumerate() {
+                if aba_da_frente_do_desenho(da_frente, ordem) {
+                    continue;
+                }
+                desenha_aba(&painter, &look, *aba, false, rótulo, tira);
+            }
+            painter.rect_filled(pagina, 0.0, look.fill);
+            painter.rect_stroke(pagina, 0.0, look.border, StrokeKind::Inside);
+            for (ordem, (aba, rótulo)) in abas.iter().enumerate() {
+                if aba_da_frente_do_desenho(da_frente, ordem) {
+                    desenha_aba(&painter, &look, *aba, true, rótulo, tira);
+                }
             }
         }
         ComponentType::ProgressBar => {
@@ -1863,6 +2052,14 @@ mod tests {
             self.quadro([mover(para), solta(para)]);
         }
 
+        /// Um aperto: o `clicked()` do egui só nasce quando a pressão e a soltura caem em
+        /// quadros diferentes — no mesmo quadro o área vê só a soltura.
+        fn clicar(&mut self, em: Pos2) {
+            self.quadro([mover(em)]);
+            self.quadro([aperta(em)]);
+            self.quadro([solta(em)]);
+        }
+
         /// Dois apertas seguidos no mesmo ponto — o caminho do "abrir o código" do Delphi.
         fn dupla(&mut self, em: Pos2) {
             self.tempo += 1.0;
@@ -2039,6 +2236,280 @@ mod tests {
             p.canvas.janela_previa(),
             Some(Vec2::new(488.0, 768.0)),
             "64 px de mouse a meio zoom valem 128 px de tela"
+        );
+    }
+
+    // ── a página de abas na prancheta ──────────────────────────────────────────────────
+    //
+    // Geometria no quadro de teste (zoom 1, form em (420, 64), snap 8):
+    //   controle de abas em (24, 32) com 260 × 180 → (444, 96)-(704, 276);
+    //   a caixa do app põe cada folha em (25, 61) com 258 × 150 → (445, 125)-(703, 275);
+    //   a tira tem 28 de altura e cada "Aba n" tem 5 × 8 + 24 = 64: 444..508 e 508..572.
+
+    const TIRA_1: Pos2 = Pos2::new(470.0, 110.0);
+    const TIRA_2: Pos2 = Pos2::new(530.0, 110.0);
+    const CORPO: Pos2 = Pos2::new(470.0, 200.0);
+    /// A folha como o retângulo do app a desenha, em coordenadas de design.
+    const CAIXA_DA_FOLHA: (f32, f32, f32, f32) = (25.0, 61.0, 258.0, 150.0);
+
+    /// Uma `Página de abas` de 260 × 180 em (24, 32), cada folha com um botão em altura própria.
+    /// Devolve o documento, o controle, as duas folhas e os dois botões.
+    fn doc_abas(
+        frente: usize,
+    ) -> (
+        DesignDocument,
+        ComponentId,
+        Vec<ComponentId>,
+        Vec<ComponentId>,
+    ) {
+        let mut doc = DesignDocument::default();
+        let def = all_widget_defs()
+            .into_iter()
+            .find(|d| d.component_type == ComponentType::PageControl)
+            .expect("a paleta tem página de abas");
+        let mut controle = def.create_node();
+        controle.layout.x = 24.0;
+        controle.layout.y = 32.0;
+        controle
+            .properties
+            .set("selected", PropertyValue::Number(frente as f64));
+        let abas = controle.children.iter().map(|a| a.id).collect::<Vec<_>>();
+        let mut botoes = Vec::new();
+        for (ordem, aba) in controle.children.iter_mut().enumerate() {
+            let mut botao = all_widget_defs()[2].create_node();
+            botao.layout.x = 8.0;
+            botao.layout.y = 8.0 + 40.0 * ordem as f32;
+            botoes.push(botao.id);
+            aba.children.push(botao);
+        }
+        doc.root.children.push(controle);
+        let casa = doc.root.children[0].id;
+        (doc, casa, abas, botoes)
+    }
+
+    /// Os retângulos que o app devolveria para as duas folhas — o mapa que a prancheta recebe na
+    /// conta de layout. Sem ele a folha cairia no `(x, y)` gravado no arquivo.
+    fn rect_das_folhas(abas: &[ComponentId]) -> HashMap<ComponentId, BoxF> {
+        abas.iter()
+            .map(|id| {
+                (
+                    *id,
+                    BoxF::new(
+                        CAIXA_DA_FOLHA.0,
+                        CAIXA_DA_FOLHA.1,
+                        CAIXA_DA_FOLHA.2,
+                        CAIXA_DA_FOLHA.3,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// A prancheta mostra a página que o arquivo marca, e só ela: o conteúdo da outra folha não se
+    /// pinta, não se seleciona e não se arrasta — editar o que a tira esconde faria o autor mover
+    /// uma peça que não existe na tela.
+    #[test]
+    fn a_prancheta_edita_a_pagina_marcada_no_arquivo() {
+        let (doc, _, abas, botoes) = doc_abas(1);
+        let p = placed(&doc);
+        assert!(
+            p.iter().any(|n| n.id == abas[1]),
+            "a folha aberta está na prancheta"
+        );
+        assert!(
+            !p.iter().any(|n| n.id == abas[0]),
+            "a folha de trás não é desenhada nem selecionável"
+        );
+        assert!(p.iter().any(|n| n.id == botoes[1]));
+        assert!(
+            !p.iter().any(|n| n.id == botoes[0]),
+            "o botão escondido sai do caminho do apontador"
+        );
+        // Espelho: marcando a outra folha, os dois lados trocam.
+        let (doc, _, abas, botoes) = doc_abas(0);
+        let p = placed(&doc);
+        assert!(p.iter().any(|n| n.id == abas[0]) && !p.iter().any(|n| n.id == abas[1]));
+        assert!(p.iter().any(|n| n.id == botoes[0]) && !p.iter().any(|n| n.id == botoes[1]));
+    }
+
+    /// A casa que o apontador toca na tira, contada pelas larguras que o app usa — e em zoom da
+    /// prancheta, não só em 1: ampliar não pode trocar de aba no meio do caminho.
+    #[test]
+    fn a_tira_divide_as_casas_por_largura_e_zoom() {
+        let rotulos = vec!["Aba 1".to_string(), "Aba 2".to_string()];
+        let rect = Rect::from_min_max(Pos2::new(24.0, 32.0), Pos2::new(284.0, 212.0));
+        assert_eq!(
+            aba_no_ponto(&rotulos, rect, 1.0, Pos2::new(24.0 + 30.0, 32.0 + 12.0)),
+            Some(0)
+        );
+        assert_eq!(
+            aba_no_ponto(
+                &rotulos,
+                rect,
+                1.0,
+                Pos2::new(24.0 + 64.0 + 30.0, 32.0 + 12.0)
+            ),
+            Some(1),
+            "a segunda casa começa onde a primeira acaba"
+        );
+        assert_eq!(
+            aba_no_ponto(
+                &rotulos,
+                rect,
+                1.0,
+                Pos2::new(24.0 + 30.0, 32.0 + 28.0 + 20.0)
+            ),
+            None,
+            "no corpo da página não há aba para virar"
+        );
+        assert_eq!(
+            aba_no_ponto(&rotulos, rect, 1.0, Pos2::new(24.0 + 200.0, 32.0 + 12.0)),
+            None,
+            "depois da última aba a tira está vazia"
+        );
+        // Zoom 2: o mesmo controle em px de quadro, as mesmas duas casas.
+        let ampliado = Rect::from_min_max(rect.min, rect.min + rect.size() * 2.0);
+        assert_eq!(
+            aba_no_ponto(&rotulos, ampliado, 2.0, Pos2::new(24.0 + 60.0, 32.0 + 24.0)),
+            Some(0)
+        );
+        assert_eq!(
+            aba_no_ponto(
+                &rotulos,
+                ampliado,
+                2.0,
+                Pos2::new(24.0 + 128.0 + 60.0, 32.0 + 24.0)
+            ),
+            Some(1)
+        );
+        assert_eq!(rotulos.len(), 2, "sem rótulo não há tira");
+        assert_eq!(
+            aba_no_ponto(&[], rect, 1.0, Pos2::new(24.0 + 30.0, 32.0 + 12.0)),
+            None
+        );
+    }
+
+    /// A folha não é o `(x, y)` que o autor cravou: é a caixa que o controle dá. Esticar o controle
+    /// sem regravar as folhas não pode deixar a prancheta desenhando a página no tamanho velho.
+    #[test]
+    fn a_folha_obedece_a_caixa_que_o_app_devolve() {
+        let (mut doc, casa, abas, _) = doc_abas(0);
+        // O autor estreitou o controle depois de criar as abas: o arquivo ainda diz 258 de largura.
+        doc.root.find_mut(casa).unwrap().layout.width = Dimension::Px(200.0);
+        let sem_conta = placed(&doc);
+        assert_eq!(
+            rect_de(&sem_conta, abas[0]).width(),
+            CAIXA_DA_FOLHA.2,
+            "sem a conta do app a prancheta usa o que o arquivo gravou"
+        );
+        let rects = rect_das_folhas(&abas);
+        let com_conta = placed_na(&doc, &rects, false);
+        assert_eq!(
+            rect_de(&com_conta, abas[0]),
+            Rect::from_min_max(
+                Pos2::new(CAIXA_DA_FOLHA.0, CAIXA_DA_FOLHA.1),
+                Pos2::new(
+                    CAIXA_DA_FOLHA.0 + 258.0,
+                    CAIXA_DA_FOLHA.1 + CAIXA_DA_FOLHA.3
+                ),
+            ),
+            "a folha vem da conta do app, não do desenho"
+        );
+        assert!(
+            !com_conta.iter().any(|n| n.id == abas[1]),
+            "a conta não faz a folha escondida reaparecer"
+        );
+    }
+
+    /// Clique na tira da prancheta: grava a casa no arquivo — é o desenho que muda, não uma prévia
+    /// de execução — e o desfazer devolve. Casa repetida não empurra histórico vazio.
+    #[test]
+    fn clicar_na_tira_da_prancheta_grava_a_pagina_aberta() {
+        let (doc, casa, abas, _) = doc_abas(0);
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(0),
+            "o arquivo começa na primeira folha"
+        );
+        p.clicar(TIRA_1);
+        assert_eq!(
+            p.history.undo_count(),
+            0,
+            "apertar a folha aberta não é virar página"
+        );
+        p.clicar(TIRA_2);
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(1),
+            "a prancheta mostra a folha que o arquivo agora marca"
+        );
+        assert_eq!(
+            p.selection.primary(),
+            Some(casa),
+            "virar a página seleciona o controle, não a folha"
+        );
+        assert_eq!(p.history.undo_count(), 1, "um aperto, um passo de desfazer");
+        p.clicar(TIRA_2);
+        assert_eq!(
+            p.history.undo_count(),
+            1,
+            "clicar a folha aberta de novo não é mudança"
+        );
+        assert!(p.history.undo(&mut p.doc));
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(0),
+            "o desfazer devolve a página anterior"
+        );
+    }
+
+    /// Soltar uma peça sobre a página de abas a leva para a folha aberta — onde ela aparece —, e
+    /// soltar uma Aba sobre o conteúdo sobe até o controle. Na raiz, a peça ficaria atrás da caixa.
+    #[test]
+    fn soltar_sobre_a_pagina_de_abas_escolhe_a_caixa_certa() {
+        let (doc, casa, abas, _) = doc_abas(0);
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.soltar_na_prancheta(ComponentType::Button, TIRA_2);
+        let folha = p.doc.root.find(abas[0]).unwrap();
+        assert!(
+            folha
+                .children
+                .iter()
+                .any(|c| c.component_type == ComponentType::Button),
+            "o botão solto na tira entra na folha aberta, não na raiz"
+        );
+        assert_eq!(
+            p.doc.root.find(casa).unwrap().children.len(),
+            2,
+            "o controle continua aceitando só as duas folhas"
+        );
+        let antes = folha.children.len();
+        p.soltar_na_prancheta(ComponentType::Button, CORPO);
+        assert_eq!(
+            p.doc.root.find(abas[0]).unwrap().children.len(),
+            antes + 1,
+            "o corpo da página é a folha"
+        );
+        p.soltar_na_prancheta(ComponentType::TabPage, CORPO);
+        assert_eq!(
+            p.doc.root.find(casa).unwrap().children.len(),
+            3,
+            "uma aba solta sobre a folha sobe até o controle de abas"
+        );
+        assert_eq!(
+            p.doc
+                .root
+                .children
+                .iter()
+                .filter(|c| c.component_type == ComponentType::TabPage)
+                .count(),
+            0,
+            "nenhuma aba fica solta no form"
         );
     }
 }
