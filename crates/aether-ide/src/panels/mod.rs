@@ -13,6 +13,7 @@ pub(crate) mod code;
 pub(crate) mod componentes;
 pub(crate) mod data;
 pub(crate) mod dialogs;
+pub(crate) mod icone;
 pub(crate) mod navigation;
 pub(crate) mod realce;
 pub(crate) mod saida;

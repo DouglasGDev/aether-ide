@@ -275,6 +275,14 @@ impl AetherIde {
                                     self.theme_window = true;
                                     ui.close_menu();
                                 }
+                                if ui
+                                    .button("Ícone do app…")
+                                    .on_hover_text("A imagem que o celular mostra para o app")
+                                    .clicked()
+                                {
+                                    self.abrir_icone();
+                                    ui.close_menu();
+                                }
                                 let bibliotecas = match self.project.bibliotecas.len() {
                                     0 => "Bibliotecas…".to_string(),
                                     n => format!("Bibliotecas · {n}…"),

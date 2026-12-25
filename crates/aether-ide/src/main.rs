@@ -242,6 +242,7 @@ struct AetherIde {
     canvas: DesignerCanvas,
     paleta: Palette,
     bibliotecas: panels::bibliotecas::JanelaBibliotecas,
+    icone: panels::icone::JanelaIcone,
     meus: panels::componentes::MeusComponentes,
     ajuda: panels::ajuda::Ajuda,
     selection: Selection,
@@ -418,6 +419,7 @@ impl Default for AetherIde {
             canvas: DesignerCanvas::new(),
             paleta: Palette::default(),
             bibliotecas: Default::default(),
+            icone: Default::default(),
             meus: Default::default(),
             ajuda: Default::default(),
             selection: Selection::new(),
@@ -2416,6 +2418,7 @@ impl eframe::App for AetherIde {
         self.show_data_window(ctx);
         self.show_validar_window(ctx);
         self.show_bibliotecas_window(ctx);
+        self.show_icone_window(ctx);
         self.show_componente_windows(ctx);
         self.show_ajuda_window(ctx);
         self.draw_confirm_new(ctx);
