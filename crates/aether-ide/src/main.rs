@@ -1054,7 +1054,8 @@ impl AetherIde {
                             format!("Tela salva: {}", self.file_path)
                         } else {
                             format!(
-                                "{gravadas} telas salvas em {} + manifesto",
+                                "{} em {} + manifesto",
+                                panel::plural(gravadas, "tela salva", "telas salvas"),
                                 self.project_folder().display()
                             )
                         };
@@ -1618,7 +1619,8 @@ impl AetherIde {
         match self.save_project() {
             Ok(gravadas) => {
                 self.message = format!(
-                    "{gravadas} telas salvas em {}",
+                    "{} em {}",
+                    panel::plural(gravadas, "tela salva", "telas salvas"),
                     self.project_folder().display()
                 );
             }

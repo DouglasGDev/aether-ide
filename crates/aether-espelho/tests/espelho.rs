@@ -249,3 +249,58 @@ fn arrastar_rola_sem_apertar_e_move_o_controle() {
     let quadro = celular.tocar(100.0, 20.0);
     assert_eq!(quadro["tela"], "Depois");
 }
+
+/// O celular acompanha a aba do editor: o **Voltar** (e o **Salvar** que volta) da tela
+/// aberta assim precisa ter para onde ir. E o botão que só chama código não pode fingir
+/// que rodou.
+#[test]
+fn voltar_funciona_na_tela_que_o_editor_abriu() {
+    let mut ajustes = tela("Ajustes", "ajustes");
+    let mut salvar = peca(ComponentType::Button, "Salvar", 200.0, 44.0);
+    salvar.events.push(
+        EventBinding::new(
+            salvar.id,
+            "onClick",
+            EventHandler::CallFunction("salvar".into()),
+        )
+        .going_to(NavTarget::to("", NavMode::Back)),
+    );
+    let mut so_codigo = peca(ComponentType::Button, "Enviar", 260.0, 44.0);
+    so_codigo.events.push(EventBinding::new(
+        so_codigo.id,
+        "onClick",
+        EventHandler::CallFunction("enviar_on_click".into()),
+    ));
+    ajustes.root.children.push(salvar);
+    ajustes.root.children.push(so_codigo);
+
+    let espelho = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_950, "").unwrap();
+    let montar = |atual: &str| Desenho {
+        inicial: "Inicio".into(),
+        atual: atual.into(),
+        telas: vec![
+            ("Inicio".into(), tela("Inicio", "comeco")),
+            ("Depois".into(), tela("Depois", "x")),
+            ("Ajustes".into(), ajustes.clone()),
+        ],
+        fontes: Vec::new(),
+    };
+    let mut celular = Celular {
+        porta: espelho.porta(),
+        chave: espelho.chave().to_string(),
+        versao: 0,
+    };
+    espelho.atualizar(montar("Inicio"));
+    assert_eq!(celular.quadro()["tela"], "Inicio");
+    // Trocou a aba no editor.
+    espelho.atualizar(montar("Ajustes"));
+    assert_eq!(celular.quadro()["tela"], "Ajustes");
+
+    let quadro = celular.tocar(110.0, 282.0);
+    assert!(
+        textos(&quadro).contains(&"enviar_on_click só roda no app (F5)"),
+        "{quadro}"
+    );
+    let quadro = celular.tocar(110.0, 222.0);
+    assert_eq!(quadro["tela"], "Inicio", "Salvar volta: {quadro}");
+}

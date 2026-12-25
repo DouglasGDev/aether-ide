@@ -25,7 +25,7 @@ Fechar a janela do QR não desliga. Para desligar, use o botão **Desligar** nel
 
 ## O que só funciona no app (F5)
 
-O código Rust do `handlers.rs` não roda no celular, porque precisa ser compilado. Um botão que só chama uma função sua não faz nada no celular. Banco de dados e internet também ficam de fora. Para testar isso, use **F5**.
+O código Rust do `handlers.rs` não roda no celular, porque precisa ser compilado. Um botão que só chama uma função sua mostra no celular o aviso de que ela só roda no app. Banco de dados e internet também ficam de fora. Para testar isso, use **F5**.
 
 O espelho não é um APK. Gerar o app instalável para Android ainda está no plano.
 

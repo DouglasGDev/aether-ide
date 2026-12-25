@@ -35,8 +35,13 @@ pub(crate) fn quadro(probe: &Probe) -> Value {
         .iter()
         .zip(&cena.text_clips)
         .map(|(t, recorte)| {
+            // A prévia avisa "executou f", mas aqui o código do autor não rodou.
+            let texto = match t.text.strip_prefix("executou ") {
+                Some(funcao) if t.key == "status" => format!("{funcao} só roda no app (F5)"),
+                _ => t.text.clone(),
+            };
             json!({
-                "r": caixa(t.rect), "t": t.text, "tam": t.size, "peso": t.weight,
+                "r": caixa(t.rect), "t": texto, "tam": t.size, "peso": t.weight,
                 "f": t.color, "meio": t.center, "quebra": t.wrap, "topo": t.topo,
                 "c": recorte.map(caixa),
             })

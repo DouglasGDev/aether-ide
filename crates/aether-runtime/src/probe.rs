@@ -334,7 +334,8 @@ impl Probe {
     /// Vai para uma tela por fora do app, como quem troca de aba no editor.
     pub fn mostrar(&mut self, tela: &str) -> &mut Self {
         if self.router.atual() != tela {
-            self.app.nav = Some(NavAction::Goto(tela.to_string()));
+            // Empilha, para o **Voltar** da tela aberta assim ter para onde ir.
+            self.app.nav = Some(NavAction::Push(tela.to_string()));
             self.despachar(Vec::new());
         }
         self
