@@ -14,6 +14,10 @@ pub struct Ferramentas {
     pub(crate) android_jar: PathBuf,
     pub(crate) ndk_bin: PathBuf,
     pub(crate) keytool: PathBuf,
+    /// Compilam a atividade Java que vai dentro do APK.
+    pub(crate) javac: PathBuf,
+    pub(crate) java: PathBuf,
+    pub(crate) d8: PathBuf,
     /// `None` quando o único Java é o do `PATH`.
     pub(crate) java_home: Option<PathBuf>,
 }
@@ -130,10 +134,13 @@ impl Ferramentas {
                     .into(),
             );
         }
-        let keytool = java_home.as_ref().map_or_else(
-            || PathBuf::from(executavel("keytool")),
-            |home| home.join("bin").join(executavel("keytool")),
-        );
+        let do_java = |nome: &str| {
+            java_home.as_ref().map_or_else(
+                || PathBuf::from(executavel(nome)),
+                |home| home.join("bin").join(executavel(nome)),
+            )
+        };
+        let (keytool, javac, java) = (do_java("keytool"), do_java("javac"), do_java("java"));
         let ferramentas = Self {
             aapt: build.join(executavel("aapt")),
             aapt2: build.join(executavel("aapt2")),
@@ -143,6 +150,9 @@ impl Ferramentas {
             android_jar: plataforma.join("android.jar"),
             ndk_bin,
             keytool,
+            javac,
+            java,
+            d8: build.join("lib/d8.jar"),
             java_home,
         };
         for arquivo in [
@@ -151,6 +161,7 @@ impl Ferramentas {
             &ferramentas.zipalign,
             &ferramentas.apksigner,
             &ferramentas.android_jar,
+            &ferramentas.d8,
         ] {
             if !arquivo.is_file() {
                 return Err(format!("Falta no SDK: {}", arquivo.display()));

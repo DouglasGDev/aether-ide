@@ -14,6 +14,26 @@ const ANDROID_ALVO: u32 = 34;
 /// A chave de teste do Android: senha e apelido são convenção pública.
 const SENHA_DE_TESTE: &str = "android";
 const APELIDO_DE_TESTE: &str = "androiddebugkey";
+/// A atividade dos apps, com o que o Android só entrega a código Java. Vai dentro da IDE e é
+/// compilada junto com cada APK.
+const JAVA: [(&str, &str); 2] = [
+    (
+        "AetherActivity.java",
+        include_str!("../java/br/aether/runtime/AetherActivity.java"),
+    ),
+    (
+        "Arquivos.java",
+        include_str!("../java/br/aether/runtime/Arquivos.java"),
+    ),
+];
+/// As permissões que só entram no APK quando o código do app chama a função que precisa delas.
+const PERMISSOES: [(&str, &[&str]); 2] = [
+    (
+        "pedir_localizacao(",
+        &["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],
+    ),
+    ("vibrar(", &["VIBRATE"]),
+];
 /// A cor do ícone quando o app gerado não diz a do tema.
 const COR_PADRAO: [u8; 3] = [37, 99, 235];
 
@@ -109,16 +129,50 @@ fn xml(texto: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn manifesto(app: &App) -> String {
+/// O código Rust do app sem as linhas de comentário, para saber o que ele chama.
+fn codigo(pasta: &Path) -> String {
+    let mut junto = String::new();
+    let Ok(entradas) = std::fs::read_dir(pasta) else {
+        return junto;
+    };
+    for caminho in entradas.filter_map(Result::ok).map(|e| e.path()) {
+        if caminho.is_dir() {
+            junto.push_str(&codigo(&caminho));
+        } else if caminho.extension().is_some_and(|e| e == "rs")
+            && let Ok(fonte) = std::fs::read_to_string(&caminho)
+        {
+            for linha in fonte.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                junto.push_str(linha);
+                junto.push('\n');
+            }
+        }
+    }
+    junto
+}
+
+/// As permissões do Android que o app vai pedir, além da internet.
+fn permissoes(codigo: &str) -> Vec<&'static str> {
+    PERMISSOES
+        .iter()
+        .filter(|(chamada, _)| codigo.contains(chamada))
+        .flat_map(|(_, nomes)| nomes.iter().copied())
+        .collect()
+}
+
+fn manifesto(app: &App, permissoes: &[&str]) -> String {
+    let extras: String = permissoes
+        .iter()
+        .map(|nome| format!("\n  <uses-permission android:name=\"android.permission.{nome}\" />"))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{pacote}" android:versionCode="1" android:versionName="0.1.0">
   <uses-sdk android:minSdkVersion="{ANDROID_MINIMO}" android:targetSdkVersion="{ANDROID_ALVO}" />
-  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.INTERNET" />{extras}
   <application android:label="{rotulo}" android:icon="@mipmap/icone"
-      android:roundIcon="@mipmap/icone" android:hasCode="false" android:debuggable="true">
-    <activity android:name="android.app.NativeActivity" android:exported="true"
+      android:roundIcon="@mipmap/icone" android:hasCode="true" android:debuggable="true">
+    <activity android:name="br.aether.runtime.AetherActivity" android:exported="true"
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
         android:windowSoftInputMode="adjustPan">
@@ -128,6 +182,8 @@ fn manifesto(app: &App) -> String {
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <provider android:name="br.aether.runtime.Arquivos" android:authorities="{pacote}.arquivos"
+        android:exported="false" android:grantUriPermissions="true" />
   </application>
 </manifest>
 "#,
@@ -197,6 +253,44 @@ fn compilar(app: &App, f: &Ferramentas) -> Result<PathBuf, String> {
         .join(format!("lib{BIBLIOTECA}.so")))
 }
 
+/// Compila a atividade Java e a transforma no `classes.dex`, na raiz da montagem.
+fn compilar_java(montagem: &Path, f: &Ferramentas) -> Result<(), String> {
+    let pacote = montagem.join("java/br/aether/runtime");
+    let classes = montagem.join("classes");
+    std::fs::create_dir_all(&pacote).map_err(|e| e.to_string())?;
+    let mut javac = Command::new(&f.javac);
+    javac
+        .args(["-encoding", "utf-8", "--release", "11", "-d", "classes"])
+        .arg("-classpath")
+        .arg(&f.android_jar)
+        .current_dir(montagem);
+    for (arquivo, fonte) in JAVA {
+        std::fs::write(pacote.join(arquivo), fonte).map_err(|e| e.to_string())?;
+        javac.arg(format!("java/br/aether/runtime/{arquivo}"));
+    }
+    rodar(&mut javac, "O javac")?;
+    let mut compiladas = Vec::new();
+    let relativa = "br/aether/runtime";
+    for entrada in std::fs::read_dir(classes.join(relativa)).map_err(|e| e.to_string())? {
+        let nome = entrada.map_err(|e| e.to_string())?.file_name();
+        compiladas.push(format!("classes/{relativa}/{}", nome.to_string_lossy()));
+    }
+    // O d8 pelo jar, sem o `.bat`: ele herdaria um `JAVA_HOME` que pode apontar para o nada.
+    rodar(
+        Command::new(&f.java)
+            .arg("-cp")
+            .arg(&f.d8)
+            .args(["com.android.tools.r8.D8", "--release", "--min-api"])
+            .arg(ANDROID_MINIMO.to_string())
+            .arg("--lib")
+            .arg(&f.android_jar)
+            .args(["--output", "."])
+            .args(&compiladas)
+            .current_dir(montagem),
+        "O d8",
+    )
+}
+
 /// A chave de teste do usuário; o Android Studio cria a mesma na primeira vez.
 fn chave(f: &Ferramentas) -> Result<PathBuf, String> {
     let casa = std::env::var_os("USERPROFILE")
@@ -248,8 +342,19 @@ pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf
     std::fs::create_dir_all(montagem.join("lib").join(ABI)).map_err(|e| e.to_string())?;
     std::fs::copy(&biblioteca, montagem.join(&dentro))
         .map_err(|erro| format!("Não achei {}: {erro}", biblioteca.display()))?;
-    std::fs::write(montagem.join("AndroidManifest.xml"), manifesto(app))
-        .map_err(|e| e.to_string())?;
+    let permissoes = permissoes(&codigo(&app.pasta.join("src")));
+    if !permissoes.is_empty() {
+        diga(&format!(
+            "Permissões que o app usa: {}",
+            permissoes.join(", ")
+        ));
+    }
+    std::fs::write(
+        montagem.join("AndroidManifest.xml"),
+        manifesto(app, &permissoes),
+    )
+    .map_err(|e| e.to_string())?;
+    compilar_java(&montagem, f)?;
     icone.escrever(&montagem.join("res"))?;
     rodar(
         Command::new(&f.aapt2)
@@ -275,7 +380,7 @@ pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf
     // Caminho relativo: é ele que vira o caminho dentro do pacote.
     rodar(
         Command::new(&f.aapt)
-            .args(["add", "base.apk", &dentro])
+            .args(["add", "base.apk", &dentro, "classes.dex"])
             .current_dir(&montagem),
         "O aapt",
     )?;
@@ -399,6 +504,22 @@ mod tests {
     }
 
     #[test]
+    fn a_permissao_vem_do_que_o_codigo_chama() {
+        assert!(permissoes("app.message(\"oi\");").is_empty());
+        assert_eq!(
+            permissoes("app.pedir_localizacao(\"Onde\");\napp.vibrar(80);"),
+            ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "VIBRATE"]
+        );
+        let base = std::env::temp_dir().join(format!("aether-perm-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("telas")).unwrap();
+        std::fs::write(base.join("handlers.rs"), "// app.vibrar(1);\nfn a() {}\n").unwrap();
+        std::fs::write(base.join("telas/b.rs"), "app.pedir_localizacao(\"x\");\n").unwrap();
+        let lido = permissoes(&codigo(&base));
+        assert_eq!(lido, ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn o_manifesto_aponta_a_biblioteca_e_escapa_o_nome() {
         let app = App {
             pasta: PathBuf::new(),
@@ -408,7 +529,11 @@ mod tests {
             icone: None,
             cor: COR_PADRAO,
         };
-        let texto = manifesto(&app);
+        let texto = manifesto(&app, &["VIBRATE"]);
+        assert!(texto.contains("android:name=\"br.aether.runtime.AetherActivity\""));
+        assert!(texto.contains("android:authorities=\"br.aether.x.arquivos\""));
+        assert!(texto.contains("android.permission.VIBRATE"));
+        assert!(!texto.contains("LOCATION"), "só o que o app usa");
         assert!(texto.contains("android:value=\"aether_app\""));
         assert!(texto.contains("Pão &amp; &lt;Cia&gt;"));
         assert!(texto.contains("package=\"br.aether.x\""));
