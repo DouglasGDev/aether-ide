@@ -158,6 +158,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aether-espelho"
+version = "0.1.0"
+dependencies = [
+ "aether-core",
+ "aether-runtime",
+ "getrandom 0.3.4",
+ "serde_json",
+]
+
+[[package]]
 name = "aether-ide"
 version = "0.1.0"
 dependencies = [

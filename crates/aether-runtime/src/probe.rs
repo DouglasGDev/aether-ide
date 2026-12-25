@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use aether_core::Color;
 
-use crate::app::{App, ScreenFn, seed_state};
+use crate::app::{App, NavAction, ScreenFn, seed_state};
 use crate::data::Dataset;
 use crate::interact::{self, Fired, Interaction};
 use crate::layout::{RectF, flatten, parents_of};
-use crate::router::Router;
+use crate::router::{Router, mesclar_estado};
 use crate::scene::{Scene, TextSpec};
 use crate::style::StyleContext;
 use crate::widget::{Widget, WidgetKind};
@@ -53,6 +53,15 @@ fn achatados(root: &Widget) -> Vec<&Widget> {
 fn retangulos(root: &Widget, area: RectF, scrolls: &[(usize, f32)]) -> Vec<RectF> {
     let (ancorado, pais) = crate::layout::resolve_na_janela(root, area);
     crate::layout::apply_scroll(&ancorado, &pais, scrolls)
+}
+
+/// Um campo de texto à vista — onde o celular abre o teclado.
+#[derive(Debug, Clone)]
+pub struct Campo {
+    pub nome: String,
+    pub rect: RectF,
+    pub texto: String,
+    pub varias_linhas: bool,
 }
 
 /// O app aberto em modo teste.
@@ -248,6 +257,119 @@ impl Probe {
     }
 
     /// O mesmo caminho do `Runner`: handler, refresh das ligações e navegação.
+    // ---------- Quem dirige o app de fora, por ponto: o espelho no celular ----------
+
+    /// O dedo encostou.
+    pub fn baixo(&mut self, ponto: (f32, f32)) -> &mut Self {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ponto);
+        self.despachar(fired);
+        self.pressionar_em(ponto)
+    }
+
+    /// O dedo andou sem levantar.
+    pub fn mover(&mut self, ponto: (f32, f32)) -> &mut Self {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let fired = interact::pointer_move(&mut self.inter, &flat, &rects, &mut self.app, ponto);
+        self.despachar(fired);
+        self
+    }
+
+    /// O dedo saiu.
+    pub fn cima(&mut self, ponto: (f32, f32)) -> &mut Self {
+        self.soltar_em(ponto);
+        // Sem mouse não há o que continuar "por cima" depois do toque.
+        self.inter.hovered = None;
+        self
+    }
+
+    /// `true` enquanto o toque em curso arrasta um controle — aí o gesto não rola a tela.
+    pub fn arrastando_controle(&self) -> bool {
+        self.inter.slider_drag.is_some()
+    }
+
+    /// Largura e altura em que a tela é desenhada.
+    pub fn tamanho(&self) -> (f32, f32) {
+        (self.area.width, self.area.height)
+    }
+
+    /// Os campos de texto que estão à vista e aceitam digitação.
+    pub fn campos(&self) -> Vec<Campo> {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let mostra = interact::na_tela(&flat, &self.app);
+        flat.iter()
+            .enumerate()
+            .filter(|(index, widget)| {
+                matches!(widget.kind, WidgetKind::TextInput | WidgetKind::Memo)
+                    && mostra[*index]
+                    && widget.props.enabled
+            })
+            .map(|(index, widget)| Campo {
+                nome: widget.name.clone(),
+                rect: rects[index],
+                texto: self.app.text(&widget.name).unwrap_or_default().to_string(),
+                varias_linhas: widget.kind == WidgetKind::Memo,
+            })
+            .collect()
+    }
+
+    /// Troca o texto inteiro de um campo, como o teclado do celular entrega.
+    pub fn preencher(&mut self, widget: &str, texto: &str) -> &mut Self {
+        let flat = achatados(&self.root);
+        let Some(indice) = flat.iter().position(|w| w.name == widget) else {
+            return self;
+        };
+        let atual = self.app.text(widget).map_or(0, str::len);
+        self.inter.focused = Some(indice);
+        self.inter.selection = Some((0, atual));
+        self.inter.caret = 0;
+        let fired =
+            interact::type_text(&mut self.app, flat[indice], &mut self.inter, indice, texto);
+        self.despachar(fired);
+        self
+    }
+
+    /// Vai para uma tela por fora do app, como quem troca de aba no editor.
+    pub fn mostrar(&mut self, tela: &str) -> &mut Self {
+        if self.router.atual() != tela {
+            self.app.nav = Some(NavAction::Goto(tela.to_string()));
+            self.despachar(Vec::new());
+        }
+        self
+    }
+
+    /// Recarregamento sem perder o lugar: volta à tela e ao histórico em que `anterior`
+    /// estava e devolve o que foi digitado ou marcado. O que o desenho mudou vale o
+    /// desenho.
+    pub fn retomar(&mut self, anterior: &Probe) -> &mut Self {
+        let mut caminho = anterior.router.historico().to_vec();
+        caminho.push(anterior.router.atual().to_string());
+        for (casa, tela) in caminho.into_iter().enumerate() {
+            self.app.nav = Some(if casa == 0 {
+                NavAction::Goto(tela)
+            } else {
+                NavAction::Push(tela)
+            });
+            self.despachar(Vec::new());
+        }
+        self.app.message = None;
+        self.router.herdar(&anterior.router);
+        if self.router.atual() != anterior.router.atual() {
+            return self;
+        }
+        let (mut antes, mut agora) = (HashMap::new(), HashMap::new());
+        seed_state(&anterior.root, &mut antes);
+        seed_state(&self.root, &mut agora);
+        self.app.state = mesclar_estado(&antes, agora, &anterior.app.state);
+        if achatados(&self.root).len() == achatados(&anterior.root).len() {
+            self.inter.scrolls = anterior.inter.scrolls.clone();
+        }
+        self
+    }
+
     fn despachar(&mut self, fired: Vec<Fired>) {
         let flat = achatados(&self.root);
         for ev in fired {

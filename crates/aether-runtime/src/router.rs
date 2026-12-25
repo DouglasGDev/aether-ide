@@ -16,6 +16,22 @@ use crate::widget::Widget;
 /// função normais e o [`Router::novo`] os embrulha aqui.
 pub type TelaFn = Rc<dyn Fn() -> (Widget, StyleContext)>;
 
+/// Junta o desenho novo com o que o usuário fez no antigo: onde o desenho não mudou o
+/// valor, vale o do usuário.
+pub(crate) fn mesclar_estado(
+    antes: &HashMap<String, ComponentState>,
+    agora: HashMap<String, ComponentState>,
+    usado: &HashMap<String, ComponentState>,
+) -> HashMap<String, ComponentState> {
+    agora
+        .into_iter()
+        .map(|(nome, novo)| match usado.get(&nome) {
+            Some(valor) if antes.get(&nome) == Some(&novo) => (nome, valor.clone()),
+            _ => (nome, novo),
+        })
+        .collect()
+}
+
 /// O mapa de telas do projeto com a tela aberta e o histórico para trás.
 #[derive(Default, Clone)]
 pub struct Router {
@@ -63,6 +79,28 @@ impl Router {
             stack: Vec::new(),
             states: HashMap::new(),
         }
+    }
+
+    /// Traz o que foi feito nas telas que `anterior` guardou — recarregar o desenho não
+    /// apaga o formulário preenchido na tela de trás.
+    pub(crate) fn herdar(&mut self, anterior: &Router) {
+        for (tela, usado) in &anterior.states {
+            let (Some(antes), Some(agora)) = (anterior.padrao(tela), self.padrao(tela)) else {
+                continue;
+            };
+            self.states
+                .insert(tela.clone(), mesclar_estado(&antes, agora, usado));
+        }
+    }
+
+    /// O estado com que a tela nasce.
+    fn padrao(&self, nome: &str) -> Option<HashMap<String, ComponentState>> {
+        let (_, build) = self.screens.iter().find(|(tela, _)| tela == nome)?;
+        let (mut root, context) = build();
+        context.resolve(&mut root);
+        let mut state = HashMap::new();
+        seed_state(&root, &mut state);
+        Some(state)
     }
 
     pub fn atual(&self) -> &str {

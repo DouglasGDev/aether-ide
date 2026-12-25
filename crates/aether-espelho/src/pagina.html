@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Aether no celular</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #101216; }
+  body { font-family: system-ui, sans-serif; overscroll-behavior: none; }
+  #palco { position: absolute; transform-origin: 0 0; touch-action: none; }
+  canvas { display: block; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #palco input, #palco textarea {
+    position: absolute; border: 0; margin: 0; padding: 0; background: transparent;
+    color: transparent; caret-color: #6b7cff; font-size: 16px; outline: none; resize: none;
+  }
+  #aviso {
+    position: fixed; left: 12px; right: 12px; bottom: 16px; padding: 12px 14px; border-radius: 10px;
+    background: #2b2f38; color: #fff; font-size: 14px; text-align: center; display: none;
+  }
+</style>
+</head>
+<body>
+<div id="palco"><canvas id="tela"></canvas></div>
+<div id="aviso"></div>
+<script>
+const chave = new URLSearchParams(location.search).get('k') || '';
+const palco = document.getElementById('palco');
+const tela = document.getElementById('tela');
+const ctx = tela.getContext('2d');
+let versao = 0, quadro = null, escala = 1;
+
+const aviso = texto => {
+  const caixa = document.getElementById('aviso');
+  caixa.textContent = texto || '';
+  caixa.style.display = texto ? 'block' : 'none';
+};
+const cor = c => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${c[3]})`;
+
+function caminho(x, y, l, a, raio) {
+  const r = Math.max(0, Math.min(raio, l / 2, a / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + l, y, x + l, y + a, r);
+  ctx.arcTo(x + l, y + a, x, y + a, r);
+  ctx.arcTo(x, y + a, x, y, r);
+  ctx.arcTo(x, y, x + l, y, r);
+  ctx.closePath();
+}
+
+function recortar(c) {
+  if (!c) return;
+  ctx.beginPath();
+  ctx.rect(c[0], c[1], c[2], c[3]);
+  ctx.clip();
+}
+
+function forma(q, folga) {
+  const [x, y, l, a] = q.r;
+  if (q.forma === 1) {
+    ctx.beginPath();
+    ctx.arc(x + l / 2, y + a / 2, Math.max(0, Math.min(l, a) / 2 - folga), 0, Math.PI * 2);
+  } else if (q.forma === 2 || q.forma === 3) {
+    const base = q.forma === 2 ? y : y + a, ponta = q.forma === 2 ? y + a : y;
+    ctx.beginPath();
+    ctx.moveTo(x, base);
+    ctx.lineTo(x + l, base);
+    ctx.lineTo(x + l / 2, ponta);
+    ctx.closePath();
+  } else {
+    caminho(x + folga, y + folga, l - 2 * folga, a - 2 * folga, q.raio - folga);
+  }
+}
+
+function pintarQuadro(q, densidade) {
+  ctx.save();
+  recortar(q.c);
+  forma(q, 0);
+  if (q.s[3] > 0) {
+    const fator = escala * densidade;
+    ctx.shadowColor = `rgba(0,0,0,${q.s[3]})`;
+    ctx.shadowOffsetX = q.s[0] * fator;
+    ctx.shadowOffsetY = q.s[1] * fator;
+    ctx.shadowBlur = q.s[2] * fator;
+  }
+  if (q.f[3] > 0) {
+    ctx.fillStyle = cor(q.f);
+    ctx.fill();
+  }
+  ctx.shadowColor = 'transparent';
+  if (q.bw > 0 && q.b[3] > 0) {
+    forma(q, q.bw / 2);
+    ctx.lineWidth = q.bw;
+    ctx.strokeStyle = cor(q.b);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function quebrar(texto, largura) {
+  const linhas = [];
+  for (const paragrafo of texto.split('\n')) {
+    let linha = '';
+    for (const palavra of paragrafo.split(' ')) {
+      const junta = linha ? linha + ' ' + palavra : palavra;
+      if (linha && ctx.measureText(junta).width > largura) {
+        linhas.push(linha);
+        linha = palavra;
+      } else {
+        linha = junta;
+      }
+    }
+    linhas.push(linha);
+  }
+  return linhas;
+}
+
+function pintarTexto(t) {
+  if (!t.t) return;
+  const [x, y, l, a] = t.r;
+  ctx.save();
+  recortar(t.c);
+  recortar(t.r);
+  ctx.font = `${t.peso} ${t.tam}px "Open Sans", "Segoe UI", system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = cor(t.f);
+  const linhas = t.quebra ? quebrar(t.t, l) : t.t.split('\n');
+  const passo = t.tam * 1.35;
+  const topo = t.topo || (t.quebra && linhas.length > 1) ? y : y + (a - passo) / 2;
+  const primeira = ctx.measureText(linhas[0]).width;
+  const esquerda = t.meio ? x + Math.max(0, (l - primeira) / 2) : x;
+  linhas.forEach((linha, i) => ctx.fillText(linha, esquerda, topo + i * passo + passo / 2));
+  ctx.restore();
+}
+
+function desenhar() {
+  if (!quadro || !quadro.larg) return;
+  const densidade = window.devicePixelRatio || 1;
+  const vista = window.visualViewport;
+  const largura = vista ? vista.width : innerWidth;
+  // A altura da janela inteira: o teclado aberto não pode encolher o app.
+  escala = Math.min(largura / quadro.larg, innerHeight / quadro.alt);
+  const l = quadro.larg * escala, a = quadro.alt * escala;
+  palco.style.left = `${(largura - l) / 2}px`;
+  palco.style.top = `${Math.max(0, (innerHeight - a) / 2)}px`;
+  tela.style.width = `${l}px`;
+  tela.style.height = `${a}px`;
+  tela.width = Math.round(l * densidade);
+  tela.height = Math.round(a * densidade);
+  ctx.setTransform(escala * densidade, 0, 0, escala * densidade, 0, 0);
+  ctx.clearRect(0, 0, quadro.larg, quadro.alt);
+  quadro.quads.forEach(q => pintarQuadro(q, densidade));
+  quadro.textos.forEach(pintarTexto);
+  ajustarCampos();
+}
+
+// Campos de verdade por cima dos desenhados: é o que abre o teclado do celular.
+const campos = new Map();
+function ajustarCampos() {
+  const vivos = new Set();
+  for (const campo of quadro.campos) {
+    vivos.add(campo.nome);
+    let el = campos.get(campo.nome);
+    if (!el) {
+      el = document.createElement(campo.varias ? 'textarea' : 'input');
+      el.autocomplete = 'off';
+      el.setAttribute('aria-label', campo.nome);
+      el.addEventListener('input', () => enviar({ tipo: 'texto', campo: campo.nome, valor: el.value }));
+      el.addEventListener('focus', () => {
+        const [x, y, l, a] = el.dataset.r.split(',').map(Number);
+        enviar({ tipo: 'baixo', x: x + l / 2, y: y + a / 2 });
+        enviar({ tipo: 'cima', x: x + l / 2, y: y + a / 2 });
+      });
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && el.tagName === 'INPUT') {
+          enviar({ tipo: 'enter' });
+          el.blur();
+        }
+      });
+      palco.appendChild(el);
+      campos.set(campo.nome, el);
+    }
+    const [x, y, l, a] = campo.r;
+    el.dataset.r = campo.r.join(',');
+    Object.assign(el.style, {
+      left: `${x * escala}px`, top: `${y * escala}px`,
+      width: `${l * escala}px`, height: `${a * escala}px`,
+    });
+    if (document.activeElement !== el) el.value = campo.texto;
+  }
+  for (const [nome, el] of campos) {
+    if (!vivos.has(nome)) { el.remove(); campos.delete(nome); }
+  }
+}
+
+function aplicar(novo) {
+  if (!novo || novo.v === undefined || novo.v === versao) return;
+  versao = novo.v;
+  quadro = novo;
+  desenhar();
+}
+
+// Os gestos saem em fila: a ordem importa.
+let fila = Promise.resolve();
+function enviar(gesto) {
+  fila = fila.then(() => fetch(`/evento?k=${chave}`, { method: 'POST', body: JSON.stringify(gesto) })
+    .then(r => r.json()).then(aplicar).catch(() => {}));
+  return fila;
+}
+
+let apertado = false, andando = null;
+const ponto = e => {
+  const caixa = tela.getBoundingClientRect();
+  return { x: (e.clientX - caixa.left) / escala, y: (e.clientY - caixa.top) / escala };
+};
+tela.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (document.activeElement) document.activeElement.blur();
+  apertado = true;
+  tela.setPointerCapture(e.pointerId);
+  enviar({ tipo: 'baixo', ...ponto(e) });
+});
+tela.addEventListener('pointermove', e => {
+  if (!apertado) return;
+  // Só o ponto mais novo interessa enquanto o anterior viaja.
+  const novo = andando === null;
+  andando = ponto(e);
+  if (novo) {
+    fila = fila.then(() => {
+      const p = andando;
+      andando = null;
+      if (!p) return;
+      return fetch(`/evento?k=${chave}`, { method: 'POST', body: JSON.stringify({ tipo: 'mover', ...p }) })
+        .then(r => r.json()).then(aplicar).catch(() => {});
+    });
+  }
+});
+const soltar = e => {
+  if (!apertado) return;
+  apertado = false;
+  enviar({ tipo: 'cima', ...ponto(e) });
+};
+tela.addEventListener('pointerup', soltar);
+tela.addEventListener('pointercancel', soltar);
+addEventListener('resize', desenhar);
+
+const espera = ms => new Promise(ok => setTimeout(ok, ms));
+async function escutar() {
+  for (;;) {
+    try {
+      const r = await fetch(`/quadro?k=${chave}&v=${versao}`, { cache: 'no-store' });
+      if (r.status === 403) {
+        aviso('Este endereço não vale mais. Leia o QR code da IDE de novo.');
+        return;
+      }
+      aplicar(await r.json());
+      aviso(null);
+    } catch (e) {
+      aviso('Sem conexão com a IDE. Tentando de novo…');
+      versao = 0;
+      await espera(1500);
+    }
+  }
+}
+escutar();
+</script>
+</body>
+</html>

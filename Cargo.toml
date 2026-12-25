@@ -9,6 +9,7 @@ members = [
     "crates/aether-widgets",
     "crates/aether-data",
     "crates/aether-ide",
+    "crates/aether-espelho",
 ]
 
 [workspace.package]
