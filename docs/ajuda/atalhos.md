@@ -15,6 +15,7 @@
 - **Delete**: remover o que está selecionado
 - **Setas**: mover. **Shift+setas**: mudar o tamanho. **Ctrl+setas**: de 1 em 1 ponto
 - **Ctrl+Shift+F** e **Ctrl+Shift+B**: trazer para a frente e mandar para trás
+- **Ctrl+Tab** e **Ctrl+Shift+Tab**, no app: próxima aba e aba anterior
 
 ## Erros comuns do compilador
 

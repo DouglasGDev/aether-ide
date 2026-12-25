@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use aether_core::{
-    AccessibleRole, AddComponentCommand, BoxF, ChangePropertyCommand, Command, CommandHistory,
-    ComponentId, ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension,
-    MoveComponentCommand, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
-    nomes_acessiveis, ordem_de_tab, papel_acessivel, papel_da_plataforma,
+    AccessibleRole, AddComponentCommand, BoxF, ChangePropertyCommand, CommandHistory, ComponentId,
+    ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension,
+    MoveComponentCommand, PropertyValue, RemoveComponentCommand, ResolvedStyle, StyleResolver,
+    UpdateComponentCommand, nomes_acessiveis, ordem_de_tab, papel_acessivel, papel_da_plataforma,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -180,6 +180,8 @@ pub struct DesignerCanvas {
     grip: Option<(Pos2, Vec2)>,
     /// Arrasto em curso numa folha da tira — a soltura troca a ordem das folhas do controle.
     aba_arrastada: Option<AbaArrastada>,
+    /// O controle de abas sob o último clique direito: é dele o menu que está aberto.
+    menu_das_abas: Option<ComponentId>,
     /// Componente atingido por duplo clique — o IDE abre o handler, como no Delphi.
     pub pending_open_code: Option<ComponentId>,
 }
@@ -192,6 +194,7 @@ impl Default for DesignerCanvas {
             previa: None,
             grip: None,
             aba_arrastada: None,
+            menu_das_abas: None,
             pending_open_code: None,
         }
     }
@@ -706,23 +709,16 @@ impl DesignerCanvas {
             if let (Some(de), Some(para)) = (de, para)
                 && de != para
             {
-                let aberta = aba_do_desenho(node) == Some(de);
-                let mut partes: Vec<Box<dyn Command>> = vec![Box::new(MoveComponentCommand::new(
-                    aba.folha,
-                    Some(aba.casa),
-                    para,
-                ))];
-                if aberta {
-                    // A folha da frente é contada por casa: sem mover o `selected` junto, o arrasto
-                    // trocaria também a página que estava aberta.
-                    partes.push(Box::new(ChangePropertyCommand::new(
-                        aba.casa,
-                        "selected".into(),
-                        PropertyValue::Number(para as f64),
-                    )));
-                }
+                // O comando acompanha a folha aberta: o arrasto muda a ordem, não o que se vê.
                 history.execute(
-                    Box::new(CompositeCommand::new("Reordenar aba", partes)),
+                    Box::new(CompositeCommand::new(
+                        "Reordenar aba",
+                        vec![Box::new(MoveComponentCommand::new(
+                            aba.folha,
+                            Some(aba.casa),
+                            para,
+                        ))],
+                    )),
                     doc,
                 );
             }
@@ -733,8 +729,145 @@ impl DesignerCanvas {
         {
             history.execute(Box::new(UpdateComponentCommand::new(gesture.preview)), doc);
         }
+        self.menu_de_abas(&response, pointer, &placed, previa, doc, selection, history);
         publicar_prancheta(ui, doc, &placed, form);
     }
+
+    /// O clique direito numa página de abas, como o do `TPageControl`: na tira ou dentro dela.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_de_abas(
+        &mut self,
+        response: &egui::Response,
+        pointer: Option<Pos2>,
+        placed: &[PlacedNode],
+        previa: bool,
+        doc: &mut DesignDocument,
+        selection: &mut Selection,
+        history: &mut CommandHistory,
+    ) {
+        if response.secondary_clicked() {
+            self.menu_das_abas = pointer
+                .filter(|_| !previa)
+                .and_then(|pos| hit_test(placed, pos))
+                .and_then(|item| controle_de_abas_de(&doc.root, item.id));
+        }
+        let Some(controle) = self.menu_das_abas else {
+            return;
+        };
+        let folhas = doc.root.find(controle).map_or(0, |n| n.children.len());
+        let (mut nova, mut excluir) = (false, false);
+        response.context_menu(|ui| {
+            nova = ui.button("Nova aba").clicked();
+            excluir = ui
+                .add_enabled(folhas > 1, egui::Button::new("Excluir esta aba"))
+                .clicked();
+            if nova || excluir {
+                ui.close_menu();
+            }
+        });
+        if nova {
+            acrescentar_folha(doc, selection, history, controle);
+        } else if excluir {
+            excluir_folha_da_frente(doc, selection, history, controle);
+        }
+    }
+}
+
+/// O controle de abas que é `id` ou o contém; aninhados, vence o de dentro.
+fn controle_de_abas_de(no: &ComponentNode, id: ComponentId) -> Option<ComponentId> {
+    no.find(id)?;
+    no.children
+        .iter()
+        .find_map(|filho| controle_de_abas_de(filho, id))
+        .or_else(|| no.component_type.is_page_control().then_some(no.id))
+}
+
+/// Uma folha nova no fim da tira, já na frente: legenda numerada e a caixa das outras folhas.
+fn acrescentar_folha(
+    doc: &mut DesignDocument,
+    selection: &mut Selection,
+    history: &mut CommandHistory,
+    controle: ComponentId,
+) {
+    let Some(no) = doc.root.find(controle) else {
+        return;
+    };
+    let Some(def) = all_widget_defs()
+        .into_iter()
+        .find(|d| d.component_type == ComponentType::TabPage)
+    else {
+        return;
+    };
+    let casa = no.children.len();
+    let mut folha = def.create_node();
+    let mut numero = casa + 1;
+    while no
+        .children
+        .iter()
+        .any(|outra| property_text(outra, "caption") == format!("Aba {numero}"))
+    {
+        numero += 1;
+    }
+    folha
+        .properties
+        .set("caption", PropertyValue::String(format!("Aba {numero}")));
+    folha.name = Some(format!("TabPage_{}", folha.id.0));
+    if let Some(vizinha) = no.children.first() {
+        folha.layout = vizinha.layout.clone();
+    } else {
+        let px = |medida: &Dimension, padrao: f32| match medida {
+            Dimension::Px(v) => *v,
+            _ => padrao,
+        };
+        let (dy, largura, altura) = aether_core::caixa_da_pagina(
+            px(&no.layout.width, 260.0),
+            px(&no.layout.height, 180.0),
+            1.0,
+            1.0,
+        );
+        folha.layout.x = 1.0;
+        folha.layout.y = dy;
+        folha.layout.width = Dimension::Px(largura);
+        folha.layout.height = Dimension::Px(altura);
+    }
+    let id = folha.id;
+    history.execute(
+        Box::new(CompositeCommand::new(
+            "Nova aba",
+            vec![
+                Box::new(AddComponentCommand::new(Some(controle), folha, casa)),
+                Box::new(ChangePropertyCommand::new(
+                    controle,
+                    "selected".into(),
+                    PropertyValue::Number(casa as f64),
+                )),
+            ],
+        )),
+        doc,
+    );
+    selection.select(id);
+}
+
+/// Tira a folha que está à vista, com o que há dentro. A última fica: sem folha, o controle não
+/// teria onde receber nada de volta pela prancheta.
+fn excluir_folha_da_frente(
+    doc: &mut DesignDocument,
+    selection: &mut Selection,
+    history: &mut CommandHistory,
+    controle: ComponentId,
+) {
+    let Some(no) = doc.root.find(controle) else {
+        return;
+    };
+    if no.children.len() < 2 {
+        return;
+    }
+    let Some(folha) = aba_do_desenho(no).and_then(|casa| no.children.get(casa)) else {
+        return;
+    };
+    let folha = folha.id;
+    history.execute(Box::new(RemoveComponentCommand::new(folha)), doc);
+    selection.select(controle);
 }
 
 /// A prancheta na árvore de acessibilidade do IDE: um leitor de tela percorre os componentes
@@ -1019,6 +1152,11 @@ fn insert_at(
     let Some(parent) = drop_parent(doc, placed, pointer, component_type) else {
         return;
     };
+    // A folha não tem lugar próprio: quem manda na caixa dela é o controle.
+    if component_type.is_tab_page() {
+        acrescentar_folha(doc, selection, history, parent.id);
+        return;
+    }
     let Some(def) = all_widget_defs()
         .into_iter()
         .find(|d| &d.component_type == component_type)
@@ -2103,6 +2241,8 @@ mod tests {
         /// antes dos dois apertos — o `is_double` do egui exige contagem exatamente dois, e sem o
         /// salto o aperto anterior conta junto e a sequência vira tripla.
         tempo: f64,
+        /// O que o último quadro pintou — é onde um teste acha o botão de um menu aberto.
+        pintado: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Prancheta {
@@ -2118,6 +2258,7 @@ mod tests {
                 pedidas: Rc::new(RefCell::new(Vec::new())),
                 rects: RefCell::new(HashMap::new()),
                 tempo: 10.0,
+                pintado: Vec::new(),
             }
         }
 
@@ -2141,6 +2282,7 @@ mod tests {
                 pedidas,
                 rects,
                 tempo: _,
+                pintado,
             } = self;
             let tela = {
                 let pedidas = pedidas.clone();
@@ -2149,7 +2291,7 @@ mod tests {
                     rects.borrow().clone()
                 }
             };
-            let _ = ctx.run(input, |ctx| {
+            let saida = ctx.run(input, |ctx| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
@@ -2163,6 +2305,43 @@ mod tests {
                         );
                     });
             });
+            *pintado = saida.shapes;
+        }
+
+        /// O centro do texto pintado no último quadro.
+        fn onde_esta(&self, texto: &str) -> Option<Pos2> {
+            fn procura(forma: &egui::Shape, texto: &str) -> Option<Pos2> {
+                match forma {
+                    egui::Shape::Text(t) if t.galley.text() == texto => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    egui::Shape::Vec(formas) => formas.iter().find_map(|f| procura(f, texto)),
+                    _ => None,
+                }
+            }
+            self.pintado.iter().find_map(|c| procura(&c.shape, texto))
+        }
+
+        /// Clique direito em `em` e, no menu que abrir, clique em `item`.
+        fn pelo_menu(&mut self, em: Pos2, item: &str) {
+            let direito = |pressed| egui::Event::PointerButton {
+                pos: em,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.quadro([mover(em)]);
+            self.quadro([direito(true)]);
+            self.quadro([direito(false)]);
+            self.quadro([]);
+            self.quadro([]);
+            let alvo = self
+                .onde_esta(item)
+                .unwrap_or_else(|| panic!("o menu não mostrou «{item}»"));
+            self.quadro([mover(alvo)]);
+            self.quadro([aperta(alvo)]);
+            self.quadro([solta(alvo)]);
+            self.quadro([]);
         }
 
         /// Põe a tela em prévia 424 × 704 arrastando a alça do canto (+64, +64) a partir dela.
@@ -2448,6 +2627,45 @@ mod tests {
             .children
             .push(folha);
         id
+    }
+
+    #[test]
+    fn o_clique_direito_cria_e_exclui_abas_numeradas() {
+        let (doc, casa, abas, _) = doc_abas(0);
+        let mut p = Prancheta::nova();
+        p.doc = doc;
+        p.quadro([]);
+        // Clicar no vazio da página seleciona a folha: é por ali que o inspetor muda o título.
+        const VAZIO: Pos2 = Pos2::new(600.0, 220.0);
+        p.quadro([mover(VAZIO)]);
+        p.quadro([aperta(VAZIO)]);
+        p.quadro([solta(VAZIO)]);
+        assert_eq!(p.selection.ids(), [abas[0]]);
+        p.pelo_menu(TIRA_1, "Nova aba");
+        let controle = p.doc.root.find(casa).unwrap();
+        assert_eq!(controle.children.len(), 3);
+        let nova = &controle.children[2];
+        assert_eq!(property_text(nova, "caption"), "Aba 3");
+        assert_eq!(
+            nova.layout, controle.children[0].layout,
+            "na caixa da página"
+        );
+        assert_eq!(
+            aba_do_desenho(controle),
+            Some(2),
+            "a nova vem para a frente"
+        );
+        // De dentro da página o menu é o mesmo, e tira a folha que está à vista.
+        p.quadro([]);
+        p.pelo_menu(CORPO, "Excluir esta aba");
+        let controle = p.doc.root.find(casa).unwrap();
+        let restantes: Vec<ComponentId> = controle.children.iter().map(|f| f.id).collect();
+        assert_eq!(restantes, abas);
+        p.history.undo(&mut p.doc);
+        p.history.undo(&mut p.doc);
+        let controle = p.doc.root.find(casa).unwrap();
+        assert_eq!(controle.children.len(), 2);
+        assert_eq!(aba_do_desenho(controle), Some(0));
     }
 
     /// A ordem das folhas gravada no arquivo.
