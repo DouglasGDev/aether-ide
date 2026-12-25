@@ -336,9 +336,19 @@ fn write_properties(node: &ComponentNode, inner: &str, out: &mut String) {
     if let Some(position) = number(node, "position") {
         out.push_str(&format!("{inner}.value({position})\n"));
     }
-    if let Some(selected) = number(node, "selected") {
+    // `Widget::selected` recebe casa de lista, não grandeza: o número do desenho sai daqui como
+    // inteiro, porque `selected(0.0)` é código que não compila. Casa negativa ou quebrada de um
+    // arquivo escrito à mão é a primeira.
+    if let Some(selected) = casa(node, "selected") {
         out.push_str(&format!("{inner}.selected({selected})\n"));
     }
+}
+
+fn casa(node: &ComponentNode, chave: &str) -> Option<usize> {
+    node.properties.get(chave).and_then(|value| match value {
+        PropertyValue::Number(n) => Some(n.max(0.0) as usize),
+        _ => None,
+    })
 }
 
 fn number(node: &ComponentNode, key: &str) -> Option<String> {
@@ -660,6 +670,8 @@ fn constructor(kind: &ComponentType) -> &'static str {
         ComponentType::ProgressBar => "progress_bar",
         ComponentType::Slider => "slider",
         ComponentType::Switch => "switch",
+        ComponentType::PageControl => "page_control",
+        ComponentType::TabPage => "tab_page",
     }
 }
 
@@ -2302,6 +2314,43 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(first.contains(".rect(20.0, 100.0, 180.0, 44.0)"));
         assert!(first.contains(".text_value(\"oi\")"));
         assert!(first.contains(".on_change(crate::handlers::campo_2_on_change)"));
+    }
+
+    /// A página de abas tem de chegar ao app gerada como árvore: o controle com as abas dentro,
+    /// a legenda de cada aba e a casa da página da frente. Um `.selected(0.0)` aqui é o projeto
+    /// gerado não compilando, e uma aba solta é a tira sem nada para virar.
+    #[test]
+    fn a_pagina_de_abas_vira_arvore_no_codigo_gerado() {
+        let mut doc = DesignDocument::new("Tela");
+        let mut pagina = ComponentNode::new(ComponentType::PageControl).with_name("Painel");
+        pagina
+            .properties
+            .set("selected", PropertyValue::Number(1.0));
+        for (nome, legenda) in [("Aba1", "Cartão"), ("Aba2", "Notas")] {
+            let mut aba = ComponentNode::new(ComponentType::TabPage).with_name(nome);
+            aba.properties
+                .set("caption", PropertyValue::String(legenda.into()));
+            let mut dentro = ComponentNode::new(ComponentType::Button).with_name("Ok");
+            dentro
+                .properties
+                .set("label", PropertyValue::String("Ok".into()));
+            aba = aba.with_child(dentro);
+            pagina.children.push(aba);
+        }
+        doc.root.children.push(pagina);
+        let ui = ui_source(&doc);
+        assert!(ui.contains("Widget::page_control(\"Painel\")"), "{ui}");
+        assert_eq!(ui.matches("Widget::tab_page").count(), 2);
+        assert!(ui.contains("Widget::tab_page(\"Aba1\")"));
+        assert!(ui.contains(".caption(\"Cartão\")"));
+        assert!(ui.contains(".caption(\"Notas\")"));
+        assert!(
+            ui.contains(".selected(1)"),
+            "casa de aba tem de ser inteira"
+        );
+        assert!(!ui.contains("selected(1.0)"));
+        // A aba dentro do controle, não ao lado dele: é a árvore que o runtime recebe.
+        assert!(ui.find("Widget::page_control").unwrap() < ui.find("Widget::tab_page").unwrap());
     }
 
     #[test]
