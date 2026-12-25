@@ -881,6 +881,28 @@ fn draw_flex(ui: &mut Ui, node: &mut ComponentNode, changed: &mut bool, commit: 
                 )
                 .labelled_by(rotulo_espaco.id);
             record_edit(&resposta, changed, commit);
+            let rotulo_padding = field_label(ui, "Padding");
+            let bordas = &mut node.layout.padding;
+            for (letra, lado) in [
+                ("c", &mut bordas.top),
+                ("b", &mut bordas.bottom),
+                ("d", &mut bordas.right),
+                ("e", &mut bordas.left),
+            ] {
+                let resposta = ui.add(
+                    egui::DragValue::new(lado)
+                        .range(0.0..=200.0)
+                        .speed(0.5)
+                        .prefix(letra),
+                );
+                record_edit(&resposta, changed, commit);
+            }
+            rotulo_padding.on_hover_text(
+                "O ar dentro do container, em px de cada lado: c cima, b baixo, d direita, \
+                 e esquerda. Empurra os filhos para longe da borda e é o mesmo padding que o app \
+                 em execução usa. Não confunda com a Margem de cima, que é o espaço do componente \
+                 dentro do pai dele.",
+            );
         });
     })
     .response
@@ -2232,6 +2254,21 @@ mod tests {
         (doc, id)
     }
 
+    /// Uma caixa flex dentro de outra caixa flex: quem está no meio tem Margem (da mãe, que
+    /// distribui) e Padding (da própria, que também distribui). É o desenho que obriga a escolha
+    /// do campo a ser provada, e não presumida.
+    fn caixa_no_meio() -> (DesignDocument, ComponentId) {
+        let neto = ComponentNode::new(ComponentType::Button).with_name("Ok");
+        let mut meio = ComponentNode::new(ComponentType::Container).with_name("Meio");
+        meio.layout.flex = true;
+        meio.layout.margin.top = 3.0;
+        let id = meio.id;
+        let mut raiz = ComponentNode::new(ComponentType::Container).with_name("Raiz");
+        raiz.layout.flex = true;
+        let doc = DesignDocument::new("T").with_root(raiz.with_child(meio.with_child(neto)));
+        (doc, id)
+    }
+
     /// Pinta o inspetor sobre o documento e devolve o que escreveu na tela.
     fn pintar(
         ctx: &egui::Context,
@@ -2410,6 +2447,111 @@ mod tests {
             ),
             (0.0, 0.0, 0.0),
             "mexer num lado mexeu nos outros"
+        );
+    }
+
+    /// Padding é o ar de dentro do container e só quem distribui tem ar a abrir: sem flex
+    /// ligado o Taffy guarda cada filho na posição do desenho, então o campo não aparece.
+    /// Ligado, é um lado de cada vez — o `c` da linha do Padding, não o `c` da Margem.
+    #[test]
+    fn o_padding_do_container_mexe_so_no_lado_marcado() {
+        let ctx = egui::Context::default();
+        let (doc, _) = tela_caixa(false);
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(
+            &ctx,
+            &doc,
+            &doc.root,
+            &mut inspetor,
+            Vec::new(),
+            &mut gravados,
+        );
+        let pintado = pintar(
+            &ctx,
+            &doc,
+            &doc.root,
+            &mut inspetor,
+            Vec::new(),
+            &mut gravados,
+        );
+        assert!(
+            !pintado.iter().any(|(texto, _)| texto == "Padding"),
+            "o inspetor oferece padding a um container que não distribui: {:?}",
+            pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+
+        let (doc, id) = caixa_no_meio();
+        let alvo = doc.root.find(id).unwrap();
+        let mut inspetor = ObjectInspector::default();
+        let mut gravados = Vec::new();
+        pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        let pintado = pintar(&ctx, &doc, alvo, &mut inspetor, Vec::new(), &mut gravados);
+        // A Margem da mãe começa em 3 e o Padding em zero: os dois campos da mesma letra se
+        // distinguem pelo que pintam, então o clique não pode cair no campo vizinho por acaso.
+        assert_eq!(
+            pintado.iter().filter(|(texto, _)| texto == "c3.0").count(),
+            1,
+            "a Margem não pintou o seu «c» de cima"
+        );
+        let lado: Vec<egui::Rect> = pintado
+            .iter()
+            .filter(|(texto, rect)| {
+                texto == "c0.0" && {
+                    (rect.center().y - caixa_de(&pintado, "Padding").center().y).abs() < 10.0
+                }
+            })
+            .map(|(_, rect)| *rect)
+            .collect();
+        assert_eq!(
+            lado.len(),
+            1,
+            "o «c» do Padding não é o único zero da tela: {:?}",
+            pintado.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        let ponto = lado[0].center();
+        aperta(&ctx, &doc, alvo, &mut inspetor, &mut gravados, ponto);
+        quadro(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Text("12".into())],
+        );
+        quadro(
+            &ctx,
+            &doc,
+            alvo,
+            &mut inspetor,
+            &mut gravados,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let gravado = gravados.last().expect("o padding não chegou ao desenho");
+        assert_eq!(
+            gravado.layout.padding.top, 12.0,
+            "{:?}",
+            gravado.layout.padding
+        );
+        assert_eq!(
+            (
+                gravado.layout.padding.left,
+                gravado.layout.padding.right,
+                gravado.layout.padding.bottom
+            ),
+            (0.0, 0.0, 0.0),
+            "mexer num lado do padding mexeu nos outros"
+        );
+        assert_eq!(
+            gravado.layout.margin.top, 3.0,
+            "o clique caiu na Margem da mãe, não no Padding: {:?}",
+            gravado.layout.margin
         );
     }
 
