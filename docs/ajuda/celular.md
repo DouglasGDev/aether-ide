@@ -20,6 +20,7 @@ Fechar a janela do QR não desliga. Para desligar, use o botão **Desligar** nel
 - Telas, temas e estilos, como no app.
 - A navegação declarada nos eventos.
 - Toque, chaves, caixas, abas, controle deslizante, listas (arraste para rolar) e digitação.
+- Deslizar para o lado. A pressão longa responde ao soltar, e a rolagem para onde o dedo soltou.
 - Trocar de aba no editor leva o celular junto.
 - As listas ligadas a dados mostram as linhas gravadas no projeto.
 

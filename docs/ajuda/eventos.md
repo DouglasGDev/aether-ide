@@ -10,6 +10,17 @@ Na mesma linha dá para escolher uma função que já existe, digitar outro nome
 
 Só o evento que você atribuiu ganha função. Componente sem ação não faz nada quando clicado.
 
+## Gestos de toque
+
+Além do **Clique** e da **Mudança**, a aba **Eventos** oferece:
+
+- **Pressão longa** (botões): dispara com o dedo ainda em cima, depois de meio segundo, no lugar do clique.
+- **Deslizar ← esquerda** e **Deslizar direita →**: num componente ou na tela inteira. Para pegar a tela inteira, selecione a própria tela.
+
+Quem responde ao deslizar é o componente mais de cima, sob o dedo, que tenha o evento. Uma **Página de abas** já troca de aba sozinha; na primeira e na última, o gesto passa para quem está atrás. Por isso **Deslizar direita →** com **ir para… voltar** na tela funciona também onde há abas.
+
+No PC, com o mouse, não há deslizar: teste no celular ou no espelho.
+
 ## Na tela de código
 
 - **F12** vai e volta entre o desenho e o código.

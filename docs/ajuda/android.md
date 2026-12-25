@@ -36,7 +36,9 @@ Pela linha de comando é o mesmo: `aether-ide --apk projeto.aetherproj` ou `aeth
 ## Como o app se comporta no celular
 
 - A tela desenhada é ampliada até caber na largura do aparelho. Componentes com âncora acompanham o espaço que sobra.
-- Toque é o clique; arrastar rola as listas.
+- Toque é o clique. Segurar um botão que tem **Pressão longa** responde sem soltar.
+- Arrastar rola as listas, e um arremesso continua rolando até perder a força. Tocar segura a rolagem sem apertar nada.
+- Deslizar para o lado troca de aba e dispara os eventos de deslizar. O gesto que começa na borda do aparelho é do Android (voltar).
 - O botão **Voltar** do Android volta à tela anterior e, na primeira, fecha o app.
 - O teclado aparece ao tocar num campo.
 
