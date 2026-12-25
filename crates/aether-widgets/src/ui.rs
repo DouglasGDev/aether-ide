@@ -57,6 +57,12 @@ pub fn configure(ctx: &egui::Context) {
     }
     style.visuals.window_corner_radius = egui::CornerRadius::same(8);
     ctx.set_style(style);
+    // A fonte de texto padrão não tem setas (→ ←): sem a reserva elas saem como quadrado.
+    let mut fontes = egui::FontDefinitions::default();
+    if let Some(familia) = fontes.families.get_mut(&egui::FontFamily::Proportional) {
+        familia.push("Hack".into());
+    }
+    ctx.set_fonts(fontes);
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +93,17 @@ pub enum Icon {
     CenterV,
     DistributeH,
     DistributeV,
+    Memo,
+    Check,
+    Radio,
+    Combo,
+    Group,
+    Image,
+    Scroll,
+    List,
+    Switch,
+    Slider,
+    Progress,
 }
 
 /// O glifo de cada operação de alinhamento: a barra de ferramentas não escreve
@@ -110,6 +127,17 @@ pub fn component_icon(kind: &ComponentType) -> Icon {
         ComponentType::Text => Icon::Text,
         ComponentType::Button => Icon::Button,
         ComponentType::TextInput => Icon::Input,
+        ComponentType::Memo => Icon::Memo,
+        ComponentType::CheckBox => Icon::Check,
+        ComponentType::RadioButton => Icon::Radio,
+        ComponentType::ComboBox => Icon::Combo,
+        ComponentType::GroupBox => Icon::Group,
+        ComponentType::Image => Icon::Image,
+        ComponentType::ScrollView => Icon::Scroll,
+        ComponentType::ListView => Icon::List,
+        ComponentType::Switch => Icon::Switch,
+        ComponentType::Slider => Icon::Slider,
+        ComponentType::ProgressBar => Icon::Progress,
         _ => Icon::Container,
     }
 }
@@ -347,6 +375,71 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 outline(point(0.28, y), point(0.72, y + 0.16), 1.0);
             }
         }
+        Icon::Memo => {
+            outline(point(0.08, 0.1), point(0.92, 0.9), 2.0);
+            for (y, fim) in [(0.32, 0.76), (0.5, 0.76), (0.68, 0.54)] {
+                line(point(0.24, y), point(fim, y));
+            }
+        }
+        Icon::Check => {
+            outline(point(0.12, 0.12), point(0.88, 0.88), 2.5);
+            line(point(0.3, 0.52), point(0.45, 0.68));
+            line(point(0.45, 0.68), point(0.72, 0.34));
+        }
+        Icon::Radio => {
+            painter.circle_stroke(rect.center(), rect.width() * 0.4, Stroke::new(1.5, color));
+            painter.circle_filled(rect.center(), rect.width() * 0.16, color);
+        }
+        Icon::Combo => {
+            outline(point(0.05, 0.24), point(0.95, 0.76), 2.0);
+            line(point(0.58, 0.43), point(0.7, 0.57));
+            line(point(0.7, 0.57), point(0.82, 0.43));
+        }
+        Icon::Group => {
+            outline(point(0.08, 0.24), point(0.92, 0.9), 2.0);
+            painter.line_segment(
+                [point(0.2, 0.12), point(0.56, 0.12)],
+                Stroke::new(2.5, color),
+            );
+        }
+        Icon::Image => {
+            outline(point(0.08, 0.14), point(0.92, 0.86), 2.0);
+            painter.circle_filled(point(0.68, 0.36), rect.width() * 0.08, color);
+            line(point(0.16, 0.78), point(0.4, 0.46));
+            line(point(0.4, 0.46), point(0.62, 0.78));
+            line(point(0.55, 0.68), point(0.68, 0.56));
+            line(point(0.68, 0.56), point(0.86, 0.76));
+        }
+        Icon::Scroll => {
+            outline(point(0.08, 0.1), point(0.92, 0.9), 2.0);
+            line(point(0.68, 0.1), point(0.68, 0.9));
+            painter.line_segment(
+                [point(0.8, 0.24), point(0.8, 0.52)],
+                Stroke::new(2.5, color),
+            );
+        }
+        Icon::List => {
+            for y in [0.24, 0.5, 0.76] {
+                painter.circle_filled(point(0.16, y), rect.width() * 0.07, color);
+                line(point(0.34, y), point(0.9, y));
+            }
+        }
+        Icon::Switch => {
+            outline(point(0.05, 0.28), point(0.95, 0.72), 7.0);
+            painter.circle_filled(point(0.7, 0.5), rect.width() * 0.15, color);
+        }
+        Icon::Slider => {
+            line(point(0.08, 0.5), point(0.92, 0.5));
+            painter.circle_filled(point(0.62, 0.5), rect.width() * 0.17, color);
+        }
+        Icon::Progress => {
+            outline(point(0.05, 0.34), point(0.95, 0.66), 2.0);
+            painter.rect_filled(
+                Rect::from_min_max(point(0.12, 0.42), point(0.6, 0.58)),
+                1.0,
+                color,
+            );
+        }
     }
 }
 
@@ -511,6 +604,19 @@ mod tests {
         );
     }
 
+    /// A paleta é lida pelo desenho antes do nome: cada peça tem o próprio.
+    #[test]
+    fn cada_componente_tem_o_seu_glifo() {
+        let mut vistos = HashSet::new();
+        for def in crate::all_widget_defs() {
+            assert!(
+                vistos.insert(std::mem::discriminant(&component_icon(&def.component_type))),
+                "{:?} repete o glifo de outra peça",
+                def.component_type
+            );
+        }
+    }
+
     fn todos_os_icones() -> Vec<Icon> {
         vec![
             Icon::Container,
@@ -539,6 +645,17 @@ mod tests {
             Icon::CenterV,
             Icon::DistributeH,
             Icon::DistributeV,
+            Icon::Memo,
+            Icon::Check,
+            Icon::Radio,
+            Icon::Combo,
+            Icon::Group,
+            Icon::Image,
+            Icon::Scroll,
+            Icon::List,
+            Icon::Switch,
+            Icon::Slider,
+            Icon::Progress,
         ]
     }
 

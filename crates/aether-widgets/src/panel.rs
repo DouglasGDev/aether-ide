@@ -62,7 +62,7 @@ impl Tone {
         self.cor()
     }
 
-    fn bg(self) -> Color32 {
+    pub fn bg(self) -> Color32 {
         match self {
             Tone::Neutral => Color32::from_rgb(247, 249, 250),
             Tone::Accent => SELECTED,
