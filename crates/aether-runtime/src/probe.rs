@@ -45,6 +45,24 @@ pub fn contraste(tinta: [f32; 4], fundo: [f32; 4]) -> f32 {
     aether_core::auditoria::contraste(tinta, fundo)
 }
 
+/// As páginas que precisam estar na frente para `alvo` aparecer: o controle e o número da aba.
+fn abas_ate(widget: &Widget, alvo: &str) -> Option<Vec<(String, usize)>> {
+    if widget.name == alvo {
+        return Some(Vec::new());
+    }
+    widget
+        .children
+        .iter()
+        .enumerate()
+        .find_map(|(ordem, filho)| {
+            let mut caminho = abas_ate(filho, alvo)?;
+            if widget.kind == WidgetKind::PageControl {
+                caminho.push((widget.name.clone(), ordem));
+            }
+            Some(caminho)
+        })
+}
+
 fn achatados(root: &Widget) -> Vec<&Widget> {
     let mut out = Vec::new();
     flatten(root, &mut out);
@@ -617,6 +635,7 @@ impl Probe {
 
     /// Faz o gesto que dispara o evento: é como a validação percorre as ações do desenho.
     pub fn disparar(&mut self, widget: &str, evento: &str) -> &mut Self {
+        self.trazer_para_a_frente(widget);
         match evento {
             aether_core::EVENT_ON_LONG_PRESS => self.pressionar_longo(widget),
             aether_core::EVENT_ON_SWIPE_LEFT => self.deslizar_sobre(widget, Lado::Esquerda),
@@ -625,6 +644,15 @@ impl Probe {
                 self.responder_como_o_aparelho(widget)
             }
             _ => self.agir(widget),
+        }
+    }
+
+    /// Vira as páginas que escondem `widget`: sem isto, a validação acusava como quebrado
+    /// todo botão fora da primeira aba. É sem clique na tira, para não disparar o "ao mudar"
+    /// das abas, que é outra ação.
+    fn trazer_para_a_frente(&mut self, widget: &str) {
+        for (controle, aba) in abas_ate(&self.root, widget).unwrap_or_default() {
+            self.app.set_selected(&controle, aba);
         }
     }
 
@@ -1889,6 +1917,15 @@ mod tests {
             "fora do controle a tecla não vira página"
         );
         assert_eq!(probe.focado().as_deref(), Some("Painel"), "só anda o foco");
+    }
+
+    #[test]
+    fn disparar_alcanca_o_botao_de_uma_aba_de_tras() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        probe.disparar("SalvarItens", aether_core::EVENT_ON_CLICK);
+        assert_eq!(probe.mensagem(), Some("itens"));
+        assert_eq!(probe.aba_da_frente("Painel"), Some(1));
     }
 
     /// Como no `TPageControl`: quem está num campo da página troca de página sem sair à tira.
