@@ -372,6 +372,43 @@
 
   .galeria-cheia { grid-column: 1 / -1; }
 
+  /* ---------- do zero ao app ---------- */
+
+  .tutorial {
+    counter-reset: tutorial;
+    display: grid;
+    gap: 36px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .tutorial > li {
+    counter-increment: tutorial;
+    display: grid;
+    grid-template-columns: minmax(0, .75fr) minmax(0, 1.25fr);
+    gap: 28px;
+    align-items: start;
+  }
+
+  .tutorial h3::before {
+    content: counter(tutorial);
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    margin-right: 10px;
+    border-radius: 50%;
+    background: var(--selected);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-size: 13px;
+  }
+
+  .tutorial p { margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+  .tutorial figure + figure { margin-top: 16px; }
+  .tutorial figure.janela-app { max-width: 362px; margin-left: auto; margin-right: auto; }
+
   /* ---------- funciona ---------- */
 
   .grupos {
@@ -637,6 +674,7 @@
     .heroi { padding: 44px 0 40px; }
     .heroi .moldura { grid-template-columns: minmax(0, 1fr); gap: 32px; }
     .galeria { grid-template-columns: minmax(0, 1fr); }
+    .tutorial > li { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     section { padding: 48px 0; }
     .nav { display: none; }
   }
@@ -659,6 +697,7 @@
       Aether
     </a>
     <nav class="nav" aria-label="Seções da página">
+      <a href="#comecar">Começar</a>
       <a href="#ideia">A ideia</a>
       <a href="#telas">Telas</a>
       <a href="#funciona">O que funciona</a>
@@ -694,7 +733,7 @@
           JavaScript.
         </p>
         <div class="acoes">
-          <a class="botao botao-primario" href="#rodar">Como rodar</a>
+          <a class="botao botao-primario" href="#comecar">Do zero ao app rodando</a>
           <a class="botao" href="https://github.com/DouglasGDev/aether-ide">Ver o repositório</a>
         </div>
         <p class="nota-rodape">
@@ -703,12 +742,95 @@
         </p>
       </div>
       <figure class="janela">
-        <img src="assets/ide-designer.png" width="1200" height="800"
-             alt="O designer do Aether: biblioteca de componentes à esquerda, prancheta com a tela no centro e Object Inspector à direita">
-        <figcaption class="janela-rodape">O designer com a biblioteca de componentes, a prancheta e o Object Inspector.</figcaption>
+        <img src="assets/ide-designer.png" width="1202" height="832"
+             alt="A IDE do Aether: paleta e estrutura à esquerda, a tela no centro e a aba Eventos à direita, com um botão ligado à função saudar_on_click">
+        <figcaption class="janela-rodape">A IDE com o exemplo <code>loja</code> aberto e um botão ligado à sua função na aba Eventos.</figcaption>
       </figure>
     </div>
   </div>
+
+  <section id="comecar">
+    <div class="moldura">
+      <span class="rotulo">Começar</span>
+      <h2>Do zero ao app rodando</h2>
+      <p class="introducao">
+        Com um Rust atual instalado (e, no Windows, as ferramentas C++ do Visual Studio), abra a
+        IDE com <code>cargo run --locked -p aether-ide</code> e siga os quatro passos. Clique numa
+        captura para vê-la no tamanho real.
+      </p>
+      <ol class="tutorial">
+        <li>
+          <div>
+            <h3>Solte um botão</h3>
+            <p>
+              Arraste <strong>Botão</strong> da paleta para a tela. Na aba
+              <strong>Propriedades</strong>, escreva <code>Saudar</code> em <strong>Nome</strong> e
+              em <strong>Rótulo</strong> — é do nome que sai o nome da função.
+            </p>
+          </div>
+          <figure class="janela">
+            <a href="assets/ide-eventos.png"><img src="assets/ide-eventos.png" width="1202" height="832" loading="lazy"
+                 alt="Botão Saudar selecionado na prancheta, com a aba Eventos ao lado"></a>
+          </figure>
+        </li>
+        <li>
+          <div>
+            <h3>Crie o evento e escreva</h3>
+            <p>
+              Na aba <strong>Eventos</strong>, em <strong>Clique</strong>, aperte
+              <strong>Criar</strong> (ou dê duplo clique no botão). A IDE abre o
+              <code>handlers.rs</code> em <code>saudar_on_click</code>, com o cursor dentro.
+              No painel <strong>Inserir no código</strong>, <strong>Mostrar mensagem</strong>
+              escreve a chamada e você só digita o texto:
+            </p>
+            <pre><code>pub fn saudar_on_click(app: &amp;mut App) {
+    app.message("Olá, Aether!");
+}</code></pre>
+          </div>
+          <figure class="janela">
+            <a href="assets/ide-codigo.png"><img src="assets/ide-codigo.png" width="1202" height="832" loading="lazy"
+                 alt="Tela de código no centro da IDE, com a lista de funções, o painel Inserir no código e a função saudar_on_click"></a>
+          </figure>
+        </li>
+        <li>
+          <div>
+            <h3>Aperte Rodar</h3>
+            <p>
+              <kbd>F5</kbd> gera, compila e abre o app. Num projeto novo a IDE pergunta onde
+              salvar e segue sozinha. A <strong>Saída</strong> mostra o <code>cargo</code>
+              trabalhando — a primeira compilação leva alguns minutos.
+            </p>
+            <p>Clique em <strong>Saudar</strong>: a mensagem aparece na barra de baixo do app.</p>
+          </div>
+          <div>
+            <figure class="janela">
+              <a href="assets/ide-rodando.png"><img src="assets/ide-rodando.png" width="1202" height="832" loading="lazy"
+                   alt="A IDE com a Saída marcando app aberto, abaixo do código"></a>
+            </figure>
+            <figure class="janela janela-app">
+              <img src="assets/app-loja.png" width="362" height="672" loading="lazy"
+                   alt="O app gerado em janela nativa, com o botão Saudar">
+              <figcaption class="janela-rodape">O app gerado, em janela nativa.</figcaption>
+            </figure>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Errou? A IDE leva até a linha</h3>
+            <p>
+              O erro do compilador aparece no topo da <strong>Saída</strong> com arquivo e linha.
+              Quando ele é no <code>handlers.rs</code>, o editor já abre nela; um clique em
+              qualquer <code>arquivo:linha</code> faz o mesmo.
+            </p>
+          </div>
+          <figure class="janela">
+            <a href="assets/ide-erro.png"><img src="assets/ide-erro.png" width="1202" height="832" loading="lazy"
+                 alt="Saída com o erro de compilação clicável e o editor posicionado na linha do handlers.rs"></a>
+          </figure>
+        </li>
+      </ol>
+    </div>
+  </section>
 
   <section id="ideia">
     <div class="moldura">
@@ -744,8 +866,8 @@
           <h3>O comportamento é seu</h3>
           <p>
             <code>ui.rs</code> e <code>main.rs</code> são do gerador. <code>handlers.rs</code> é
-            seu — o IDE nunca sobrescreve a sua lógica, apenas completa os stubs que faltam.
-            Duplo clique num componente ou num evento cai direto na função.
+            seu — o IDE nunca sobrescreve a sua lógica, apenas acrescenta a função do evento que
+            você atribuir. Duplo clique num componente ou num evento cai direto na função.
           </p>
         </div>
         <div class="cartao">
@@ -786,27 +908,22 @@
   <section id="telas">
     <div class="moldura">
       <span class="rotulo">Telas</span>
-      <h2>Do desenho ao app rodando</h2>
+      <h2>O que o app gerado desenha</h2>
       <p class="introducao">
         Um projeto pode ter várias telas num manifesto <code>.aetherproj</code>, como os forms do
         Delphi: cada tela tem nome e arquivo próprios, e o <code>handlers.rs</code> passa a ser um
         arquivo do app, não da aba.
       </p>
       <div class="galeria">
-        <figure class="janela galeria-cheia janela-centro">
-          <img src="assets/runtime-desktop.png" width="480" height="640"
+        <figure class="janela">
+          <img src="assets/runtime-desktop.png" width="480" height="640" loading="lazy"
                alt="O runtime desktop nativo renderizando uma tela gerada pelo Aether">
           <figcaption class="janela-rodape">O runtime desktop nativo renderizando uma tela gerada.</figcaption>
         </figure>
         <figure class="janela">
-          <img src="assets/runtime-scroll-interaction.png" width="480" height="640"
+          <img src="assets/runtime-scroll-interaction.png" width="480" height="640" loading="lazy"
                alt="Interações do runtime: rolagem com recorte, dropdown, rádio, seleção e clipboard">
           <figcaption class="janela-rodape">Interações do runtime: scroll com recorte, dropdown, radio, seleção e clipboard.</figcaption>
-        </figure>
-        <figure class="janela">
-          <img src="assets/ide-designer.png" width="1200" height="800"
-               alt="O designer do Aether em uso, com a biblioteca de componentes e o inspector">
-          <figcaption class="janela-rodape">O designer em uso — prancheta, biblioteca e inspector lado a lado.</figcaption>
         </figure>
       </div>
     </div>
@@ -823,12 +940,23 @@
       </p>
       <div class="grupos">
         <div class="grupo">
-          <h3>Designer <span class="contagem">12</span></h3>
+          <h3>Programar na IDE <span class="contagem">6</span></h3>
+          <ul>
+            <li><strong>Tela de código no centro</strong> (<kbd>F12</kbd>): <code>handlers.rs</code> com números de linha, realce e lista de funções com busca; <code>ui.rs</code> e <code>theme.rs</code> só para leitura</li>
+            <li><strong>Aba Eventos</strong> como a do Object Inspector: escolher, criar, digitar outro nome ou desligar a função de cada evento</li>
+            <li><strong>Só o evento atribuído gera função</strong>, e o corpo nasce vazio com o cursor dentro; função já escrita com o nome do componente continua ligada</li>
+            <li><strong>Inserir no código</strong>: escolha o componente e o que fazer — a linha entra onde o cursor está</li>
+            <li><strong>Saída dentro da IDE</strong>: <kbd>F5</kbd> compila e abre o app, <kbd>Ctrl</kbd>+<kbd>F5</kbd> para; erros no topo, clicáveis, e salto para a linha que não compilou</li>
+            <li><strong>Sem perder trabalho</strong>: fechar com alterações pergunta antes, e um projeto nunca salvo pede o lugar antes de rodar</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Designer <span class="contagem">11</span></h3>
           <ul>
             <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
             <li>Canvas, palette, seleção, preview, snap, réguas e zoom — a paleta tem as <strong>17 peças</strong> que o modelo entende, e um teste jura que nenhuma some de lá em silêncio</li>
             <li><strong>Prévia de janela</strong>: a alça no canto do form arrasta uma janela de verdade e a prancheta resolve âncora e flex pela conta do app — <kbd>Esc</kbd> volta ao desenho gravado</li>
-            <li>Abas <strong>Propriedades</strong> e <strong>Eventos</strong>, no jeito Delphi</li>
+            <li>Abas <strong>Propriedades</strong>, <strong>Estilo</strong> e <strong>Eventos</strong>, no jeito Delphi</li>
             <li>Multi-seleção <kbd>Ctrl</kbd>+clique, alinhar/distribuir, copiar/colar/duplicar</li>
             <li>Setas movem e esticam, <kbd>Ctrl</kbd>+setas anda 1 px, ordem de pintura</li>
             <li>Opções do IDE persistidas entre sessões</li>
@@ -836,7 +964,6 @@
             <li><strong>Layout escrito no inspetor</strong>: as alças de distribuição (<strong>Distribui</strong>, <strong>Alinha</strong>, <strong>Espaço</strong>, <strong>Padding</strong> pelas quatro bordas, <strong>Margem</strong>, <strong>Cresce</strong>, os tetos de largura e altura) e o <strong>TabOrder</strong> do Delphi — <em>numerar</em> põe a casa em que a peça foi desenhada, o campo troca o número, <em>auto</em> apaga a autoria — tudo sem abrir o <code>.aether</code></li>
             <li><strong>Buscador de ações</strong> — a janela <em>Ações do app</em> diz que função cada evento chama, em que linha do <code>handlers.rs</code> ela está, <strong>o que o corpo dela faz</strong> e o que está torto nela — clicar no achado abre o <code>handlers.rs</code> na linha dita — com <strong>criar</strong>, <strong>virar função</strong>, <strong>batizar</strong> e <strong>renomear</strong> repontando os vínculos de todas as telas</li>
             <li><strong>Várias telas dentro de um form</strong>: a <em>Página de abas</em> do Delphi nasce com duas folhas, a tira se desenha na prancheta com a conta do app, o clique grava a página aberta no arquivo (com desfazer), Enter no app vira a aba e dispara <code>onChange</code> — e o que fica atrás não se pinta, não recebe clique, não conta no Tab e é lido <em>oculto</em> pelo leitor de tela</li>
-            <li>A aba <strong>Eventos</strong> mostra o nome que o <code>ui.rs</code> vai escrever, na cor de onde ele veio: batizado por você, derivado do botão, código solto que <em>não roda</em> ou <strong>nenhuma função</strong> — e um clique leva ao buscador com a busca já escrita</li>
           </ul>
         </div>
         <div class="grupo">
@@ -849,13 +976,12 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Projeto e navegação <span class="contagem">5</span></h3>
+          <h3>Projeto e navegação <span class="contagem">4</span></h3>
           <ul>
             <li>Manifesto <code>.aetherproj</code> com abas e tela inicial (★)</li>
             <li>Navegação declarada no evento: <strong>Abrir X</strong>, <strong>Empilhar X</strong>, <strong>← Voltar</strong></li>
             <li>Mapa de navegação com ⚠ nos destinos que ainda não são tela</li>
             <li><code>app.goto</code> / <code>app.push</code> / <code>app.back</code> no runtime</li>
-            <li><kbd>F5</kbd> gera e abre o app no runtime; <kbd>Ctrl</kbd>+<kbd>F5</kbd> para</li>
           </ul>
         </div>
         <div class="grupo">
@@ -870,7 +996,7 @@
             <li><strong>Um dono só para o nome da função</strong>: <code>aether-codegen/src/acoes.rs</code> responde o que o <code>ui.rs</code> chama e gerador, índice, inspetor e stub leem todos dali — renomear o botão não escreve mais um nome que o código não usa</li>
             <li>Cada função nova nasce dizendo <code>/// chamado por: Tela · Salvar [onClick]</code> — o <code>handlers.rs</code> responde <em>como cheguei aqui</em>, na geração e no merge que preserva o seu corpo</li>
             <li>O índice lê o corpo: <code>busca_no_corpo</code> acha a função pelo que ela faz — <code>app.fonte("pedido")</code>, <code>app.set_text("cliente", …)</code>, <code>app.goto("Confirmar")</code> — e devolve a linha do arquivo com o trecho tal qual; <code>fn</code> privado e método de <code>impl</code> entram como ajuda, e <code>renomear_no_arquivo</code> reponta a declaração e as chamadas sem tocar em texto nem comentário</li>
-            <li>Uma lista só para os eventos que o runtime desktop dispara (<code>aether-core/src/events.rs</code>): o que está nela ganha stub no <code>handlers.rs</code>, ligação no <code>ui.rs</code>, nome na aba Eventos, ação declarativa na prévia e silêncio da auditoria — foi assim que <code>onLongPress</code> deixou de ser um vínculo que o gerador trocava pelo clique</li>
+            <li>Uma lista só para os eventos que o runtime desktop dispara (<code>aether-core/src/events.rs</code>): só o que está nela pode ganhar função no <code>handlers.rs</code> e ligação no <code>ui.rs</code> quando você atribui, além de nome na aba Eventos, ação declarativa na prévia e silêncio da auditoria — foi assim que <code>onLongPress</code> deixou de ser um vínculo que o gerador trocava pelo clique</li>
           </ul>
         </div>
         <div class="grupo">
@@ -932,10 +1058,10 @@
         <li><strong>Configure</strong> identidade, geometria, conteúdo, estado e aparência no inspector; marque âncoras e ligue o flex, depois arraste a alça do canto da tela para ver a janela responder na prancheta.</li>
         <li><strong>Estilize sem CSS</strong> com classes utilitárias e autocomplete; edite os tokens do projeto em Ferramentas → Tema…</li>
         <li><strong>Várias telas num app</strong>: o botão + na aba de telas cria um form limpo herdando o tamanho da prancheta.</li>
-        <li><strong>Diga para onde a ação vai</strong>: na aba Eventos, o botão ir… escolhe Abrir, Empilhar ou Voltar — o vínculo mora no evento.</li>
-        <li><strong>Duplo clique</strong> num componente ou num evento abre <code>handlers.rs</code> já na função do evento; a janela <em>Ações do app</em> busca, cria e renomeia as funções do projeto inteiro.</li>
+        <li><strong>Diga para onde a ação vai</strong>: na aba Eventos, o botão ir para… escolhe Abrir, Empilhar ou Voltar — o vínculo mora no evento.</li>
+        <li><strong>Duplo clique</strong> num componente ou num evento abre a tela de código já na função do evento; a janela <em>Ações do app</em> busca, cria e renomeia as funções do projeto inteiro.</li>
         <li><kbd>Ctrl</kbd>+<kbd>G</kbd> gera o projeto Rust ao lado do arquivo salvo; num projeto multi-tela sai um módulo por tela.</li>
-        <li><kbd>F5</kbd> gera e abre o app no runtime nativo num console próprio — estilo F9 do Delphi.</li>
+        <li><kbd>F5</kbd> gera, compila e abre o app no runtime nativo, com a saída do <code>cargo</code> dentro da IDE — estilo F9 do Delphi.</li>
       </ol>
     </div>
   </section>
