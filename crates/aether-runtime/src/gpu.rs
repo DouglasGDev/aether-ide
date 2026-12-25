@@ -949,7 +949,8 @@ impl Runner {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            // Pedir `Opaque` derruba o app em Android que só oferece `Inherit`.
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: if formato == superficie {
                 vec![]
             } else {
@@ -1596,13 +1597,23 @@ fn rodar<T: 'static>(event_loop: EventLoop<T>, mut app: Application)
 where
     Application: ApplicationHandler<T>,
 {
-    if let Err(error) = event_loop.run_app(&mut app) {
-        eprintln!("aether-runtime: event loop: {error}");
-    }
+    let laco = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Err(error) = event_loop.run_app(&mut app) {
+            eprintln!("aether-runtime: event loop: {error}");
+        }
+    }));
     // No Android a atividade fecha mas o processo fica; o winit não cria um segundo laço
-    // nele, então reabrir o app derrubaria. Encerrar o processo evita isso.
+    // nele, então reabrir o app derrubaria. O processo encerra junto, também na falha.
     if cfg!(target_os = "android") {
+        if laco.is_err() {
+            // A mensagem da falha sai para o log do aparelho por outra thread.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::process::exit(1);
+        }
         std::process::exit(0);
+    }
+    if let Err(falha) = laco {
+        std::panic::resume_unwind(falha);
     }
 }
 
