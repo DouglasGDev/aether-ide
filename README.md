@@ -1,54 +1,88 @@
 # Aether
 
-**A visual IDE written in Rust: design the screen, write only the logic, run native. No WebView.**
+<p align="center">
+<a href="https://douglasgdev.github.io/aether-ide/"><img src="docs/assets/capa.jpg" width="100%" alt="Aether: design the screen, write only the logic. Three phones showing the Aurora Café demo app"></a>
+</p>
 
-🇧🇷 [Leia em português](README.pt-BR.md) · [Project page](https://douglasgdev.github.io/aether-ide/)
+<p align="center">
+<a href="https://github.com/DouglasGDev/aether-ide/releases/latest"><img src="docs/assets/botao-baixar.svg" height="44" alt="Download for Windows"></a>
+<a href="https://douglasgdev.github.io/aether-ide/"><img src="docs/assets/botao-site.svg" height="44" alt="Project page"></a>
+<a href="docs/plano.md"><img src="docs/assets/botao-plano.svg" height="44" alt="Done and next"></a>
+</p>
 
-![The Aether IDE: palette and tree on the left, the screen in the middle and the Events tab on the right](docs/assets/ide-designer.png)
+<p align="center">🇧🇷 <a href="README.pt-BR.md">Leia em português</a></p>
 
-Drag components onto a canvas, set their properties, double-click to write the event in Rust. Aether generates the project; `handlers.rs` is yours and is never overwritten.
+Drag components onto a canvas, set their properties and double-click a button to write what it does, in Rust. Aether generates the project and runs it natively. Your logic lives in `handlers.rs`, which is never overwritten.
 
-## Try it
+## Aurora Café, a template you can download
 
-You need a recent [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build tools.
+A coffee shop app made entirely in Aether: four screens, tabs, swipe gestures, camera, location and sharing. Take it, change the texts, menu, colors and icon, and make it yours.
+
+<p align="center">
+<a href="docs/modelos/aurora-cafe.zip?raw=true"><img src="docs/assets/botao-modelo.svg" height="44" alt="Download the template"></a>
+</p>
+
+<p align="center">
+<img src="docs/assets/cafe-inicio.jpg" width="24%" alt="Home screen with the coffee of the day and a loyalty card">
+<img src="docs/assets/cafe-cardapio.jpg" width="24%" alt="Menu with tabs for coffees, food and order">
+<img src="docs/assets/cafe-pedido.jpg" width="24%" alt="Order tab with items, total and name field">
+<img src="docs/assets/cafe-loja.jpg" width="24%" alt="Shop screen with photo and location buttons">
+</p>
+
+1. Download and extract the template.
+2. Drag `cafe.aetherproj` onto `aether-ide.exe` ([get the IDE](https://github.com/DouglasGDev/aether-ide/releases/latest)).
+3. Press **F5** to run it on the computer, or choose **Executar → Gerar APK (Android)** to take it to your phone.
+
+The `LEIA-ME.txt` inside (in Portuguese, [also here](examples/cafe/README.md)) says what to change first. Working from the source code, run `cargo run --locked -p aether-ide -- examples/cafe/cafe.aetherproj`.
+
+## The screen on the canvas
+
+![The Aether IDE with the Aurora Café home screen: component palette and tree on the left, properties on the right](docs/assets/ide-cafe.png)
+
+## The logic in Rust
+
+This is the stamp button of the loyalty card: read a value, change the screen, vibrate the phone.
+
+```rust
+/// chamado por: Inicio · Carimbar [onClick]
+pub fn carimbar_on_click(app: &mut App) {
+    let atual = app.value("Progresso").unwrap_or(0.0) as u32;
+    let carimbos = if atual >= 10 { 1 } else { atual + 1 };
+    app.set_value("Progresso", f64::from(carimbos));
+    app.set_text("Carimbos", &format!("{carimbos} de 10 cafés para ganhar um"));
+    app.vibrar(40);
+}
+```
+
+## What you get
+
+| | |
+|---|---|
+| **Design**<br>Drag and drop, anchors, flex layout, tabs, several screens, themes and dark mode. | **Code**<br>Rust events in a file that is yours, libraries from crates.io, help inside the IDE (F1). |
+| **Phone**<br>Live preview by QR code, APK from the IDE, gestures, camera, gallery and location. | **Data**<br>CSV, SQLite, ODBC (Windows) and REST bound to the components. |
+| **Native**<br>wgpu, Taffy layout and glyphon text. No WebView and no CSS. | **Quality**<br>`F6` clicks every action without opening the app; screen reader support through AccessKit. |
+
+## Get started
+
+You need a recent [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build tools. Then either [download the Windows package](https://github.com/DouglasGDev/aether-ide/releases/latest) or run it from the source:
 
 ```sh
-git clone https://github.com/DouglasGDev/aether-ide
-cd aether-ide
 cargo run --locked -p aether-ide
 ```
 
-The IDE opens a **test project**: a copy of [`examples/vitrine`](examples/vitrine) kept in `workspace/`, so you can change anything. Open the code, edit `VENDA` in `registrar_venda_on_click`, press **F5** and click the button. The first build takes a few minutes.
-
-<p>
-<img src="docs/assets/vitrine-inicio.jpg" width="240" alt="Home screen with sales cards and three buttons">
-<img src="docs/assets/vitrine-painel.jpg" width="240" alt="Dashboard with tabs and progress bars">
-<img src="docs/assets/vitrine-ajustes.jpg" width="240" alt="Settings with a switch, a slider and a text field">
-</p>
-
-## Highlights
-
-- **Native rendering:** wgpu, Taffy layout and glyphon text. The app is a regular binary.
-- **Your code stays yours:** logic lives in `handlers.rs`; the rest is regenerated.
-- **Live preview on your phone:** scan a QR code and watch the screen change while you edit (design and navigation; your Rust code runs in the built app).
-- **Android APK from the IDE:** first version, signed with a test key, 64-bit only, no database or network sources yet.
-- **Phone features from your Rust code:** camera, gallery, location (asking for permission), vibration, share and links.
-- **Data binding:** CSV, SQLite, ODBC (Windows) and REST.
-- **Headless validation:** `F6` or `--validar` clicks every action without opening the app.
-- **Styling without CSS:** utility classes such as `bg-primary rounded-lg p-4`, plus ready-made themes.
-- **Accessibility:** screen reader support through AccessKit, tab order included.
+The IDE opens a **test project**, a copy kept aside so you can change anything. Open the code, edit `VENDA` in `registrar_venda_on_click`, press **F5** and click the button. The first build takes a few minutes. The preview by QR code shows design and navigation; your Rust code runs in the built app.
 
 ## Status
 
-Desktop works, Android is in its first version, iOS is planned. Aether is young: expect rough edges and please report them.
+Desktop works, Android is in its first version and iOS is planned. The APK is signed with a test key, runs on 64-bit phones and does not include database or network sources yet. Aether is young: expect rough edges and please report them.
 
 The IDE interface, the documentation and the source identifiers are in **Portuguese**. Developed and tested on Windows.
 
 ## Documentation
 
+- [Done and next](docs/plano.md)
 - [Full guide](docs/guia.md)
 - [Help topics](docs/ajuda/) (also inside the IDE: press F1)
-- [Roadmap](docs/RPA-IDE-Visual-Mobile-Rust.md)
 
 ## Contributing
 

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="44" viewBox="0 0 160 44">
+  <rect x="1" y="1" width="158" height="42" rx="9" fill="#101829" stroke="#324468" stroke-width="2"/>
+  <text x="80" y="28" text-anchor="middle" fill="#EAF0FF" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">Done and next</text>
+</svg>
