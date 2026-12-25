@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aether_core::Color;
 use glyphon::{
-    Attrs, Buffer, Cache, Color as GlyphColor, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
+    Attrs, Buffer, Cache, Color as GlyphColor, ColorMode, Family, FontSystem, Metrics, Resolution,
+    Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight,
 };
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
@@ -187,6 +188,206 @@ fn quad_instance(
 /// Flutuantes por instância — precisa bater com o layout do pipeline.
 const INSTANCE_FLOATS: usize = 28;
 
+/// O formato que a superfície pede e a vista em que o app pinta, sempre sem `Srgb`.
+///
+/// As cores do documento já são sRGB e é assim que o designer (egui) as escreve. Num
+/// alvo `*Srgb` a GPU toma o que o shader devolve por linear e codifica outra vez:
+/// `#2563EB` chegava à tela como `#6AA7F6`. Sem essa codificação, sombra, transparência
+/// e serrilhado também misturam em sRGB. Se a superfície só oferece `*Srgb`, pinta-se
+/// por uma vista sem codificação.
+fn formatos_da_superficie(
+    oferecidos: &[wgpu::TextureFormat],
+) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+    let superficie = oferecidos
+        .iter()
+        .copied()
+        // Só os de 8 bits: um `Rgba16Float` também não é `Srgb`, mas é lido como linear.
+        .find(|formato| {
+            matches!(
+                formato,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        })
+        .unwrap_or(oferecidos[0]);
+    (superficie, superficie.remove_srgb_suffix())
+}
+
+/// Fundo da janela: o do container raiz, com o CANVAS por baixo quando ele é
+/// transparente (ScrollView como raiz, por exemplo). Sai em sRGB, como o alvo guarda.
+fn cor_de_limpeza(fundo: Color) -> wgpu::Color {
+    let alpha = fundo.a.clamp(0.0, 1.0);
+    let canal = |frente: f32, atras: f32| f64::from(frente * alpha + atras * (1.0 - alpha));
+    wgpu::Color {
+        r: canal(fundo.r, scene::CANVAS[0]),
+        g: canal(fundo.g, scene::CANVAS[1]),
+        b: canal(fundo.b, scene::CANVAS[2]),
+        a: 1.0,
+    }
+}
+
+/// Atlas do texto no mesmo espaço de cor dos quads. `Web` entrega o sRGB como está; o
+/// padrão converte para linear e, num alvo sem codificação, a letra sairia escura.
+fn atlas_de_texto(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    cache: &Cache,
+    formato: wgpu::TextureFormat,
+) -> TextAtlas {
+    TextAtlas::with_color_mode(device, queue, cache, formato, ColorMode::Web)
+}
+
+/// O pipeline que desenha as instâncias de [`quad_instance`] num alvo em `formato`.
+fn pipeline_dos_quads(device: &wgpu::Device, formato: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("quad pipeline layout"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("quad shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(QUAD_SHADER)),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("quad pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x2,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: (INSTANCE_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 0,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 16,
+                            shader_location: 2,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 32,
+                            shader_location: 3,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 48,
+                            shader_location: 4,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 64,
+                            shader_location: 5,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 80,
+                            shader_location: 6,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 96,
+                            shader_location: 7,
+                        },
+                    ],
+                }),
+            ],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: formato,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Os quatro cantos e os dois triângulos que cada instância de quad repete.
+fn malha_do_quad(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer) {
+    let corner_bytes: Vec<u8> = [0.0f32, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let index_bytes: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("quad corners"),
+        contents: &corner_bytes,
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("quad indices"),
+        contents: &index_bytes,
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    (corners, indices)
+}
+
+/// Desenha todas as instâncias num único draw.
+fn pintar_quads(
+    device: &wgpu::Device,
+    pass: &mut wgpu::RenderPass<'_>,
+    pipeline: &wgpu::RenderPipeline,
+    corners: &wgpu::Buffer,
+    indices: &wgpu::Buffer,
+    instances: &[f32],
+) {
+    let count = instances.len() / INSTANCE_FLOATS;
+    if count == 0 {
+        return;
+    }
+    let bytes: Vec<u8> = instances
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("quad instances"),
+        contents: &bytes,
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_vertex_buffer(0, corners.slice(..));
+    pass.set_vertex_buffer(1, buffer.slice(..));
+    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+    pass.draw_indexed(0..6, 0, 0..count as u32);
+}
+
 struct TextCache {
     signature: (String, f32, bool, u16, u32),
     buffer: Buffer,
@@ -201,6 +402,8 @@ struct Gpu {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    /// A vista em que se pinta: pode não ser o formato da superfície.
+    formato: wgpu::TextureFormat,
     #[allow(dead_code)]
     cache: Cache,
     font_system: FontSystem,
@@ -662,139 +865,37 @@ impl Runner {
             (adapter, device, queue)
         });
         let capabilities = surface.get_capabilities(&adapter);
-        let format = capabilities
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(capabilities.formats[0]);
+        let (superficie, formato) = formatos_da_superficie(&capabilities.formats);
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
+            format: superficie,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-            view_formats: vec![],
+            view_formats: if formato == superficie {
+                vec![]
+            } else {
+                vec![formato]
+            },
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
-        let mut atlas = TextAtlas::new(&device, &queue, &cache, format);
+        let mut atlas = atlas_de_texto(&device, &queue, &cache, formato);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("quad pipeline layout"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("quad shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(QUAD_SHADER)),
-        });
-        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("quad pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 8,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x2,
-                            offset: 0,
-                            shader_location: 0,
-                        }],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: (INSTANCE_FLOATS * 4) as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 0,
-                                shader_location: 1,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 16,
-                                shader_location: 2,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 32,
-                                shader_location: 3,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 48,
-                                shader_location: 4,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 64,
-                                shader_location: 5,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 80,
-                                shader_location: 6,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 96,
-                                shader_location: 7,
-                            },
-                        ],
-                    }),
-                ],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let corner_bytes: Vec<u8> = [0.0f32, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        let index_bytes: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let quad_pipeline = pipeline_dos_quads(&device, formato);
+        let (corner_buffer, index_buffer) = malha_do_quad(&device);
         self.gpu = Some(Gpu {
             instance,
-            device: device.clone(),
-            queue: queue.clone(),
+            device,
+            queue,
             surface,
             surface_config,
+            formato,
             cache,
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
@@ -802,16 +903,8 @@ impl Runner {
             atlas,
             text_renderer,
             quad_pipeline,
-            corner_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("quad corners"),
-                contents: &corner_bytes,
-                usage: wgpu::BufferUsages::VERTEX,
-            }),
-            index_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("quad indices"),
-                contents: &index_bytes,
-                usage: wgpu::BufferUsages::INDEX,
-            }),
+            corner_buffer,
+            index_buffer,
         });
     }
 
@@ -994,15 +1087,11 @@ impl Runner {
             }
             wgpu::CurrentSurfaceTexture::Validation => return,
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        // Fundo da janela: o próprio container raiz, com o CANVAS por baixo quando
-        // ele é transparente (ScrollView como raiz, por exemplo).
-        let page = self.root.base_style().background;
-        let page_alpha = page.a.clamp(0.0, 1.0);
-        let clear =
-            |channel: f32, back: f32| (channel * page_alpha + back * (1.0 - page_alpha)) as f64;
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(gpu.formato),
+            ..Default::default()
+        });
+        let limpeza = cor_de_limpeza(self.root.base_style().background);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1014,12 +1103,7 @@ impl Runner {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear(page.r, scene::CANVAS[0]),
-                            g: clear(page.g, scene::CANVAS[1]),
-                            b: clear(page.b, scene::CANVAS[2]),
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(limpeza),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1036,25 +1120,14 @@ impl Runner {
             for (quad, clip) in &caret_quads {
                 quad_instance(quad, *clip, scale, viewport, &mut instances);
             }
-            let count = instances.len() / INSTANCE_FLOATS;
-            if count > 0 {
-                let bytes: Vec<u8> = instances
-                    .iter()
-                    .flat_map(|value| value.to_le_bytes())
-                    .collect();
-                let buffer = gpu
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("quad instances"),
-                        contents: &bytes,
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                pass.set_pipeline(&gpu.quad_pipeline);
-                pass.set_vertex_buffer(0, gpu.corner_buffer.slice(..));
-                pass.set_vertex_buffer(1, buffer.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-                pass.draw_indexed(0..6, 0, 0..count as u32);
-            }
+            pintar_quads(
+                &gpu.device,
+                &mut pass,
+                &gpu.quad_pipeline,
+                &gpu.corner_buffer,
+                &gpu.index_buffer,
+                &instances,
+            );
             if let Err(error) = gpu
                 .text_renderer
                 .render(&gpu.atlas, &gpu.viewport, &mut pass)
@@ -1358,4 +1431,245 @@ pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleCo
         runner: None,
     };
     rodar(EventLoop::new().expect("winit event loop"), app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::TextureFormat::{
+        Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float,
+    };
+
+    /// 256 px × 4 bytes: a linha de cópia já nasce alinhada.
+    const LARGURA: u32 = 256;
+    const ALTURA: u32 = 128;
+
+    #[test]
+    fn a_vista_pintada_nunca_codifica_srgb() {
+        // O que o Windows oferece: a `Srgb` vem primeiro, e era ela a escolhida.
+        let windows = [Bgra8UnormSrgb, Rgba8UnormSrgb, Bgra8Unorm, Rgba8Unorm];
+        assert_eq!(formatos_da_superficie(&windows), (Bgra8Unorm, Bgra8Unorm));
+        assert_eq!(
+            formatos_da_superficie(&[Rgba16Float, Rgba8Unorm]),
+            (Rgba8Unorm, Rgba8Unorm)
+        );
+        assert_eq!(
+            formatos_da_superficie(&[Bgra8UnormSrgb]),
+            (Bgra8UnormSrgb, Bgra8Unorm)
+        );
+    }
+
+    /// Pinta numa textura, com o pipeline, a limpeza e o atlas do app, e lê o pixel de
+    /// volta: só a GPU diz se houve codificação dupla.
+    #[test]
+    fn o_pixel_pintado_e_a_cor_do_documento() {
+        let Some((device, queue)) = gpu_de_teste() else {
+            eprintln!("sem adaptador de GPU: a pintura não foi conferida");
+            return;
+        };
+        // Os dois caminhos: superfície sem `Srgb`, e só `Srgb` pintada por uma vista.
+        for oferecidos in [&[Rgba8UnormSrgb, Rgba8Unorm][..], &[Rgba8UnormSrgb][..]] {
+            let quadro = pintar(&device, &queue, oferecidos);
+            let pixel = |x: u32, y: u32| {
+                let i = ((y * LARGURA + x) * 4) as usize;
+                [quadro[i], quadro[i + 1], quadro[i + 2]]
+            };
+            let perto = |lido: [u8; 3], esperado: [u8; 3]| {
+                assert!(
+                    lido.iter().zip(esperado).all(|(a, b)| a.abs_diff(b) <= 2),
+                    "{oferecidos:?}: pintou {lido:?}, o documento pede {esperado:?}"
+                );
+            };
+            // O miolo do traço é o pixel mais escuro da letra: a cobertura é total.
+            let traco = |esquerda: u32| {
+                (esquerda..esquerda + 56)
+                    .flat_map(|x| (56..ALTURA).map(move |y| pixel(x, y)))
+                    .min_by_key(|p| p.iter().map(|&c| u32::from(c)).sum::<u32>())
+                    .expect("a área tem pixels")
+            };
+
+            assert_eq!(pixel(16, 16), [0x25, 0x63, 0xEB], "quad opaco");
+            assert_eq!(pixel(224, 64), [0xED, 0xF1, 0xF4], "cor de limpeza");
+            // `#2563EB` a 24% (o realce da linha marcada) sobre branco, misturado em sRGB.
+            perto(pixel(56, 16), [203, 218, 250]);
+            // Sombra preta a 50% sobre branco.
+            perto(pixel(136, 16), [128, 128, 128]);
+            assert_eq!(traco(8), [0x25, 0x63, 0xEB], "texto");
+            perto(traco(72), [146, 177, 245]);
+        }
+    }
+
+    fn gpu_de_teste() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        pollster::block_on(async {
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .ok()?;
+            adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .ok()
+        })
+    }
+
+    /// Um quadro com cada tipo de mistura, devolvido em RGBA.
+    fn pintar(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        oferecidos: &[wgpu::TextureFormat],
+    ) -> Vec<u8> {
+        let (superficie, formato) = formatos_da_superficie(oferecidos);
+        let textura = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: LARGURA,
+                height: ALTURA,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: superficie,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[formato],
+        });
+        let vista = textura.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(formato),
+            ..Default::default()
+        });
+
+        let azul = scene::rgba(Color::from_hex("#2563EB").expect("hex"));
+        let branco = scene::rgba(Color::rgb(1.0, 1.0, 1.0));
+        let quad = |x, y, largura, altura, fill, shadow| scene::Quad {
+            rect: RectF::new(x, y, largura, altura),
+            fill,
+            radius: 1.0,
+            border_width: 0.0,
+            border: scene::TRANSPARENT,
+            shape: Shape::Rect,
+            shadow,
+        };
+        let sem = scene::TRANSPARENT;
+        let mut instances = Vec::new();
+        for quad in [
+            quad(0.0, 0.0, 192.0, 128.0, branco, sem),
+            quad(0.0, 0.0, 32.0, 32.0, azul, sem),
+            quad(
+                40.0,
+                0.0,
+                32.0,
+                32.0,
+                [azul[0], azul[1], azul[2], 0.24],
+                sem,
+            ),
+            // Só a sombra, deslocada 40 px: cai de x = 120 a 152.
+            quad(80.0, 0.0, 32.0, 32.0, sem, [40.0, 0.0, 0.0, 0.5]),
+        ] {
+            let viewport = [LARGURA as f32, ALTURA as f32, 0.0, 0.0];
+            quad_instance(&quad, None, 1.0, viewport, &mut instances);
+        }
+
+        let cache = Cache::new(device);
+        let mut viewport = Viewport::new(device, &cache);
+        viewport.update(
+            queue,
+            Resolution {
+                width: LARGURA,
+                height: ALTURA,
+            },
+        );
+        let mut atlas = atlas_de_texto(device, queue, &cache, formato);
+        let mut texto =
+            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        let mut fontes = FontSystem::new();
+        let mut letra = Buffer::new(&mut fontes, Metrics::new(56.0, 64.0));
+        letra.set_text(
+            "H",
+            &Attrs::new().family(Family::SansSerif).weight(Weight(700)),
+            Shaping::Advanced,
+            None,
+        );
+        letra.shape_until_scroll(&mut fontes, false);
+        let area = |left, default_color| TextArea {
+            buffer: &letra,
+            left,
+            top: 56.0,
+            scale: 1.0,
+            bounds: TextBounds::default(),
+            default_color,
+            custom_glyphs: &[],
+        };
+        texto
+            .prepare(
+                device,
+                queue,
+                &mut fontes,
+                &mut atlas,
+                &viewport,
+                [
+                    area(8.0, GlyphColor::rgb(0x25, 0x63, 0xEB)),
+                    area(72.0, GlyphColor::rgba(0x25, 0x63, 0xEB, 128)),
+                ],
+                &mut SwashCache::new(),
+            )
+            .expect("texto");
+
+        let pipeline = pipeline_dos_quads(device, formato);
+        let (corners, indices) = malha_do_quad(device);
+        let destino = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(LARGURA * ALTURA * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let fundo = Color::from_hex("#EDF1F4").expect("hex");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(cor_de_limpeza(fundo)),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pintar_quads(device, &mut pass, &pipeline, &corners, &indices, &instances);
+            texto.render(&atlas, &viewport, &mut pass).expect("texto");
+        }
+        encoder.copy_texture_to_buffer(
+            textura.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &destino,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(LARGURA * 4),
+                    rows_per_image: None,
+                },
+            },
+            textura.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        destino
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("mapear"));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("a GPU termina o quadro");
+        destino
+            .slice(..)
+            .get_mapped_range()
+            .expect("faixa mapeada")
+            .to_vec()
+    }
 }
