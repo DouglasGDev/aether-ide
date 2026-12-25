@@ -793,6 +793,14 @@ pub fn enter(widgets: &[&Widget], app: &mut App, index: usize) -> Vec<Fired> {
     submit(widget, index)
 }
 
+/// O controle de abas que é `index` ou o contém, o de dentro primeiro. A lista vem em pré-ordem:
+/// um ancestral é quem, contado o seu ramo inteiro, ainda alcança o índice.
+fn controle_de_abas_de(widgets: &[&Widget], index: usize) -> Option<usize> {
+    (0..=index).rev().find(|&casa| {
+        widgets[casa].kind == WidgetKind::PageControl && casa + contando(widgets, casa) > index
+    })
+}
+
 /// O Tab com Ctrl é da tira, os demais casos são do foco. A tecla tem dois donos, então um lugar
 /// só decide qual deles atende: a janela, a sonda e qualquer outra boca chamam esta função.
 pub fn tecla_tab(
@@ -805,12 +813,21 @@ pub fn tecla_tab(
     if ctrl {
         let mut widgets = Vec::new();
         crate::layout::flatten(root, &mut widgets);
-        if let Some(index) = inter.focused
-            && widgets
-                .get(index)
-                .is_some_and(|w| w.kind == WidgetKind::PageControl)
+        if let Some(focado) = inter.focused
+            && let Some(controle) = controle_de_abas_de(&widgets, focado)
         {
-            return virar_pagina_ao_lado(&widgets, app, index, shift);
+            let mut fired = Vec::new();
+            if controle != focado {
+                // O que tinha o foco vai para trás da aba: o foco sobe para a tira.
+                inter.focused = Some(controle);
+                inter.caret = 0;
+                inter.anchor = 0;
+                inter.selection = None;
+                fire(widgets[focado], EVENT_ON_BLUR, &mut fired, focado);
+                fire(widgets[controle], EVENT_ON_FOCUS, &mut fired, controle);
+            }
+            fired.extend(virar_pagina_ao_lado(&widgets, app, controle, shift));
+            return fired;
         }
     }
     tab_focus(inter, root, app, shift)

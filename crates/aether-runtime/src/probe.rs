@@ -1649,27 +1649,34 @@ mod tests {
     /// Fora da tira a mesma tecla continua sendo a volta do foco: dois donos, uma decisão — se o
     /// `ctrl_tab` decidisse por conta própria em qualquer foco, o Ctrl+Tab engoliria o Tab.
     #[test]
-    fn o_ctrl_tab_fora_da_tira_anda_o_foco() {
+    fn o_ctrl_tab_fora_do_controle_anda_o_foco() {
         let (root, ctx) = tela_abas(0);
         let mut probe = Probe::tela(root, &ctx);
         probe.tab(false);
-        let na_folha = probe.tab(false).focado().clone();
-        assert_eq!(
-            na_folha.as_deref(),
-            Some("SalvarDados"),
-            "o Tab anda pela folha aberta — a de trás não tem parada"
-        );
-        assert_eq!(probe.aba_da_frente("Painel"), Some(0));
+        probe.tab(false);
+        assert_eq!(probe.tab(false).focado().as_deref(), Some("Nota"));
         probe.ctrl_tab(false);
         assert_eq!(
             probe.aba_da_frente("Painel"),
             Some(0),
-            "sem a tira em foco a tecla não vira página"
+            "fora do controle a tecla não vira página"
         );
+        assert_eq!(probe.focado().as_deref(), Some("Painel"), "só anda o foco");
+    }
+
+    /// Como no `TPageControl`: quem está num campo da página troca de página sem sair à tira.
+    #[test]
+    fn o_ctrl_tab_de_dentro_da_folha_vira_a_pagina() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        probe.tab(false);
+        assert_eq!(probe.tab(false).focado().as_deref(), Some("SalvarDados"));
+        probe.ctrl_tab(false);
+        assert_eq!(probe.aba_da_frente("Painel"), Some(1));
         assert_eq!(
             probe.focado().as_deref(),
-            Some("Nota"),
-            "e o foco anda pelo caminho de sempre"
+            Some("Painel"),
+            "o botão que tinha o foco ficou atrás: o foco sobe para a tira"
         );
     }
 
