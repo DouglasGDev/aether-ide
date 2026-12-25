@@ -73,7 +73,9 @@ impl App {
             .ok_or("O Cargo.toml do app não tem nome.")?
             .to_string();
         Ok(Self {
-            pasta: pasta.to_path_buf(),
+            // Inteiro: as ferramentas do Android rodam de dentro da pasta de montagem, e
+            // um caminho relativo passaria a apontar para outro lugar.
+            pasta: std::path::absolute(pasta).map_err(|erro| erro.to_string())?,
             rotulo: rotulo(&nome),
             pacote: pacote(&nome),
             nome,
@@ -501,6 +503,20 @@ mod tests {
         assert_eq!(pacote("minha_loja"), "br.aether.minha_loja");
         assert_eq!(pacote("2048 & Cia"), "br.aether.app_2048cia");
         assert_eq!(pacote(""), "br.aether.app_");
+    }
+
+    #[test]
+    fn a_pasta_relativa_vira_caminho_inteiro() {
+        let relativa = PathBuf::from(format!("alvo-relativo-{}", std::process::id()));
+        std::fs::create_dir_all(&relativa).unwrap();
+        std::fs::write(
+            relativa.join("Cargo.toml"),
+            format!("[package]\nname = \"x\"\n[[example]]\nname = \"{BIBLIOTECA}\"\n"),
+        )
+        .unwrap();
+        let app = App::ler(&relativa);
+        let _ = std::fs::remove_dir_all(&relativa);
+        assert!(app.expect("app lido").apk().is_absolute());
     }
 
     #[test]
