@@ -13,6 +13,17 @@ O APK é o arquivo de instalação do Android. Aqui o app vira um programa de ve
 
 Você pode copiar o arquivo para o celular e tocar nele. O Android vai pedir para permitir a instalação de fontes desconhecidas.
 
+## Ícone do app
+
+**Projeto → Ícone do app…** mostra como o ícone vai aparecer. Sem escolher nada, o app leva a inicial do nome sobre a cor principal do tema.
+
+- **Escolher imagem…** copia um PNG para a pasta do projeto, como `icone.png`. Prefira um quadrado de 512 × 512 ou maior.
+- Uma imagem que preenche o quadrado todo ocupa o ícone inteiro. As bordas podem ser arredondadas pelo aparelho, então deixe o que importa mais perto do meio.
+- Um desenho com fundo transparente entra menor, sobre fundo branco; se o desenho for claro, sobre fundo escuro.
+- **Voltar ao padrão** não apaga a sua imagem: ela fica como `icone-anterior.png`.
+
+O ícone muda no próximo **Gerar APK**.
+
 ## Instalar pelo cabo
 
 - No celular: **Configurações → Sobre o telefone**, toque sete vezes em **Número da versão**.

@@ -34,7 +34,7 @@ Passo a passo e o que fazer se não conectar: [docs/ajuda/celular.md](docs/ajuda
 
 **Executar → Gerar APK (Android)** cria o arquivo de instalação, com o seu código Rust dentro, e **Instalar no celular (USB)** manda direto para o aparelho. Precisa do Android Studio com o NDK e, uma vez, de `rustup target add aarch64-linux-android`.
 
-É a primeira versão, já aberta num Galaxy F41 com Android 12: o APK leva a chave de teste (não serve para a Play Store), roda só em 64 bits e ainda não inclui fontes de banco ou internet. O iPhone exige um Mac e continua no plano. Detalhes: [docs/ajuda/android.md](docs/ajuda/android.md).
+É a primeira versão, já aberta num Galaxy F41 com Android 12: o app leva um ícone próprio (**Projeto → Ícone do app…**, ou a inicial do nome na cor do tema), o APK leva a chave de teste (não serve para a Play Store), roda só em 64 bits e ainda não inclui fontes de banco ou internet. O iPhone exige um Mac e continua no plano. Detalhes: [docs/ajuda/android.md](docs/ajuda/android.md).
 
 ## Do zero ao app rodando
 
@@ -159,7 +159,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), **toque longo no botão (`onLongPress` aos 0,5 s, no lugar do clique)**, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
 | Ver no celular por QR code, atualizando enquanto você edita (desenho e navegação, sem o código de `handlers.rs`) | ✅ |
-| APK Android: gerar e instalar pela IDE, toque, botão Voltar e teclado | 🧪 primeira versão: abre num aparelho real |
+| APK Android: gerar e instalar pela IDE, ícone do app, toque, botão Voltar e teclado | 🧪 primeira versão: abre num aparelho real |
 | Runtime iOS | 🚧 planejado |
 | Âncoras no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
 | Layout responsivo por flex: o container liga `flex` no inspetor e passa a distribuir os filhos — sentido, `gap`, percentual da janela, `min`/`max`, margem e `flex_grow` — e o app gerado recebe `.layout(...)` só quando pediu; documento sem flex continua gerando o mesmo `ui.rs` de antes | ✅ |
