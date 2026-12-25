@@ -2764,7 +2764,10 @@ três botões, e o botão voltar do usuário sai da tela inteira em vez de volta
    os dois **Bloqueiro**, os dois apontando para o **filho** que está errado — quem salta do aviso
    tem de cair na peça errada, não no pai dela. É a rede para o `.aether` escrito à mão, que não
    passa por `commands.rs`.
-9. A prancheta (`aether-designer/src/canvas.rs`): desenha a tira com a geometria do core e o zoom do
+9. `aether-widgets/src/ui.rs`: as duas peças recebem glifo próprio na paleta (`Icon::Tabs`,
+   `Icon::TabSheet`) — o contrato `cada_componente_tem_o_seu_glifo` recusa duas peças com o mesmo
+   desenho, e sem isso elas cairiam no `_ => Icon::Container` compartilhado.
+10. A prancheta (`aether-designer/src/canvas.rs`): desenha a tira com a geometria do core e o zoom do
    canvas, o clique na casa grava `selected` **pelo histórico** (um aperto, um passo de desfazer;
    apertar a folha aberta não empurra nada), o arrasto solta peça que não é aba dentro da folha
    aberta — onde ela aparece — e aba solta sobre o conteúdo sobe até o controle, e a folha obedece o
@@ -2773,7 +2776,7 @@ três botões, e o botão voltar do usuário sai da tela inteira em vez de volta
 
 **O que doeu.**
 
-- **O aperto que não existia.** O teste do clique na tira fallhou acusando o código de produção, que
+- **O aperto que não existia.** O teste do clique na tira falhou acusando o código de produção, que
   estava certo: o `clicked()` do egui só nasce quando pressão e soltura caem **em quadros
   diferentes** — no mesmo quadro a área vê só a soltura. Era a mesma razão que já obrigava o helper
   `dupla` do harness a espalhar os eventos; a lição é que o gesto sintético precisa de um quadro por
@@ -2792,9 +2795,20 @@ três botões, e o botão voltar do usuário sai da tela inteira em vez de volta
 - **Um `mutable` e um argumento morto**: o `controle` do teste novo nunca era mutado, e
   `virar_pagina_ao_lado(reverse = true)` ainda não tem tecla — o parâmetro fica porque o Ctrl+Tab da
   lista de pendências é ele, e está escrito em «O que isto não é».
+- **A colisão não era de texto, era de contrato.** Enquanto a fase abria, a `main` recebeu outra
+  linha de trabalho (ícones por componente e os painéis de código da IDE). O rebase passou limpo —
+  nenhum conflito — e mesmo assim o workspace quebrou: `component_icon` tem um `_ => Icon::Container`
+  no fim, e os dois tipos novos caíram nele, violando o teste contrato que a outra linha escrevera.
+  Nenhum dos dois lados tocou a mesma linha; o que conflitou foi a **premissa** de um (`cada peça da
+  paleta tem glifo único`) com a novidade do outro. A lição é que adicionar componente ao modelo tem
+  um pedágio espalhado — paleta, auditoria, inspetor, codegen, glifo — e a rede que cobra isso é o
+  `cargo test --workspace` depois do merge, não o `git status` limpo.
 
-**As suítes.** core 186 (+5), data 58, designer 26 (+5), widgets 18 (+1), codegen 70 (+1), IDE 98,
-inspector 16, runtime 161 (+6) — **633 passes**, 0 falhas (eram 615). Os quatro gates verdes.
+**As suítes.** Na fase: core 186 (+5), data 58, designer 26 (+5), widgets 18 (+1), codegen 70 (+1),
+IDE 98, inspector 16, runtime 161 (+6) — **633 passes**, 0 falhas (eram 615). Depois do rebase sobre a
+main que trouxe os painéis de código e os glifos: core 186, data 58, designer 26, widgets 19,
+codegen 73, IDE 112, inspector 18, runtime 161 — **653 passes**, 0 falhas, com os quatro gates
+verdes nessa árvore. Os quatro gates verdes.
 Mutação provada uma a uma: tirar o gate de casa repetida do clique cai
 `clicar_na_tira_da_prancheta_grava_a_pagina_aberta`; desligar o bloco inteiro cai o mesmo teste pelo
 outro lado; soltar o `aceita_como_filho` no destino do arrasto cai
