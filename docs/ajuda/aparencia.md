@@ -27,4 +27,4 @@ Um **Texto** com altura para duas linhas quebra sozinho. Para ficar numa linha s
 
 ## Um exemplo pronto
 
-O projeto `examples/vitrine` usa o tema Meia-noite, cartões, abas, barras de progresso e navegação entre três telas. Abra o arquivo `vitrine.aetherproj` e aperte **Rodar**.
+O projeto `examples/vitrine` usa o tema Meia-noite, cartões, abas, barras de progresso e navegação entre quatro telas. Abra o arquivo `vitrine.aetherproj` e aperte **Rodar**.

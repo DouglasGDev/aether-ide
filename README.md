@@ -32,6 +32,7 @@ The IDE opens a **test project**: a copy of [`examples/vitrine`](examples/vitrin
 - **Your code stays yours:** logic lives in `handlers.rs`; the rest is regenerated.
 - **Live preview on your phone:** scan a QR code and watch the screen change while you edit (design and navigation; your Rust code runs in the built app).
 - **Android APK from the IDE:** first version, signed with a test key, 64-bit only, no database or network sources yet.
+- **Phone features from your Rust code:** camera, gallery, location (asking for permission), vibration, share and links.
 - **Data binding:** CSV, SQLite, ODBC (Windows) and REST.
 - **Headless validation:** `F6` or `--validar` clicks every action without opening the app.
 - **Styling without CSS:** utility classes such as `bg-primary rounded-lg p-4`, plus ready-made themes.

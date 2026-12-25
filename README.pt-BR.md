@@ -32,6 +32,7 @@ A IDE abre num **projeto de teste**: uma cópia de [`examples/vitrine`](examples
 - **Seu código continua seu:** a lógica mora no `handlers.rs`; o resto é regerado.
 - **Ver no celular:** leia um QR code e a tela muda enquanto você edita (desenho e navegação; o seu código Rust roda no app compilado).
 - **APK para Android pela IDE:** primeira versão, com chave de teste, só 64 bits, ainda sem fontes de banco ou internet.
+- **Recursos do celular no seu código Rust:** câmera, galeria, localização (pedindo a permissão), vibração, compartilhar e links.
 - **Dados ligados à tela:** CSV, SQLite, ODBC (Windows) e REST.
 - **Validação sem abrir o app:** `F6` ou `--validar` clicam cada ação desenhada.
 - **Estilo sem CSS:** classes como `bg-primary rounded-lg p-4` e temas prontos.

@@ -29,6 +29,10 @@ const TEXTOS: &[(&str, &str)] = &[
         include_str!("../../../../docs/ajuda/android.md"),
     ),
     (
+        "Câmera e recursos do celular",
+        include_str!("../../../../docs/ajuda/recursos.md"),
+    ),
+    (
         "Eventos e código",
         include_str!("../../../../docs/ajuda/eventos.md"),
     ),

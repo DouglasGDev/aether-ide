@@ -446,11 +446,31 @@ fn trechos_do_componente(tipo: &ComponentType, nome: &str) -> Vec<(&'static str,
             ),
             ("Virar a aba", format!("app.set_selected({n}, {MARCA}0);")),
         ],
-        // Quem só guarda ou mostra outros não tem texto para ler.
-        ComponentType::Container
-        | ComponentType::ScrollView
-        | ComponentType::Image
-        | ComponentType::TabPage => Vec::new(),
+        ComponentType::Image => vec![
+            ("Tirar foto aqui", format!("app.tirar_foto({n});{MARCA}")),
+            (
+                "Escolher da galeria",
+                format!("app.escolher_foto({n});{MARCA}"),
+            ),
+            (
+                "Se tiver foto",
+                format!("if let Some(arquivo) = app.foto({n}) {{\n    {MARCA}\n}}"),
+            ),
+            (
+                "Tirar a foto da tela",
+                format!("app.mostrar_foto({n}, \"\");{MARCA}"),
+            ),
+        ],
+        // Quem só guarda outros não tem texto para ler.
+        ComponentType::Container | ComponentType::ScrollView | ComponentType::TabPage => Vec::new(),
+        ComponentType::Text | ComponentType::TextInput | ComponentType::Memo => {
+            let mut trechos: Vec<(&'static str, String)> = texto.into();
+            trechos.push((
+                "Escrever a localização",
+                format!("app.pedir_localizacao({n});{MARCA}"),
+            ));
+            trechos
+        }
         _ => texto.into(),
     }
 }
@@ -469,6 +489,16 @@ fn trechos_do_app(telas: &[String]) -> Vec<(String, String)> {
     if !telas.is_empty() {
         out.push(("Voltar".to_string(), format!("app.back();{MARCA}")));
     }
+    // O que o celular faz sem depender de um componente.
+    let do_aparelho = [
+        ("Vibrar", format!("app.vibrar(80);{MARCA}")),
+        ("Compartilhar", format!("app.compartilhar(\"{MARCA}\");")),
+        (
+            "Abrir link",
+            format!("app.abrir_link(\"https://{MARCA}\");"),
+        ),
+    ];
+    out.extend(do_aparelho.map(|(rotulo, codigo)| (rotulo.to_string(), codigo)));
     out
 }
 
