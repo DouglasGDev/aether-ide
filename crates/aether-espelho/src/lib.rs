@@ -16,6 +16,7 @@ pub use rede::enderecos_locais;
 pub use sessao::Desenho;
 
 use std::io;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -31,13 +32,25 @@ impl Espelho {
     /// Liga na `porta` pedida, ou na próxima livre. A `chave` de uma sessão anterior
     /// mantém válido o endereço que o celular já abriu; vazia, nasce uma nova.
     pub fn ligar(porta: u16, chave: &str) -> io::Result<Self> {
+        Self::ligar_em(Ipv4Addr::UNSPECIFIED, porta, chave)
+    }
+
+    /// Como `ligar`, escutando numa interface só. Os testes usam a local, para o firewall
+    /// não perguntar a cada compilação.
+    pub fn ligar_em(interface: Ipv4Addr, porta: u16, chave: &str) -> io::Result<Self> {
         let chave = if chave.len() >= 16 {
             chave.to_string()
         } else {
             chave_nova()?
         };
         let (comandos, mural) = sessao::abrir();
-        let servidor = servidor::abrir(porta, chave.clone(), comandos.clone(), Arc::clone(&mural))?;
+        let servidor = servidor::abrir(
+            interface,
+            porta,
+            chave.clone(),
+            comandos.clone(),
+            Arc::clone(&mural),
+        )?;
         Ok(Self {
             porta: servidor.porta(),
             chave,

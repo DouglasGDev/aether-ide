@@ -2,7 +2,7 @@
 //! mudou.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 
 use aether_core::{
     ComponentNode, ComponentType, DesignDocument, Dimension, EventBinding, EventHandler, NavMode,
@@ -111,7 +111,7 @@ fn textos(quadro: &Value) -> Vec<&str> {
 
 #[test]
 fn o_que_muda_no_editor_chega_e_o_toque_navega() {
-    let espelho = Espelho::ligar(47_900, "").unwrap();
+    let espelho = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_900, "").unwrap();
     espelho.atualizar(desenho("antes", "Inicio"));
     let mut celular = Celular {
         porta: espelho.porta(),
@@ -153,7 +153,7 @@ fn o_que_muda_no_editor_chega_e_o_toque_navega() {
 
 #[test]
 fn sem_a_chave_nada_sai_e_a_chave_guardada_continua_valendo() {
-    let primeiro = Espelho::ligar(47_920, "").unwrap();
+    let primeiro = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_920, "").unwrap();
     let chave = primeiro.chave().to_string();
     assert_eq!(chave.len(), 16);
     for alvo in ["/", "/quadro?v=0", "/quadro?k=errada&v=0"] {
@@ -169,6 +169,6 @@ fn sem_a_chave_nada_sai_e_a_chave_guardada_continua_valendo() {
     assert!(primeiro.endereco("10.0.0.2").ends_with(&chave));
     assert!(aether_espelho::qr(primeiro.endereco("192.168.100.100").as_bytes()).is_some());
     drop(primeiro);
-    let segundo = Espelho::ligar(47_920, &chave).unwrap();
+    let segundo = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_920, &chave).unwrap();
     assert_eq!(segundo.chave(), chave);
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -52,6 +52,7 @@ impl Servidor {
 }
 
 pub(crate) fn abrir(
+    interface: Ipv4Addr,
     porta: u16,
     chave: String,
     comandos: Sender<Comando>,
@@ -59,8 +60,8 @@ pub(crate) fn abrir(
 ) -> io::Result<Servidor> {
     let escuta = (0..10)
         .filter_map(|passo| porta.checked_add(passo))
-        .find_map(|p| TcpListener::bind(("0.0.0.0", p)).ok())
-        .map_or_else(|| TcpListener::bind(("0.0.0.0", 0)), Ok)?;
+        .find_map(|p| TcpListener::bind((interface, p)).ok())
+        .map_or_else(|| TcpListener::bind((interface, 0)), Ok)?;
     let porta = escuta.local_addr()?.port();
     let estado = Arc::new(Estado {
         chave,

@@ -1,5 +1,6 @@
 //! Ver no celular: o QR code do espelho e o envio de cada mudança do editor.
 
+use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use aether_espelho::{Desenho, Espelho};
@@ -37,7 +38,14 @@ impl AetherIde {
         if self.celular.espelho.is_some() {
             return;
         }
-        match Espelho::ligar(self.options.espelho_porta, &self.options.espelho_chave) {
+        // Nos testes, só a própria máquina: o firewall não precisa ser perguntado.
+        let interface = if cfg!(test) {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        let porta = self.options.espelho_porta;
+        match Espelho::ligar_em(interface, porta, &self.options.espelho_chave) {
             Ok(espelho) => {
                 self.options.espelho = true;
                 self.options.espelho_porta = espelho.porta();
