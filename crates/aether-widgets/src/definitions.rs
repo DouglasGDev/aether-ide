@@ -312,10 +312,7 @@ mod tests {
         let defs = all_widget_defs();
         assert_eq!(defs.len(), tipos_reais().len());
         for tipo in tipos_reais() {
-            let vezes = defs
-                .iter()
-                .filter(|def| def.component_type == tipo)
-                .count();
+            let vezes = defs.iter().filter(|def| def.component_type == tipo).count();
             assert_eq!(vezes, 1, "{tipo:?} aparece {vezes} vezes na paleta");
             let def = defs.iter().find(|d| d.component_type == tipo).unwrap();
             assert!(!def.display_name.is_empty(), "{tipo:?} sem nome na paleta");
