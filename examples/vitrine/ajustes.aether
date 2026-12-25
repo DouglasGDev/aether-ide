@@ -483,6 +483,61 @@
                 ],
             ),
             (
+                id: (47),
+                name: Some("Recursos"),
+                component_type: Button,
+                properties: (
+                    entries: {
+                        "enabled": Boolean(true),
+                        "label": String("Recursos do celular"),
+                    },
+                ),
+                layout: (
+                    x: 20.0,
+                    y: 450.0,
+                    width: Px(320.0),
+                    height: Px(44.0),
+                    min_width: Auto,
+                    min_height: Auto,
+                    max_width: Auto,
+                    max_height: Auto,
+                    margin: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    padding: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    flex: false,
+                    flex_direction: Row,
+                    justify_content: Start,
+                    align_items: Stretch,
+                    gap: 0.0,
+                    flex_grow: 0.0,
+                ),
+                children: [],
+                events: [
+                    (
+                        source: (47),
+                        event_name: "onClick",
+                        handler: CallFunction("abrir_aparelho_on_click"),
+                        nav: Some((
+                            screen: "Aparelho",
+                            mode: Push,
+                        )),
+                    ),
+                ],
+                visible: true,
+                classes: [
+                    "btn-secondary",
+                ],
+            ),
+            (
                 id: (45),
                 name: Some("Salvar"),
                 component_type: Button,

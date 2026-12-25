@@ -41,6 +41,50 @@ pub fn salvar_on_click(app: &mut App) {
     }
 }
 
+/// chamado por: Aparelho · TirarFoto [onClick]
+pub fn tirar_foto_on_click(app: &mut App) {
+    // Abre a câmera. A foto aparece no componente "Foto".
+    app.tirar_foto("Foto");
+}
+
+/// chamado por: Aparelho · DaGaleria [onClick]
+pub fn escolher_foto_on_click(app: &mut App) {
+    app.escolher_foto("Foto");
+}
+
+/// chamado por: Aparelho · Foto [onChange]
+pub fn foto_on_change(app: &mut App) {
+    app.vibrar(60);
+    app.message("Foto pronta.");
+}
+
+/// chamado por: Aparelho · OndeEstou [onClick]
+pub fn onde_estou_on_click(app: &mut App) {
+    // O Android pergunta se pode. A resposta vai para o texto "Onde".
+    app.message("Procurando a localização…");
+    app.pedir_localizacao("Onde");
+}
+
+/// chamado por: Aparelho · Onde [onChange]
+pub fn onde_on_change(app: &mut App) {
+    app.message("Localização recebida.");
+}
+
+/// chamado por: Aparelho · Vibrar [onClick]
+pub fn vibrar_on_click(app: &mut App) {
+    app.vibrar(200);
+}
+
+/// chamado por: Aparelho · Compartilhar [onClick]
+pub fn compartilhar_on_click(app: &mut App) {
+    app.compartilhar("Fiz este app no Aether.");
+}
+
+/// chamado por: Aparelho · AbrirSite [onClick]
+pub fn abrir_site_on_click(app: &mut App) {
+    app.abrir_link("https://douglasgdev.github.io/aether-ide/");
+}
+
 /// "R$ 12.480" vira 12480.
 fn so_numeros(texto: Option<&str>) -> u32 {
     let digitos: String = texto

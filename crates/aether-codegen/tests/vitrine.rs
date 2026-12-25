@@ -36,7 +36,7 @@ fn a_vitrine_abre_e_vira_app_com_o_tema_dela() {
         .iter()
         .filter(|a| a.path.starts_with("src/screens/") && !a.path.ends_with("mod.rs"))
         .count();
-    assert_eq!(modulos, 3, "um módulo por tela");
+    assert_eq!(modulos, 4, "um módulo por tela");
     // Só para rodar o app à mão: `VITRINE_DESTINO=pasta cargo test -p aether-codegen`.
     if let Ok(destino) = std::env::var("VITRINE_DESTINO") {
         for arquivo in &arquivos {

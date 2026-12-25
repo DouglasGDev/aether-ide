@@ -15,5 +15,9 @@
             name: "Ajustes",
             file: "ajustes.aether",
         ),
+        (
+            name: "Aparelho",
+            file: "aparelho.aether",
+        ),
     ],
 )
