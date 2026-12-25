@@ -1548,17 +1548,17 @@ pub fn confirmar_on_click(app: &mut App) {
 
     #[test]
     fn prosa_no_handlers_rs_de_verdade_da_loja() {
-        let caminho = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/loja/loja_app/src/handlers.rs");
-        let fonte = std::fs::read_to_string(&caminho).expect("o app gerado da loja está no repo");
-        let funcoes = funcoes_do_arquivo(&fonte);
+        // Cópia versionada: o app gerado em examples/loja/loja_app é ignorado pelo git,
+        // e os dois corpos escritos à mão só existiriam na máquina de quem os escreveu.
+        let fonte = include_str!("../tests/fixtures/loja_handlers.rs");
+        let funcoes = funcoes_do_arquivo(fonte);
         assert_eq!(funcoes.len(), 29, "uma função por pub fn do arquivo");
         assert_eq!(
             funcoes.iter().filter(|f| !f.stub).count(),
             2,
             "só pedidos_on_change e fornecedor_on_change têm corpo escrito na loja"
         );
-        let achados = busca_no_corpo(&fonte, "cliente");
+        let achados = busca_no_corpo(fonte, "cliente");
         assert_eq!(
             achados
                 .iter()
