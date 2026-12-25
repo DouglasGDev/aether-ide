@@ -148,6 +148,10 @@ pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
         "GroupBox" | "ProgressBar" => &[],
         "Switch" => &[EVENT_ON_CHANGE],
         "Slider" => &[EVENT_ON_CHANGE],
+        // A aba que virou é a mudança: o autor amarra ali o que depende de qual página está na
+        // frente. Uma `TabPage` não tem gesto próprio — quem responde é o `PageControl` dela.
+        "PageControl" => &[EVENT_ON_CHANGE],
+        "TabPage" => &[],
         "ScrollView" => &[EVENT_ON_SCROLL],
         "ListView" => &[EVENT_ON_CHANGE, EVENT_ON_SCROLL],
         _ => &[EVENT_ON_CLICK],

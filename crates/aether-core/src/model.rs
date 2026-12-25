@@ -90,6 +90,12 @@ pub enum ComponentType {
     Switch,
     Slider,
     ProgressBar,
+    /// O `TPageControl` do Delphi: uma tira de abas e, diante delas, a página da vez. É como o
+    /// autor põe várias telas dentro de um form sem sair dele.
+    PageControl,
+    /// O `TTabSheet`: só existe dentro de um [`ComponentType::PageControl`] e é o único filho
+    /// que ele aceita. A legenda da aba é a propriedade `caption`.
+    TabPage,
     Custom(String),
 }
 
@@ -97,8 +103,30 @@ impl ComponentType {
     pub fn accepts_children(&self) -> bool {
         matches!(
             self,
-            Self::Container | Self::ScrollView | Self::ListView | Self::GroupBox
+            Self::Container
+                | Self::ScrollView
+                | Self::ListView
+                | Self::GroupBox
+                | Self::PageControl
+                | Self::TabPage
         )
+    }
+
+    /// Um `PageControl` só sabe mostrar [`ComponentType::TabPage`]s: é o que faz a aba ter para
+    /// onde mandar o conteúdo.
+    pub fn is_page_control(&self) -> bool {
+        matches!(self, Self::PageControl)
+    }
+
+    pub fn is_tab_page(&self) -> bool {
+        matches!(self, Self::TabPage)
+    }
+
+    /// O par do Delphi: a aba só cabe num controle de abas, e o controle só aceita abas. É uma
+    /// regra só porque as duas metades se definem — fora do controle a aba não tem tira para
+    /// virar, e dentro do controle uma peça solta nunca apareceria na tela.
+    pub fn aceita_como_filho(&self, child: &ComponentType) -> bool {
+        self.is_page_control() == child.is_tab_page()
     }
 }
 
@@ -301,5 +329,28 @@ impl DesignDocument {
 impl Default for DesignDocument {
     fn default() -> Self {
         Self::new("Untitled")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Página de abas é um par: a folha só cabe no controle e o controle só aceita folha. Deixar o
+    /// contrário passar cria conteúdo que nenhuma tira mostra — invisível no desenho e no app.
+    #[test]
+    fn a_pagina_de_abas_so_aceita_a_folha_e_a_folha_so_cabe_nela() {
+        let controle = ComponentType::PageControl;
+        let aba = ComponentType::TabPage;
+        let form = ComponentType::Container;
+        assert!(controle.aceita_como_filho(&aba));
+        assert!(aba.aceita_como_filho(&controle));
+        assert!(!controle.aceita_como_filho(&ComponentType::Button));
+        assert!(!controle.aceita_como_filho(&controle));
+        assert!(!aba.aceita_como_filho(&aba));
+        assert!(!form.aceita_como_filho(&aba), "aba solta no form");
+        assert!(form.aceita_como_filho(&ComponentType::Button));
+        // Quem não aceita filho nenhum também não aceita aba.
+        assert!(!ComponentType::Image.aceita_como_filho(&aba));
     }
 }

@@ -176,3 +176,56 @@ impl Default for LayoutConstraints {
         }
     }
 }
+
+/// Altura da tira de abas de um `TPageControl`, em pixels do desenho. Dono único: a prancheta,
+/// o runtime e a paleta medem a página por este número — senão a caixa pintada e a área onde o
+/// autor desenha deixariam de bater.
+pub const ABA_ALTURA: f32 = 28.0;
+
+/// Quanto uma aba pede de largura pelo que está escrito nela. A medição de glifos mora em quem
+/// desenha, então a tira é contada em caracteres, com folga para a borda e teto para que uma
+/// legenda longa não empurre as outras para fora do controle.
+fn largura_pedida(rotulo: &str) -> f32 {
+    (rotulo.chars().count() as f32 * 8.0 + 24.0).clamp(48.0, 200.0)
+}
+
+/// As larguras das abas de uma tira, na ordem dos rótulos, dentro da largura do controle. Cabendo
+/// as larguras naturais, cada aba mede o que pede — como no Delphi. Não cabendo, as abas dividem a
+/// tira em partes iguais e a legenda que sobra é cortada pela pintura: a tira nunca sai do
+/// controle, porque uma aba fora da tela é uma página impossível de alcançar.
+///
+/// Devolve só as larguras: runtime e prancheta têm tipos de retângulo próprios e cada um aplica a
+/// sua origem — é a conta que é única, não o retângulo.
+pub fn larguras_das_abas(rotulos: &[String], largura: f32) -> Vec<f32> {
+    if rotulos.is_empty() || largura <= 0.0 {
+        return Vec::new();
+    }
+    let naturais: f32 = rotulos.iter().map(|r| largura_pedida(r)).sum();
+    let igual = naturais > largura;
+    let passo = (largura / rotulos.len() as f32).max(1.0);
+    rotulos
+        .iter()
+        .map(|rotulo| {
+            if igual {
+                passo
+            } else {
+                largura_pedida(rotulo).min(largura)
+            }
+        })
+        .collect()
+}
+
+/// A caixa da página dentro de um controle de abas: a tira toma o topo e a borda toma o resto.
+/// Devolve `(deslocamento_y, largura, altura)` relativos ao canto do controle, pelo mesmo motivo
+/// de [`larguras_das_abas`] — quem pinta e quem calcula o retângulo têm tipos diferentes.
+///
+/// `escala` é o zoom de quem desenha: a app pinta em 1 e a prancheta do IDE pinta ampliada, e as
+/// duas têm de mostrar a mesma página no mesmo lugar da caixa.
+pub fn caixa_da_pagina(largura: f32, altura: f32, borda: f32, escala: f32) -> (f32, f32, f32) {
+    let tira = ABA_ALTURA * escala;
+    (
+        tira + borda,
+        (largura - borda * 2.0).max(1.0),
+        (altura - tira - borda * 2.0).max(1.0),
+    )
+}

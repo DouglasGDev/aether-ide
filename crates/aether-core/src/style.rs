@@ -1412,6 +1412,19 @@ impl<'a> StyleResolver<'a> {
                 style.border_width = 0.0;
                 style.radius = 4.0;
             }
+            // O `PageControl` é a caixa da página da vez; a aba não pinta nada porque quem
+            // desenha a tira e o contorno é o controle — assim a aba da frente continua o
+            // traço da caixa em vez de cortá-lo.
+            T::PageControl => {
+                style.background = token("surface", white);
+                style.border_width = 1.0;
+                style.radius = 4.0;
+            }
+            T::TabPage => {
+                style.background = clear;
+                style.border_width = 0.0;
+                style.radius = 0.0;
+            }
             T::Custom(_) => style.border_width = 0.0,
         }
         style
