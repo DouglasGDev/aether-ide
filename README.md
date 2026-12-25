@@ -26,9 +26,15 @@ Clique em **Celular** na IDE, leia o QR code com a câmera e a tela aparece no a
 
 - Navegação, toques, listas e digitação funcionam no celular.
 - O código de `handlers.rs` só roda no app compilado (`F5`).
-- Não é um APK: os runtimes Android e iOS continuam no plano.
+- Não é um APK. Para o app instalável, veja a seção abaixo.
 
 Passo a passo e o que fazer se não conectar: [docs/ajuda/celular.md](docs/ajuda/celular.md).
+
+## APK para Android
+
+**Executar → Gerar APK (Android)** cria o arquivo de instalação, com o seu código Rust dentro, e **Instalar no celular (USB)** manda direto para o aparelho. Precisa do Android Studio com o NDK e, uma vez, de `rustup target add aarch64-linux-android`.
+
+É a primeira versão, ainda não testada num aparelho: o APK leva a chave de teste (não serve para a Play Store), roda só em 64 bits e ainda não inclui fontes de banco ou internet. O iPhone exige um Mac e continua no plano. Detalhes: [docs/ajuda/android.md](docs/ajuda/android.md).
 
 ## Do zero ao app rodando
 
@@ -82,7 +88,7 @@ A aparência segue a mesma ideia: **tokens de design e classes utilitárias no e
 
 Rust tem ótimas ferramentas para o backend e um vácuo no desenvolvimento visual de UI de aplicação: montar tela à mão em código é lento para protótipo, e as alternativas visuais ou amarram você a um ecossistema pesado (Electron, Qt) ou a um framework específico demais. O Aether quer ser o caminho do meio que o Delphi abriu nos anos 90: **o designer é a fonte da verdade da tela, o código é a fonte da verdade do comportamento**, e o resto é gerado e regerado sem medo.
 
-A tela é um documento (`.aether`, RON) versionável; a geração é determinística; o runtime é o mesmo contrato em todas as plataformas. Desktop primeiro; Android e iOS são as próximas fases do plano.
+A tela é um documento (`.aether`, RON) versionável; a geração é determinística; o runtime é o mesmo contrato em todas as plataformas. Desktop primeiro; o Android está na primeira versão e o iOS é a fase seguinte.
 
 ## Fluxo de trabalho
 
@@ -153,7 +159,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), **toque longo no botão (`onLongPress` aos 0,5 s, no lugar do clique)**, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
 | Ver no celular por QR code, atualizando enquanto você edita (desenho e navegação, sem o código de `handlers.rs`) | ✅ |
-| Runtime Android | 🚧 planejado |
+| APK Android: gerar e instalar pela IDE, toque, botão Voltar e teclado | 🧪 falta testar em aparelho |
 | Runtime iOS | 🚧 planejado |
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
 | Layout responsivo por flex: o container liga `flex` no inspetor e passa a distribuir os filhos — sentido, `gap`, percentual da janela, `min`/`max`, margem e `flex_grow` — e o app gerado recebe `.layout(...)` só quando pediu; documento sem flex continua gerando o mesmo `ui.rs` de antes | ✅ |

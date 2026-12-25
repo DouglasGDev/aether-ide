@@ -3105,6 +3105,45 @@ mod tests {
     }
 
     #[test]
+    fn o_fim_da_montagem_do_apk_e_dito_na_saida() {
+        let terminar = |codigo: &str| {
+            let (casca, opcao) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
+            let mut filho = std::process::Command::new(casca)
+                .args([opcao, codigo])
+                .spawn()
+                .expect("processo de teste");
+            let mut app = AetherIde::default();
+            app.saida.acompanhar(&mut filho, app.ctx.clone());
+            app.saida.apk = Some("apk".into());
+            app.run_child = Some(filho);
+            let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.run_child.is_some() && std::time::Instant::now() < limite {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                app.poll_run();
+            }
+            app
+        };
+        let pronto = terminar("exit 0");
+        assert_eq!(pronto.saida.fase, Fase::Pronto);
+        assert!(
+            pronto.message.starts_with("APK pronto"),
+            "{}",
+            pronto.message
+        );
+        let falhou = terminar("exit 1");
+        assert_eq!(falhou.saida.fase, Fase::Falhou);
+        assert!(
+            falhou.message.starts_with("O APK não saiu"),
+            "{}",
+            falhou.message
+        );
+    }
+
+    #[test]
     fn o_apk_e_montado_pela_propria_ide_na_pasta_do_app() {
         let cmd = comando_do_apk(Path::new("aether-ide"), Path::new("loja_app"), false);
         let args: Vec<_> = cmd.get_args().collect();

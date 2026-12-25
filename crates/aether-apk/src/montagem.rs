@@ -263,6 +263,8 @@ pub fn montar(app: &App, f: &Ferramentas, diga: &dyn Fn(&str)) -> Result<PathBuf
             .arg(chave(f)?)
             .args(["--ks-pass", &format!("pass:{SENHA_DE_TESTE}")])
             .args(["--key-pass", &format!("pass:{SENHA_DE_TESTE}")])
+            // O `.idsig` da v4 só serve para instalar aos pedaços e só atrapalha na pasta.
+            .args(["--v4-signing-enabled", "false"])
             .args(["--ks-key-alias", APELIDO_DE_TESTE, "--out"])
             .arg(&saida)
             .arg("alinhado.apk")
