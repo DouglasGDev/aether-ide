@@ -136,7 +136,7 @@ pub fn conferir(projeto: &AppProject, docs: &[(String, DesignDocument)]) -> Rela
         let mut probe = match origem {
             Some(antes) => {
                 let mut sonda = Probe::desenho(&antes.tela, &pares, fontes.clone());
-                sonda.agir(&antes.componente);
+                sonda.disparar(&antes.componente, antes.evento);
                 sonda
             }
             None => Probe::desenho(&plano.tela, &pares, fontes.clone()),
@@ -147,7 +147,7 @@ pub fn conferir(projeto: &AppProject, docs: &[(String, DesignDocument)]) -> Rela
             .cursor
             .as_ref()
             .and_then(|(fonte, _)| probe.registro(fonte));
-        probe.agir(&plano.componente);
+        probe.disparar(&plano.componente, plano.evento);
         confere_acao(&mut rel, plano, origem, &antes_tela, antes_cursor, &probe);
     }
 
@@ -481,6 +481,44 @@ mod tests {
         assert!(
             achado(&rel, "acao-nao-rodou").is_none(),
             "escolher a linha dispara o onChange: {}",
+            rel.texto()
+        );
+    }
+
+    #[test]
+    fn os_gestos_sao_feitos_como_gestos_e_nao_como_clique() {
+        let mut docs = docs_bons();
+        let gesto = |alvo: u64, nome: &str| aether_core::EventBinding {
+            source: aether_core::ComponentId(alvo),
+            event_name: nome.into(),
+            handler: EventHandler::CallFunction("vazia".into()),
+            nav: Some(NavTarget::to("Cardapio", NavMode::Push)),
+            cursor: None,
+        };
+        // Na tela inteira e num botão: nenhum dos dois responde a um clique.
+        let raiz = docs[0].1.root.id.0;
+        docs[0]
+            .1
+            .root
+            .events
+            .push(gesto(raiz, aether_core::EVENT_ON_SWIPE_LEFT));
+        let mut botao = em(no(ComponentType::Button, "Segure"), 20.0, 230.0);
+        let id = botao.id.0;
+        botao
+            .events
+            .push(gesto(id, aether_core::EVENT_ON_LONG_PRESS));
+        docs[0].1.root.children.push(botao);
+        let rel = conferir(&projeto(), &docs);
+        assert_eq!(
+            rel.acoes
+                .iter()
+                .filter(|plano| plano.evento != aether_core::EVENT_ON_CLICK)
+                .count(),
+            2
+        );
+        assert!(
+            achado(&rel, "acao-nao-leva-a-tela").is_none(),
+            "{}",
             rel.texto()
         );
     }

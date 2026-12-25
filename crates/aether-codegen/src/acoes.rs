@@ -1712,9 +1712,9 @@ pub fn confirmar_on_click(app: &mut App) {
         }
         assert_eq!(
             nomes.len(),
-            5,
-            "um nome por evento vivível — a raiz também tem onClick e cada botão tem os dois \
-             gestos do dedo: {nomes:?}"
+            11,
+            "um nome por evento vivível — a raiz tem o clique e os dois de deslizar; cada botão, \
+             os dois toques e os dois de deslizar: {nomes:?}"
         );
         for nome in ["salvar_on_long_press", "cancelar_on_long_press"] {
             assert!(

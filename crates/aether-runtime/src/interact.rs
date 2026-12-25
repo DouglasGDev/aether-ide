@@ -3,10 +3,11 @@
 
 use aether_core::{
     EVENT_ON_BLUR, EVENT_ON_CHANGE, EVENT_ON_CLICK, EVENT_ON_FOCUS, EVENT_ON_LONG_PRESS,
-    EVENT_ON_SCROLL, EVENT_ON_SUBMIT,
+    EVENT_ON_SCROLL, EVENT_ON_SUBMIT, EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT,
 };
 use std::time::{Duration, Instant};
 
+use crate::toque::Lado;
 use crate::{
     app::App,
     layout::RectF,
@@ -266,10 +267,14 @@ pub fn hit_test(
         .map(|(index, _)| index)
 }
 
+/// O componente tem o que rodar neste evento?
+fn responde(widget: &Widget, event: &str) -> bool {
+    widget.handlers.iter().any(|(name, _)| *name == event)
+        || widget.acao.iter().any(|(name, _)| *name == event)
+}
+
 fn fire(widget: &Widget, event: &'static str, out: &mut Vec<Fired>, index: usize) {
-    let tem_o_que_rodar = widget.handlers.iter().any(|(name, _)| *name == event)
-        || widget.acao.iter().any(|(name, _)| *name == event);
-    if tem_o_que_rodar {
+    if responde(widget, event) {
         out.push(Fired {
             widget: index,
             event,
@@ -450,11 +455,12 @@ pub fn pointer_up(
     }
     let widget = widgets[index];
     match widget.kind {
-        // O dedo que ficou meio segundo em cima não quer um clique, quer a pressão longa.
+        // O dedo que ficou meio segundo em cima de quem tem toque longo não quer um clique.
         // Disparar as duas no mesmo aperto obrigaria o autor a escrever um handler que se
         // pisa com o outro.
         WidgetKind::Button => {
-            let evento = if dedos.is_some_and(|segundos| segundos >= PRESSAO_LONGA) {
+            let demorou = dedos.is_some_and(|segundos| segundos >= PRESSAO_LONGA);
+            let evento = if demorou && responde(widget, EVENT_ON_LONG_PRESS) {
                 EVENT_ON_LONG_PRESS
             } else {
                 EVENT_ON_CLICK
@@ -521,6 +527,86 @@ pub fn pointer_up(
                 state.checked = false;
             }
         }
+    }
+    fired
+}
+
+/// O dedo ficou parado em cima: quem tem toque longo responde já, e soltar depois não
+/// clica. Quem chama é o relógio do dedo, que já esperou o tempo.
+pub fn toque_longo(inter: &mut Interaction, widgets: &[&Widget]) -> Vec<Fired> {
+    let mut fired = Vec::new();
+    let Some(index) = inter.pressed else {
+        return fired;
+    };
+    if widgets[index].kind == WidgetKind::Button && responde(widgets[index], EVENT_ON_LONG_PRESS) {
+        inter.pressed = None;
+        inter.pressed_at = None;
+        fire(widgets[index], EVENT_ON_LONG_PRESS, &mut fired, index);
+    }
+    fired
+}
+
+/// Quem fica com o deslizar que começa em `inicio`: o componente mais de cima, sob o dedo,
+/// que tenha o evento, ou uma Página de abas que ainda tem para onde virar (e aí vem junto
+/// a aba). Na ponta das abas o gesto segue para quem está atrás, como no celular.
+pub fn alvo_do_deslizar(
+    widgets: &[&Widget],
+    rects: &[RectF],
+    app: &App,
+    inicio: (f32, f32),
+    lado: Lado,
+) -> Option<(usize, Option<usize>)> {
+    let mostra = na_tela(widgets, app);
+    for index in (0..widgets.len()).rev() {
+        let widget = widgets[index];
+        if !mostra[index] || !widget.props.enabled || !rects[index].contains(inicio.0, inicio.1) {
+            continue;
+        }
+        if responde(widget, evento_de_lado(lado)) {
+            return Some((index, None));
+        }
+        let Some(atual) = aba_da_frente(widget, app) else {
+            continue;
+        };
+        // Na tira o toque já escolheu a aba; deslizar ali não anda outra.
+        if aba_no_ponto(widget, rects[index], inicio).is_some() {
+            return None;
+        }
+        let proxima = match lado {
+            Lado::Esquerda => (atual + 1).min(widget.children.len().saturating_sub(1)),
+            Lado::Direita => atual.saturating_sub(1),
+        };
+        if proxima != atual {
+            return Some((index, Some(proxima)));
+        }
+    }
+    None
+}
+
+fn evento_de_lado(lado: Lado) -> &'static str {
+    match lado {
+        Lado::Esquerda => EVENT_ON_SWIPE_LEFT,
+        Lado::Direita => EVENT_ON_SWIPE_RIGHT,
+    }
+}
+
+/// O dedo deslizou: dispara o evento de quem ficou com o gesto, ou vira a aba.
+pub fn deslizou(
+    widgets: &[&Widget],
+    rects: &[RectF],
+    app: &mut App,
+    inicio: (f32, f32),
+    lado: Lado,
+) -> Vec<Fired> {
+    let mut fired = Vec::new();
+    match alvo_do_deslizar(widgets, rects, app, inicio, lado) {
+        Some((index, None)) => fire(widgets[index], evento_de_lado(lado), &mut fired, index),
+        Some((index, Some(aba))) => {
+            let widget = widgets[index];
+            app.state.entry(widget.name.clone()).or_default().selected = aba;
+            fire(widget, EVENT_ON_CHANGE, &mut fired, index);
+        }
+        None => {}
     }
     fired
 }
@@ -884,6 +970,85 @@ mod tests {
             .linha(vec![DataValue::texto("Ana")])
             .linha(vec![DataValue::texto("Bruno")])
             .linha(vec![DataValue::texto("Caio")])
+    }
+
+    #[test]
+    fn deslizar_troca_a_aba_e_para_nas_pontas() {
+        let abas = Widget::page_control("Abas")
+            .rect(0.0, 0.0, 300.0, 200.0)
+            .on_change(noop_handler)
+            .children(vec![Widget::tab_page("Um"), Widget::tab_page("Dois")]);
+        let um = Widget::tab_page("Um");
+        let dois = Widget::tab_page("Dois");
+        let widgets = [&abas, &um, &dois];
+        let rects = vec![RectF::new(0.0, 0.0, 300.0, 200.0); 3];
+        let mut app = App::new(HashMap::new());
+        let meio = (150.0, 100.0);
+
+        // Na primeira, deslizar para a direita não dá a volta.
+        assert!(deslizou(&widgets, &rects, &mut app, meio, Lado::Direita).is_empty());
+        let fired = deslizou(&widgets, &rects, &mut app, meio, Lado::Esquerda);
+        assert_eq!(fired[0].event, EVENT_ON_CHANGE);
+        assert_eq!(aba_da_frente(&abas, &app), Some(1));
+        assert!(deslizou(&widgets, &rects, &mut app, meio, Lado::Esquerda).is_empty());
+        deslizou(&widgets, &rects, &mut app, meio, Lado::Direita);
+        assert_eq!(aba_da_frente(&abas, &app), Some(0));
+
+        // Na ponta, o gesto passa para quem está atrás das abas.
+        let tela = Widget::container("Tela").on_swipe_right(noop_handler);
+        let com_tela = [&tela, &abas, &um, &dois];
+        let rects = vec![RectF::new(0.0, 0.0, 300.0, 200.0); 4];
+        let fired = deslizou(&com_tela, &rects, &mut app, meio, Lado::Direita);
+        assert_eq!((fired[0].widget, fired[0].event), (0, EVENT_ON_SWIPE_RIGHT));
+    }
+
+    #[test]
+    fn o_deslizar_sobe_ate_quem_responde() {
+        let tela = Widget::container("Tela")
+            .on_swipe_left(noop_handler)
+            .children(vec![Widget::button("Ok")]);
+        let botao = Widget::button("Ok").on_click(noop_handler);
+        let widgets = [&tela, &botao];
+        let rects = vec![
+            RectF::new(0.0, 0.0, 300.0, 300.0),
+            RectF::new(10.0, 10.0, 80.0, 40.0),
+        ];
+        let mut app = App::new(HashMap::new());
+        let fired = deslizou(&widgets, &rects, &mut app, (20.0, 20.0), Lado::Esquerda);
+        assert_eq!(fired.len(), 1);
+        assert_eq!((fired[0].widget, fired[0].event), (0, EVENT_ON_SWIPE_LEFT));
+        assert!(deslizou(&widgets, &rects, &mut app, (20.0, 20.0), Lado::Direita).is_empty());
+    }
+
+    #[test]
+    fn o_toque_longo_responde_com_o_dedo_em_cima_so_para_quem_tem() {
+        let com = Widget::button("Ok")
+            .on_click(noop_handler)
+            .on_long_press(noop_handler);
+        let sem = Widget::button("Ok").on_click(noop_handler);
+        let rects = vec![RectF::new(0.0, 0.0, 80.0, 30.0)];
+        let mut app = App::new(HashMap::new());
+
+        let mut inter = Interaction::default();
+        pointer_down(&mut inter, &[&com], &rects, &mut app, (10.0, 10.0));
+        let fired = toque_longo(&mut inter, &[&com]);
+        assert_eq!(fired[0].event, EVENT_ON_LONG_PRESS);
+        assert!(inter.pressed.is_none(), "o botão continuou afundado");
+
+        // Quem não tem toque longo continua apertado, e soltar ainda é um clique.
+        let mut inter = Interaction::default();
+        pointer_down(&mut inter, &[&sem], &rects, &mut app, (10.0, 10.0));
+        assert!(toque_longo(&mut inter, &[&sem]).is_empty());
+        inter.envelhecer_pressao(PRESSAO_LONGA + 0.1);
+        let fired = pointer_up(
+            &mut inter,
+            &[&sem],
+            &rects,
+            &[usize::MAX],
+            &mut app,
+            (10.0, 10.0),
+        );
+        assert_eq!(fired[0].event, EVENT_ON_CLICK);
     }
 
     #[test]

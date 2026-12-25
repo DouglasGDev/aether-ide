@@ -1,7 +1,7 @@
 use aether_core::{
     AlignItems, AppProject, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension,
-    Edges, EventBinding, EventHandler, FlexDirection, JustifyContent, NavMode, PropertyValue,
-    RUNTIME_EVENTS, supported_events_for,
+    EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT, Edges, EventBinding, EventHandler, FlexDirection,
+    JustifyContent, NavMode, PropertyValue, RUNTIME_EVENTS, supported_events_for,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -536,11 +536,14 @@ pub fn handler_for_event(doc: &DesignDocument, id: ComponentId, event: &str) -> 
 
 /// Evento padrão do componente (o primeiro disparado pelo runtime) e o nome
 /// do seu handler — é o que o duplo clique no canvas abre, como no Delphi.
+/// Deslizar nunca é o padrão: é um gesto que o autor escolhe de propósito.
 pub fn default_event_handler(doc: &DesignDocument, id: ComponentId) -> Option<(String, String)> {
     let node = doc.root.find(id)?;
     let event = supported_events_for(&type_key(&node.component_type))
         .iter()
-        .find(|e| RUNTIME_EVENTS.contains(e))?;
+        .find(|e| {
+            RUNTIME_EVENTS.contains(e) && ![EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT].contains(e)
+        })?;
     let name = handler_for_event(doc, id, event)?;
     Some((event.to_string(), name))
 }
@@ -646,6 +649,8 @@ fn event_method(event: &str) -> &'static str {
         "onFocus" => "on_focus",
         "onBlur" => "on_blur",
         "onScroll" => "on_scroll",
+        "onSwipeLeft" => "on_swipe_left",
+        "onSwipeRight" => "on_swipe_right",
         _ => "on_click",
     }
 }
@@ -2833,7 +2838,12 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             .children
             .push(ComponentNode::new(ComponentType::GroupBox).with_name("Grupo"));
         let group_id = plain.root.children[0].id;
+        // O quadro só tem gestos de lado, e o duplo clique não escolhe nenhum por ele.
         assert_eq!(default_event_handler(&plain, group_id), None);
+        assert_eq!(
+            handler_for_event(&plain, group_id, "onSwipeLeft").as_deref(),
+            Some("grupo_on_swipe_left")
+        );
         assert!(handlers_source(&doc).contains("pub fn botao_1_on_click(app: &mut App) {"));
     }
 

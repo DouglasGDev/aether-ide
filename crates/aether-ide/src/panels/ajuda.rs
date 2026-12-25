@@ -144,6 +144,8 @@ fn nome_do_evento(evento: &str) -> &'static str {
         "onBlur" => "Perdeu o foco",
         "onLongPress" => "Toque longo",
         "onScroll" => "Rolagem",
+        "onSwipeLeft" => "Deslizar para a esquerda",
+        "onSwipeRight" => "Deslizar para a direita",
         _ => "Outro",
     }
 }

@@ -118,7 +118,12 @@ impl Sessao {
         match gesto {
             Gesto::Baixo(x, y) => self.dedo.baixo(&mut self.probe, (x, y)),
             Gesto::Mover(x, y) => self.dedo.mover(&mut self.probe, (x, y)),
-            Gesto::Cima(x, y) => self.dedo.cima(&mut self.probe, (x, y)),
+            Gesto::Cima(x, y) => {
+                self.dedo.cima(&mut self.probe, (x, y));
+                // O espelho só desenha quando chega um gesto: sem relógio, a rolagem
+                // para onde o dedo soltou. Sem isto o toque seguinte só a frearia.
+                self.dedo.parar();
+            }
             Gesto::Texto { campo, valor } => {
                 self.probe.preencher(&campo, &valor);
             }

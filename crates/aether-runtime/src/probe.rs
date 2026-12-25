@@ -13,7 +13,7 @@ use crate::layout::{RectF, flatten, parents_of};
 use crate::router::{Router, mesclar_estado};
 use crate::scene::{Scene, TextSpec};
 use crate::style::StyleContext;
-use crate::toque::Tocavel;
+use crate::toque::{Lado, Tocavel};
 use crate::widget::{Widget, WidgetKind};
 
 /// Cor composta do que foi pintado antes do texto — o fundo real da letra.
@@ -591,6 +591,40 @@ impl Probe {
         self.escolher_caixa(widget, escolha)
     }
 
+    /// Desliza o dedo de lado em cima do componente. O meio dele pode estar coberto por
+    /// quem fica com o gesto (abas, por exemplo), então procura de alto a baixo um lugar onde
+    /// o gesto chega nele.
+    pub fn deslizar_sobre(&mut self, widget: &str, lado: Lado) -> &mut Self {
+        let meio = self.ponto(widget);
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let ponto = flat
+            .iter()
+            .position(|w| w.name == widget)
+            .and_then(|index| {
+                let rect = rects[index];
+                std::iter::once(meio.1)
+                    .chain((1..20).map(|parte| rect.y + rect.height * parte as f32 / 20.0))
+                    .map(|y| (meio.0, y))
+                    .find(|ponto| {
+                        interact::alvo_do_deslizar(&flat, &rects, &self.app, *ponto, lado)
+                            .is_some_and(|(alvo, _)| alvo == index)
+                    })
+            });
+        Tocavel::deslizar(self, ponto.unwrap_or(meio), lado);
+        self
+    }
+
+    /// Faz o gesto que dispara o evento: é como a validação percorre as ações do desenho.
+    pub fn disparar(&mut self, widget: &str, evento: &str) -> &mut Self {
+        match evento {
+            aether_core::EVENT_ON_LONG_PRESS => self.pressionar_longo(widget),
+            aether_core::EVENT_ON_SWIPE_LEFT => self.deslizar_sobre(widget, Lado::Esquerda),
+            aether_core::EVENT_ON_SWIPE_RIGHT => self.deslizar_sobre(widget, Lado::Direita),
+            _ => self.agir(widget),
+        }
+    }
+
     /// Aperta e solta em outro ponto, como o arrasto do slider ou a seleção de texto.
     pub fn arrastar_ate(&mut self, widget: &str, ate: (f32, f32)) -> &mut Self {
         self.pressionar(widget);
@@ -609,10 +643,16 @@ impl Probe {
     /// Roda a roda sobre um ponto qualquer da tela. É assim que a sonda rola a suspensa
     /// aberta de um ComboBox, que não é o retângulo do componente.
     pub fn rodar_no_ponto(&mut self, ponto: (f32, f32), delta: f32) -> &mut Self {
+        self.girar_a_roda(ponto, delta);
+        self
+    }
+
+    /// A roda num ponto, dizendo se algo andou: é o que a rolagem arremessada pergunta.
+    fn girar_a_roda(&mut self, ponto: (f32, f32), delta: f32) -> bool {
         let flat = achatados(&self.root);
         let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
         let pais = parents_of(&self.root);
-        let (_, fired) = interact::wheel(
+        let (andou, fired) = interact::wheel(
             &mut self.inter,
             &flat,
             &rects,
@@ -622,7 +662,7 @@ impl Probe {
             delta,
         );
         self.despachar(fired);
-        self
+        andou
     }
 
     /// Digita no componente com foco.
@@ -727,8 +767,22 @@ impl Tocavel for Probe {
         Probe::arrastando_controle(self)
     }
 
-    fn rolar(&mut self, ponto: (f32, f32), delta: f32) {
-        self.rodar_no_ponto(ponto, delta);
+    fn rolar(&mut self, ponto: (f32, f32), delta: f32) -> bool {
+        self.girar_a_roda(ponto, delta)
+    }
+
+    fn toque_longo(&mut self) -> bool {
+        let fired = interact::toque_longo(&mut self.inter, &achatados(&self.root));
+        let respondeu = !fired.is_empty();
+        self.despachar(fired);
+        respondeu
+    }
+
+    fn deslizar(&mut self, inicio: (f32, f32), lado: Lado) {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let fired = interact::deslizou(&flat, &rects, &mut self.app, inicio, lado);
+        self.despachar(fired);
     }
 }
 

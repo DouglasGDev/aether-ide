@@ -588,7 +588,12 @@ fn auditar_eventos(
                     }
                 ),
             });
-        } else if binding.event_name != crate::EVENT_ON_SCROLL
+        } else if ![
+            crate::EVENT_ON_SCROLL,
+            crate::EVENT_ON_SWIPE_LEFT,
+            crate::EVENT_ON_SWIPE_RIGHT,
+        ]
+        .contains(&binding.event_name.as_str())
             && !crate::is_interactive(&node.component_type)
         {
             rel.achados.push(Achado {
@@ -1269,7 +1274,7 @@ mod tests {
     fn evento_que_o_tipo_nao_conhece_bloqueia() {
         let mut docs = docs_inteiros();
         let caixa = com_evento(
-            componente(ComponentType::GroupBox, "Grupo"),
+            componente(ComponentType::ProgressBar, "Grupo"),
             crate::EVENT_ON_CLICK,
             "grupo_on_click",
             None,

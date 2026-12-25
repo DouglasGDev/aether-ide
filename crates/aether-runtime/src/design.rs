@@ -30,6 +30,8 @@ fn evento_runtime(nome: &str) -> Option<&'static str> {
         aether_core::EVENT_ON_FOCUS,
         aether_core::EVENT_ON_BLUR,
         aether_core::EVENT_ON_SCROLL,
+        aether_core::EVENT_ON_SWIPE_LEFT,
+        aether_core::EVENT_ON_SWIPE_RIGHT,
     ]
     .into_iter()
     .find(|evento| *evento == nome)

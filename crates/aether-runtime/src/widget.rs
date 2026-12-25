@@ -364,6 +364,18 @@ impl Widget {
         self.handlers.push((aether_core::EVENT_ON_BLUR, handler));
         self
     }
+    pub fn on_swipe_left(mut self, handler: Handler) -> Self {
+        self.handlers
+            .push((aether_core::EVENT_ON_SWIPE_LEFT, handler));
+        self
+    }
+
+    pub fn on_swipe_right(mut self, handler: Handler) -> Self {
+        self.handlers
+            .push((aether_core::EVENT_ON_SWIPE_RIGHT, handler));
+        self
+    }
+
     pub fn on_scroll(mut self, handler: Handler) -> Self {
         self.handlers.push((aether_core::EVENT_ON_SCROLL, handler));
         self

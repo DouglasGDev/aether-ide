@@ -1868,6 +1868,8 @@ fn event_name(event: &str) -> &str {
         "onBlur" => "Perder foco",
         "onLongPress" => "Pressão longa",
         "onScroll" => "Rolagem",
+        "onSwipeLeft" => "Deslizar ← esquerda",
+        "onSwipeRight" => "Deslizar direita →",
         _ => event,
     }
 }

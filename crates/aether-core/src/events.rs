@@ -120,6 +120,8 @@ pub const EVENT_ON_FOCUS: &str = "onFocus";
 pub const EVENT_ON_BLUR: &str = "onBlur";
 pub const EVENT_ON_LONG_PRESS: &str = "onLongPress";
 pub const EVENT_ON_SCROLL: &str = "onScroll";
+pub const EVENT_ON_SWIPE_LEFT: &str = "onSwipeLeft";
+pub const EVENT_ON_SWIPE_RIGHT: &str = "onSwipeRight";
 
 /// Eventos que o runtime desktop dispara. O que está fora da lista não ganha ligação no
 /// `ui.rs` nem stub no `handlers.rs`: a auditoria avisa que o autor amarrou uma ação em um
@@ -132,11 +134,18 @@ pub const RUNTIME_EVENTS: &[&str] = &[
     EVENT_ON_FOCUS,
     EVENT_ON_BLUR,
     EVENT_ON_SCROLL,
+    EVENT_ON_SWIPE_LEFT,
+    EVENT_ON_SWIPE_RIGHT,
 ];
 
 pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
     match component_type {
-        "Button" => &[EVENT_ON_CLICK, EVENT_ON_LONG_PRESS],
+        "Button" => &[
+            EVENT_ON_CLICK,
+            EVENT_ON_LONG_PRESS,
+            EVENT_ON_SWIPE_LEFT,
+            EVENT_ON_SWIPE_RIGHT,
+        ],
         "TextInput" => &[
             EVENT_ON_CHANGE,
             EVENT_ON_SUBMIT,
@@ -145,15 +154,21 @@ pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
         ],
         "CheckBox" | "RadioButton" | "ComboBox" => &[EVENT_ON_CLICK, EVENT_ON_CHANGE],
         "Memo" => &[EVENT_ON_CHANGE, EVENT_ON_FOCUS, EVENT_ON_BLUR],
-        "GroupBox" | "ProgressBar" => &[],
+        "ProgressBar" => &[],
+        "GroupBox" => &[EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT],
         "Switch" => &[EVENT_ON_CHANGE],
         "Slider" => &[EVENT_ON_CHANGE],
         // A aba que virou é a mudança: o autor amarra ali o que depende de qual página está na
         // frente. Uma `TabPage` não tem gesto próprio — quem responde é o `PageControl` dela.
         "PageControl" => &[EVENT_ON_CHANGE],
         "TabPage" => &[],
-        "ScrollView" => &[EVENT_ON_SCROLL],
-        "ListView" => &[EVENT_ON_CHANGE, EVENT_ON_SCROLL],
-        _ => &[EVENT_ON_CLICK],
+        "ScrollView" => &[EVENT_ON_SCROLL, EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT],
+        "ListView" => &[
+            EVENT_ON_CHANGE,
+            EVENT_ON_SCROLL,
+            EVENT_ON_SWIPE_LEFT,
+            EVENT_ON_SWIPE_RIGHT,
+        ],
+        _ => &[EVENT_ON_CLICK, EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT],
     }
 }

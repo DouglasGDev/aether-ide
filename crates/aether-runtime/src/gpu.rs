@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use aether_core::Color;
 use glyphon::{
@@ -15,11 +16,11 @@ use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, Touch, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-use crate::toque::{Dedo, Tocavel};
+use crate::toque::{Dedo, Lado, Tocavel};
 use crate::{
     app::{App, ScreenFn, seed_state},
     interact::{self, Fired, Interaction},
@@ -476,6 +477,7 @@ pub struct Runner {
     transferencia: Transferencia,
     /// O gesto do primeiro dedo na tela; os outros são ignorados.
     dedo: Dedo,
+    trocou_de_tela: bool,
     dedo_id: Option<u64>,
     /// O sistema tirou a superfície (app no fundo): nada é pintado até voltar.
     suspenso: bool,
@@ -529,6 +531,7 @@ impl Runner {
             ctrl: false,
             transferencia: Transferencia::default(),
             dedo: Dedo::default(),
+            trocou_de_tela: false,
             dedo_id: None,
             suspenso: false,
             last_position: PhysicalPosition::new(0.0, 0.0),
@@ -588,6 +591,9 @@ impl Runner {
         };
         self.root = root;
         self.inter = Interaction::default();
+        // A rolagem arremessada era da tela que saiu. O dedo pode estar emprestado a
+        // quem pediu a troca, então quem para é o próximo tique.
+        self.trocou_de_tela = true;
         if self.app.tem_fontes() {
             self.app.aplicar_ligacoes(&self.root);
         }
@@ -606,8 +612,8 @@ impl Runner {
         RectF::new(
             0.0,
             0.0,
-            (size.width as f32 / scale).max(1.0),
-            (size.height as f32 / scale).max(1.0),
+            (largura / scale).max(1.0),
+            (altura / scale).max(1.0),
         )
     }
 
@@ -675,7 +681,7 @@ impl Runner {
         self.dispatch(fired);
     }
 
-    fn on_wheel(&mut self, position: PhysicalPosition<f64>, delta: f64) {
+    fn on_wheel(&mut self, position: PhysicalPosition<f64>, delta: f64) -> bool {
         let point = self.pointer_logical(position);
         let flat = widgets_of(&self.root);
         let (raw, parents, _scrolled) = self.rects();
@@ -692,6 +698,18 @@ impl Runner {
         if moved {
             self.window.request_redraw();
         }
+        moved
+    }
+
+    /// Toque longo e rolagem arremessada andam com o relógio, não com eventos.
+    fn tique_do_dedo(&mut self) -> Option<Instant> {
+        if std::mem::take(&mut self.trocou_de_tela) {
+            self.dedo.parar();
+        }
+        let mut dedo = std::mem::take(&mut self.dedo);
+        let proximo = dedo.tique(self, Instant::now());
+        self.dedo = dedo;
+        proximo
     }
 
     fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
@@ -1286,9 +1304,26 @@ impl Tocavel for Runner {
         self.inter.slider_drag.is_some()
     }
 
-    fn rolar(&mut self, ponto: (f32, f32), delta: f32) {
+    fn rolar(&mut self, ponto: (f32, f32), delta: f32) -> bool {
         let onde = self.fisico(ponto);
-        self.on_wheel(onde, f64::from(delta));
+        self.on_wheel(onde, f64::from(delta))
+    }
+
+    fn toque_longo(&mut self) -> bool {
+        let flat = widgets_of(&self.root);
+        let fired = interact::toque_longo(&mut self.inter, &flat);
+        let respondeu = !fired.is_empty();
+        if respondeu {
+            self.dispatch(fired);
+        }
+        respondeu
+    }
+
+    fn deslizar(&mut self, inicio: (f32, f32), lado: Lado) {
+        let flat = widgets_of(&self.root);
+        let (_raw, _parents, rects) = self.rects();
+        let fired = interact::deslizou(&flat, &rects, &mut self.app, inicio, lado);
+        self.dispatch(fired);
     }
 }
 
@@ -1396,29 +1431,8 @@ struct Application {
     runner: Option<Runner>,
 }
 
-impl ApplicationHandler for Application {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        abrir_janela(self, event_loop);
-    }
-
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(runner) = self.runner.as_mut() {
-            runner.dormir();
-        }
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        atender_evento(self, event_loop, event);
-    }
-}
-
-/// O mesmo laço, tipado pelo aviso que as threads das fontes vivas mandam: a
-/// janela e o mouse são o mesmo código; o que muda é o [`TiqueFonte`].
+/// Um laço só para todo app. O aviso [`TiqueFonte`] vem das threads das fontes vivas; sem
+/// fonte viva ele só nunca chega.
 impl ApplicationHandler<TiqueFonte> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         abrir_janela(self, event_loop);
@@ -1437,6 +1451,14 @@ impl ApplicationHandler<TiqueFonte> for Application {
         event: WindowEvent,
     ) {
         atender_evento(self, event_loop, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let proximo = self.runner.as_mut().and_then(Runner::tique_do_dedo);
+        event_loop.set_control_flow(match proximo {
+            Some(quando) => ControlFlow::WaitUntil(quando),
+            None => ControlFlow::Wait,
+        });
     }
 
     /// O relógio falou: rega as fontes vencidas e pinta o que as threads devolveram.
@@ -1565,7 +1587,7 @@ pub fn run_project_vivo(
     vivas: Vec<(&str, &str, u32)>,
     leitor: crate::vivo::Leitor,
 ) {
-    let event_loop = novo_laco::<TiqueFonte>();
+    let event_loop = novo_laco();
     let proxy = event_loop.create_proxy();
     let despertar: Despertar = Arc::new(move || proxy.send_event(TiqueFonte).is_ok());
     let relogio = Arc::new(Mutex::new(
@@ -1609,12 +1631,7 @@ fn monta(
     }
 }
 
-/// O laço é tipado pelo aviso que as threads mandam: `()` quando o app não tem
-/// fonte viva e [`TiqueFonte`] quando tem — os dois handlers são o mesmo código.
-fn rodar<T: 'static>(event_loop: EventLoop<T>, mut app: Application)
-where
-    Application: ApplicationHandler<T>,
-{
+fn rodar(event_loop: EventLoop<TiqueFonte>, mut app: Application) {
     let laco = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if let Err(error) = event_loop.run_app(&mut app) {
             eprintln!("aether-runtime: event loop: {error}");
@@ -1635,9 +1652,9 @@ where
     }
 }
 
-fn novo_laco<T: 'static>() -> EventLoop<T> {
+fn novo_laco() -> EventLoop<TiqueFonte> {
     #[allow(unused_mut)]
-    let mut construtor = EventLoop::<T>::with_user_event();
+    let mut construtor = EventLoop::<TiqueFonte>::with_user_event();
     #[cfg(target_os = "android")]
     crate::android::no_laco(&mut construtor);
     construtor.build().expect("winit event loop")
@@ -1650,7 +1667,7 @@ fn open_project(
     fontes: HashMap<String, crate::data::Dataset>,
 ) {
     let app = monta(title, start, screens, fontes, None);
-    rodar(novo_laco::<()>(), app);
+    rodar(novo_laco(), app);
 }
 
 /// Igual a [`run`], mas com os tokens e a biblioteca de classes do documento —
@@ -1666,12 +1683,21 @@ pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleCo
         vivas: None,
         runner: None,
     };
-    rodar(novo_laco::<()>(), app);
+    rodar(novo_laco(), app);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_barra_de_botoes_encolhe_o_app_e_o_teclado_nao() {
+        assert_eq!(altura_visivel(2257, 2131), 2131);
+        assert_eq!(altura_visivel(2257, 1300), 2257, "teclado aberto");
+        // Antes de o sistema informar, ou informando mais que a janela, vale a janela.
+        assert_eq!(altura_visivel(2257, 0), 2257);
+        assert_eq!(altura_visivel(2257, 2400), 2257);
+    }
 
     #[test]
     fn o_desenho_cabe_inteiro_na_tela_do_celular() {
@@ -1689,15 +1715,6 @@ mod tests {
     /// 256 px × 4 bytes: a linha de cópia já nasce alinhada.
     const LARGURA: u32 = 256;
     const ALTURA: u32 = 128;
-
-    #[test]
-    fn a_barra_de_botoes_encolhe_o_app_e_o_teclado_nao() {
-        assert_eq!(altura_visivel(2257, 2131), 2131);
-        assert_eq!(altura_visivel(2257, 1300), 2257, "teclado aberto");
-        // Antes de o sistema informar, ou informando mais que a janela, vale a janela.
-        assert_eq!(altura_visivel(2257, 0), 2257);
-        assert_eq!(altura_visivel(2257, 2400), 2257);
-    }
 
     #[test]
     fn a_vista_pintada_nunca_codifica_srgb() {
