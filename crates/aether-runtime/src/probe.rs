@@ -13,6 +13,7 @@ use crate::layout::{RectF, flatten, parents_of};
 use crate::router::{Router, mesclar_estado};
 use crate::scene::{Scene, TextSpec};
 use crate::style::StyleContext;
+use crate::toque::Tocavel;
 use crate::widget::{Widget, WidgetKind};
 
 /// Cor composta do que foi pintado antes do texto — o fundo real da letra.
@@ -707,6 +708,28 @@ impl Probe {
 /// O nome do componente dono de um texto da cena (`"Cliente:label"`).
 fn dono_do_texto(spec: &TextSpec) -> &str {
     spec.key.split(':').next().unwrap_or_default()
+}
+
+impl Tocavel for Probe {
+    fn apertar(&mut self, ponto: (f32, f32)) {
+        self.baixo(ponto);
+    }
+
+    fn arrastar(&mut self, ponto: (f32, f32)) {
+        self.mover(ponto);
+    }
+
+    fn soltar(&mut self, ponto: (f32, f32)) {
+        self.cima(ponto);
+    }
+
+    fn arrastando_controle(&self) -> bool {
+        Probe::arrastando_controle(self)
+    }
+
+    fn rolar(&mut self, ponto: (f32, f32), delta: f32) {
+        self.rodar_no_ponto(ponto, delta);
+    }
 }
 
 #[cfg(test)]

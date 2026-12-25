@@ -7,12 +7,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use aether_core::DesignDocument;
+use aether_runtime::toque::Dedo;
 use aether_runtime::{Dataset, Probe};
 
 use crate::quadro::quadro;
-
-/// Quanto o dedo anda antes de o gesto virar rolagem em vez de toque.
-const FOLGA: f32 = 10.0;
 
 /// O que o editor tem agora.
 pub struct Desenho {
@@ -75,17 +73,11 @@ impl Mural {
     }
 }
 
-struct Toque {
-    inicio: (f32, f32),
-    ultimo_y: f32,
-    rolando: bool,
-}
-
 struct Sessao {
     probe: Probe,
     /// A tela que o editor mostrava no último desenho.
     do_editor: String,
-    toque: Option<Toque>,
+    dedo: Dedo,
 }
 
 impl Sessao {
@@ -118,45 +110,15 @@ impl Sessao {
         Some(Self {
             probe,
             do_editor: desenho.atual,
-            toque: None,
+            dedo: Dedo::default(),
         })
     }
 
     fn gesto(&mut self, gesto: Gesto) {
         match gesto {
-            Gesto::Baixo(x, y) => {
-                self.toque = Some(Toque {
-                    inicio: (x, y),
-                    ultimo_y: y,
-                    rolando: false,
-                });
-                self.probe.baixo((x, y));
-            }
-            Gesto::Mover(x, y) => {
-                let Some(toque) = self.toque.as_mut() else {
-                    return;
-                };
-                if self.probe.arrastando_controle() {
-                    self.probe.mover((x, y));
-                    return;
-                }
-                if !toque.rolando && (y - toque.inicio.1).abs() <= FOLGA {
-                    return;
-                }
-                if !toque.rolando {
-                    toque.rolando = true;
-                    // Solta fora de tudo: rolar não pode apertar o botão onde começou.
-                    self.probe.cima((-1000.0, -1000.0));
-                }
-                let delta = toque.ultimo_y - y;
-                toque.ultimo_y = y;
-                self.probe.rodar_no_ponto(toque.inicio, delta);
-            }
-            Gesto::Cima(x, y) => {
-                if self.toque.take().is_some_and(|t| !t.rolando) {
-                    self.probe.cima((x, y));
-                }
-            }
+            Gesto::Baixo(x, y) => self.dedo.baixo(&mut self.probe, (x, y)),
+            Gesto::Mover(x, y) => self.dedo.mover(&mut self.probe, (x, y)),
+            Gesto::Cima(x, y) => self.dedo.cima(&mut self.probe, (x, y)),
             Gesto::Texto { campo, valor } => {
                 self.probe.preencher(&campo, &valor);
             }

@@ -7,12 +7,18 @@ edition.workspace = true
 aether-core = { path = "../aether-core" }
 accesskit = { workspace = true }
 accesskit_winit = "0.23"
-arboard = "3"
 glyphon = "0.12"
 pollster = "0.4"
 taffy = "0.17"
 wgpu = "30"
 winit = "0.30"
+
+# A área de transferência só existe no computador.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = "3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
 
 [dev-dependencies]
 tempfile = "3"

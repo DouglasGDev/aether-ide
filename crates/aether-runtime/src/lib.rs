@@ -6,6 +6,8 @@
 
 pub mod a11y;
 pub mod action;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod app;
 pub mod data;
 pub mod design;
@@ -17,6 +19,7 @@ pub mod router;
 pub mod scene;
 pub mod state;
 pub mod style;
+pub mod toque;
 pub mod validar;
 pub mod vivo;
 pub mod widget;

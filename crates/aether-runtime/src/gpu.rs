@@ -14,11 +14,12 @@ use glyphon::{
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::toque::{Dedo, Tocavel};
 use crate::{
     app::{App, ScreenFn, seed_state},
     interact::{self, Fired, Interaction},
@@ -472,7 +473,12 @@ pub struct Runner {
     buffers: HashMap<String, TextCache>,
     shift: bool,
     ctrl: bool,
-    clipboard: Option<arboard::Clipboard>,
+    transferencia: Transferencia,
+    /// O gesto do primeiro dedo na tela; os outros são ignorados.
+    dedo: Dedo,
+    dedo_id: Option<u64>,
+    /// O sistema tirou a superfície (app no fundo): nada é pintado até voltar.
+    suspenso: bool,
     last_position: PhysicalPosition<f64>,
     /// A ponte com o leitor de tela: recebe os eventos da janela, entrega a árvore que o
     /// `a11y` monta e só trabalha quando há alguém ouvindo.
@@ -521,7 +527,10 @@ impl Runner {
             buffers: HashMap::new(),
             shift: false,
             ctrl: false,
-            clipboard: None,
+            transferencia: Transferencia::default(),
+            dedo: Dedo::default(),
+            dedo_id: None,
+            suspenso: false,
             last_position: PhysicalPosition::new(0.0, 0.0),
             a11y,
             pede_arvore,
@@ -529,8 +538,18 @@ impl Runner {
         }
     }
 
+    /// Pontos do desenho para pixels. No computador é o zoom do sistema; no celular o
+    /// desenho é ampliado até caber inteiro na tela.
     fn scale(&self) -> f32 {
-        self.window.scale_factor() as f32
+        if cfg!(target_os = "android") {
+            let tela = self.window.inner_size();
+            zoom_para_caber(
+                (tela.width as f32, tela.height as f32),
+                (self.root.width, self.root.height),
+            )
+        } else {
+            self.window.scale_factor() as f32
+        }
     }
 
     fn dispatch(&mut self, fired: Vec<Fired>) {
@@ -738,13 +757,7 @@ impl Runner {
                 }
                 "c" | "x" => {
                     if let Some(text) = interact::selected_text(&self.app, widget, &self.inter) {
-                        self.clipboard = self
-                            .clipboard
-                            .take()
-                            .or_else(|| arboard::Clipboard::new().ok());
-                        if let Some(clipboard) = self.clipboard.as_mut() {
-                            let _ = clipboard.set_text(text);
-                        }
+                        self.transferencia.copiar(text);
                     }
                     if key == "x"
                         && interact::delete_selection(&mut self.app, widget, &mut self.inter)
@@ -760,15 +773,7 @@ impl Runner {
                     return;
                 }
                 "v" => {
-                    self.clipboard = self
-                        .clipboard
-                        .take()
-                        .or_else(|| arboard::Clipboard::new().ok());
-                    let pasted = self
-                        .clipboard
-                        .as_mut()
-                        .and_then(|clipboard| clipboard.get_text().ok());
-                    if let Some(text) = pasted {
+                    if let Some(text) = self.transferencia.colar() {
                         let fired = interact::type_text(
                             &mut self.app,
                             widget,
@@ -826,6 +831,74 @@ impl Runner {
             }
         };
         self.dispatch(fired);
+    }
+
+    fn fisico(&self, ponto: (f32, f32)) -> PhysicalPosition<f64> {
+        let escala = self.scale();
+        PhysicalPosition::new(f64::from(ponto.0 * escala), f64::from(ponto.1 * escala))
+    }
+
+    fn on_touch(&mut self, toque: Touch) {
+        // Um dedo por vez.
+        if toque.phase == TouchPhase::Started && self.dedo_id.is_none() {
+            self.dedo_id = Some(toque.id);
+        }
+        if self.dedo_id != Some(toque.id) {
+            return;
+        }
+        let ponto = self.pointer_logical(toque.location);
+        let mut dedo = std::mem::take(&mut self.dedo);
+        match toque.phase {
+            TouchPhase::Started => dedo.baixo(self, ponto),
+            TouchPhase::Moved => dedo.mover(self, ponto),
+            TouchPhase::Ended => dedo.cima(self, ponto),
+            TouchPhase::Cancelled => dedo.cancelar(self),
+        }
+        self.dedo = dedo;
+        if matches!(toque.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.dedo_id = None;
+            // Sem cursor, nada fica com a cara de "o mouse está em cima".
+            let fora = self.fisico(crate::toque::FORA);
+            self.on_cursor_moved(fora);
+            #[cfg(target_os = "android")]
+            self.ajustar_teclado();
+        }
+    }
+
+    /// O teclado aparece quando o toque caiu num campo de escrever.
+    #[cfg(target_os = "android")]
+    fn ajustar_teclado(&self) {
+        let escreve = self.inter.focused.is_some_and(|i| {
+            matches!(
+                widgets_of(&self.root)[i].kind,
+                crate::widget::WidgetKind::TextInput | crate::widget::WidgetKind::Memo
+            )
+        });
+        crate::android::teclado(escreve);
+    }
+
+    /// O botão **Voltar** do aparelho. `false` quando não há para onde: o app sai.
+    fn voltar(&mut self) -> bool {
+        if self.router.historico().is_empty() {
+            return false;
+        }
+        self.app.back();
+        self.apply_nav();
+        self.window.request_redraw();
+        true
+    }
+
+    /// A superfície vai embora quando o app vai para o fundo; a tela e o que foi
+    /// digitado ficam.
+    fn dormir(&mut self) {
+        self.suspenso = true;
+        self.gpu = None;
+        self.buffers.clear();
+    }
+
+    fn acordar(&mut self) {
+        self.suspenso = false;
+        self.window.request_redraw();
     }
 
     fn on_ime(&mut self, text: String) {
@@ -900,7 +973,7 @@ impl Runner {
             surface_config,
             formato,
             cache,
-            font_system: FontSystem::new(),
+            font_system: fontes_do_sistema(),
             swash_cache: SwashCache::new(),
             viewport,
             atlas,
@@ -912,12 +985,15 @@ impl Runner {
     }
 
     fn draw(&mut self) {
+        if self.suspenso {
+            return;
+        }
         if self.gpu.is_none() {
             self.init_gpu();
         }
         let (_raw, _parents, rects) = self.rects();
+        let scale = self.scale();
         let gpu = self.gpu.as_mut().expect("gpu inicializado");
-        let scale = self.window.scale_factor() as f32;
         let size = self.window.inner_size();
         gpu.viewport.update(
             &gpu.queue,
@@ -1180,6 +1256,34 @@ impl Runner {
     }
 }
 
+impl Tocavel for Runner {
+    fn apertar(&mut self, ponto: (f32, f32)) {
+        let onde = self.fisico(ponto);
+        self.on_cursor_moved(onde);
+        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+    }
+
+    fn arrastar(&mut self, ponto: (f32, f32)) {
+        let onde = self.fisico(ponto);
+        self.on_cursor_moved(onde);
+    }
+
+    fn soltar(&mut self, ponto: (f32, f32)) {
+        let onde = self.fisico(ponto);
+        self.on_cursor_moved(onde);
+        self.on_mouse_button(ElementState::Released, MouseButton::Left);
+    }
+
+    fn arrastando_controle(&self) -> bool {
+        self.inter.slider_drag.is_some()
+    }
+
+    fn rolar(&mut self, ponto: (f32, f32), delta: f32) {
+        let onde = self.fisico(ponto);
+        self.on_wheel(onde, f64::from(delta));
+    }
+}
+
 /// O que o adapter chama quando um leitor de tela acorda. A árvore nasce da tela pintada,
 /// então não há nada guardado aqui: o pedido vira um flag para o laço publicar no recado a
 /// caminho, e os pedidos de ação não têm efeito — quem age é o teclado do próprio app.
@@ -1205,6 +1309,62 @@ impl accesskit::DeactivationHandler for Ponte {
     fn deactivate_accessibility(&mut self) {}
 }
 
+/// A área de transferência do computador. No Android ainda não há: copiar e colar não
+/// fazem nada.
+#[derive(Default)]
+struct Transferencia {
+    #[cfg(not(target_os = "android"))]
+    area: Option<arboard::Clipboard>,
+}
+
+impl Transferencia {
+    #[cfg(not(target_os = "android"))]
+    fn abrir(&mut self) -> Option<&mut arboard::Clipboard> {
+        self.area = self.area.take().or_else(|| arboard::Clipboard::new().ok());
+        self.area.as_mut()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn copiar(&mut self, texto: String) {
+        if let Some(area) = self.abrir() {
+            let _ = area.set_text(texto);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn colar(&mut self) -> Option<String> {
+        self.abrir()?.get_text().ok()
+    }
+
+    #[cfg(target_os = "android")]
+    fn copiar(&mut self, _texto: String) {}
+
+    #[cfg(target_os = "android")]
+    fn colar(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// Quanto ampliar o desenho para ele caber inteiro na tela. Sobrando espaço num dos
+/// lados, as âncoras o usam.
+fn zoom_para_caber(tela: (f32, f32), desenho: (f32, f32)) -> f32 {
+    let zoom = (tela.0 / desenho.0.max(1.0)).min(tela.1 / desenho.1.max(1.0));
+    if zoom > 0.0 { zoom } else { 1.0 }
+}
+
+/// As fontes do sistema. No Android o `fontdb` não sabe onde procurar.
+fn fontes_do_sistema() -> FontSystem {
+    #[allow(unused_mut)]
+    let mut fontes = FontSystem::new();
+    #[cfg(target_os = "android")]
+    {
+        let banco = fontes.db_mut();
+        banco.load_fonts_dir("/system/fonts");
+        banco.set_sans_serif_family("Roboto");
+    }
+    fontes
+}
+
 struct Application {
     title: String,
     root: Option<Widget>,
@@ -1222,6 +1382,12 @@ impl ApplicationHandler for Application {
         abrir_janela(self, event_loop);
     }
 
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(runner) = self.runner.as_mut() {
+            runner.dormir();
+        }
+    }
+
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1237,6 +1403,12 @@ impl ApplicationHandler for Application {
 impl ApplicationHandler<TiqueFonte> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         abrir_janela(self, event_loop);
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(runner) = self.runner.as_mut() {
+            runner.dormir();
+        }
     }
 
     fn window_event(
@@ -1266,7 +1438,8 @@ impl ApplicationHandler<TiqueFonte> for Application {
 
 /// Cria a janela e o runner quando o laço acorda.
 fn abrir_janela(app: &mut Application, event_loop: &ActiveEventLoop) {
-    if app.runner.is_some() {
+    if let Some(runner) = app.runner.as_mut() {
+        runner.acordar();
         return;
     }
     let router = Router::novo(
@@ -1308,6 +1481,7 @@ fn atender_evento(app: &mut Application, event_loop: &ActiveEventLoop, event: Wi
         WindowEvent::RedrawRequested => runner.draw(),
         WindowEvent::CursorMoved { position, .. } => runner.on_cursor_moved(position),
         WindowEvent::MouseInput { state, button, .. } => runner.on_mouse_button(state, button),
+        WindowEvent::Touch(toque) => runner.on_touch(toque),
         WindowEvent::MouseWheel { delta, .. } => {
             let amount = match delta {
                 winit::event::MouseScrollDelta::LineDelta(_, lines) => -f64::from(lines) * 40.0,
@@ -1316,7 +1490,15 @@ fn atender_evento(app: &mut Application, event_loop: &ActiveEventLoop, event: Wi
             let position = runner.last_position;
             runner.on_wheel(position, amount);
         }
-        WindowEvent::KeyboardInput { event, .. } => runner.on_keyboard(event),
+        WindowEvent::KeyboardInput { event, .. } => {
+            if event.logical_key == Key::Named(NamedKey::BrowserBack) {
+                if event.state == ElementState::Pressed && !runner.voltar() {
+                    event_loop.exit();
+                }
+            } else {
+                runner.on_keyboard(event);
+            }
+        }
         WindowEvent::ModifiersChanged(modifiers) => {
             runner.shift = modifiers.state().shift_key();
             runner.ctrl = modifiers.state().control_key();
@@ -1364,9 +1546,7 @@ pub fn run_project_vivo(
     vivas: Vec<(&str, &str, u32)>,
     leitor: crate::vivo::Leitor,
 ) {
-    let event_loop = EventLoop::<TiqueFonte>::with_user_event()
-        .build()
-        .expect("winit event loop");
+    let event_loop = novo_laco::<TiqueFonte>();
     let proxy = event_loop.create_proxy();
     let despertar: Despertar = Arc::new(move || proxy.send_event(TiqueFonte).is_ok());
     let relogio = Arc::new(Mutex::new(
@@ -1419,6 +1599,19 @@ where
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("aether-runtime: event loop: {error}");
     }
+    // No Android a atividade fecha mas o processo fica; o winit não cria um segundo laço
+    // nele, então reabrir o app derrubaria. Encerrar o processo evita isso.
+    if cfg!(target_os = "android") {
+        std::process::exit(0);
+    }
+}
+
+fn novo_laco<T: 'static>() -> EventLoop<T> {
+    #[allow(unused_mut)]
+    let mut construtor = EventLoop::<T>::with_user_event();
+    #[cfg(target_os = "android")]
+    crate::android::no_laco(&mut construtor);
+    construtor.build().expect("winit event loop")
 }
 
 fn open_project(
@@ -1428,7 +1621,7 @@ fn open_project(
     fontes: HashMap<String, crate::data::Dataset>,
 ) {
     let app = monta(title, start, screens, fontes, None);
-    rodar(EventLoop::new().expect("winit event loop"), app);
+    rodar(novo_laco::<()>(), app);
 }
 
 /// Igual a [`run`], mas com os tokens e a biblioteca de classes do documento —
@@ -1444,12 +1637,22 @@ pub fn run_styled(title: &str, mut root: Widget, context: &crate::style::StyleCo
         vivas: None,
         runner: None,
     };
-    rodar(EventLoop::new().expect("winit event loop"), app);
+    rodar(novo_laco::<()>(), app);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o_desenho_cabe_inteiro_na_tela_do_celular() {
+        // Em pé manda a largura, e a altura que sobra fica para as âncoras.
+        assert_eq!(zoom_para_caber((1080.0, 2400.0), (360.0, 640.0)), 3.0);
+        // Deitado manda a altura.
+        assert_eq!(zoom_para_caber((2400.0, 1080.0), (360.0, 640.0)), 1.6875);
+        // Antes de haver superfície não há o que ampliar.
+        assert_eq!(zoom_para_caber((0.0, 0.0), (360.0, 640.0)), 1.0);
+    }
     use wgpu::TextureFormat::{
         Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float,
     };
