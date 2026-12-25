@@ -1081,9 +1081,13 @@ impl Runner {
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Outdated
+            // `Suboptimal` traz um quadro junto, e o `configure` derruba o app enquanto ele
+            // estiver vivo — é o que chega ao restaurar a janela minimizada. Por isso o
+            // estado ganha nome e é solto antes.
+            estado @ (wgpu::CurrentSurfaceTexture::Outdated
             | wgpu::CurrentSurfaceTexture::Suboptimal(_)
-            | wgpu::CurrentSurfaceTexture::Lost => {
+            | wgpu::CurrentSurfaceTexture::Lost) => {
+                drop(estado);
                 gpu.surface.configure(&gpu.device, &gpu.surface_config);
                 self.window.request_redraw();
                 return;
