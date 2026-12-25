@@ -19,6 +19,10 @@ let nome = app.text("Nome").unwrap_or_default().to_string();
 app.message(&format!("Olá, {nome}!"));
 ```
 
+## No celular, enquanto desenha
+
+Clique em **Celular** e aponte a câmera para o QR code. A tela aparece no aparelho e muda junto com o editor. Veja a página **Ver no celular**.
+
 ## O que é de quem
 
 - `handlers.rs` é seu: é onde ficam as funções dos eventos. A IDE só acrescenta funções novas no fim, nunca reescreve as suas.

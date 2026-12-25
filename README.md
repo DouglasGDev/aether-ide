@@ -20,6 +20,16 @@ Oito temas com um clique, estilos prontos no inspetor e texto que quebra linha s
 
 ![A janela de temas com oito cartões: Padrão, Oceano, Esmeralda, Violeta, Pôr do sol, Grafite, Meia-noite e Neon](docs/assets/ide-temas.jpg)
 
+## No celular, enquanto você desenha
+
+Clique em **Celular** na IDE, leia o QR code com a câmera e a tela aparece no aparelho. O que você muda no editor chega na hora, sem compilar e sem instalar nada: funciona pelo navegador, em Android e iPhone, na mesma rede do computador.
+
+- Navegação, toques, listas e digitação funcionam no celular.
+- O código de `handlers.rs` só roda no app compilado (`F5`).
+- Não é um APK: os runtimes Android e iOS continuam no plano.
+
+Passo a passo e o que fazer se não conectar: [docs/ajuda/celular.md](docs/ajuda/celular.md).
+
 ## Do zero ao app rodando
 
 Você precisa de um Rust atual ([rustup.rs](https://rustup.rs)) e, no Windows, das ferramentas de compilação C++ do Visual Studio.
@@ -142,6 +152,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Fechar com alterações pergunta antes; rodar ou gerar um projeto nunca salvo pede primeiro onde salvar | ✅ |
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), **toque longo no botão (`onLongPress` aos 0,5 s, no lugar do clique)**, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
+| Ver no celular por QR code, atualizando enquanto você edita (desenho e navegação, sem o código de `handlers.rs`) | ✅ |
 | Runtime Android | 🚧 planejado |
 | Runtime iOS | 🚧 planejado |
 | Âncoras estilo Delphi no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |
