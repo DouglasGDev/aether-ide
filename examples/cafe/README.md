@@ -26,8 +26,8 @@ No celular: botão **Celular** para ver o desenho ao vivo, ou
 
 ## Nome do app no celular
 
-É a linha `name:` de `cafe.aetherproj`. Ao trocar, renomeie também a pasta do app para o nome
-novo em minúsculas, sem acentos, com `_` nos espaços e `_app` no fim.
-Exemplo: `Padaria Sol` usa a pasta `padaria_sol_app`. É lá que fica o seu código.
+Use **Arquivo → Salvar projeto como…** e escreva o caminho com o nome novo, terminando em
+`Padaria Sol.aetherproj`, por exemplo. O app passa a se chamar **Padaria Sol**, e o código
+e o ícone vão junto. Isso precisa do Aether 0.1.2 ou mais novo.
 
 A loja, o endereço e os preços são de exemplo.

@@ -1,6 +1,6 @@
 # Plano do Aether
 
-O que já funciona e o que ainda falta. Situação em 25/12/2026, versão 0.1.1.
+O que já funciona e o que ainda falta. Situação em 25/12/2026, versão 0.1.2.
 
 ## Feito
 

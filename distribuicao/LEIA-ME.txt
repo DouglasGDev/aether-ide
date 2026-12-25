@@ -13,6 +13,10 @@ Se o .zip veio da página de Releases do projeto: "Mais informações" e depois
 "Executar assim mesmo".
 Uma janela preta abre junto. Fechá-la fecha a IDE.
 
+APP DE EXEMPLO
+Arraste examples\cafe\cafe.aetherproj para cima do aether-ide.exe. É um app de cafeteria
+com quatro telas, feito para você copiar e mudar. O guia está em examples\cafe\README.md.
+
 RODAR O APP (F5)
 Na primeira vez o Rust baixa as bibliotecas (precisa de internet) e compila, o que leva
 alguns minutos. Depois é bem mais rápido.
