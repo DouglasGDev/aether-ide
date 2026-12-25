@@ -27,6 +27,7 @@ if (Test-Path $pasta) { Remove-Item -Recurse -Force $pasta }
 New-Item -ItemType Directory -Force $pasta | Out-Null
 Copy-Item "$alvo\release\aether-ide.exe" $pasta
 Copy-Item "$raiz\distribuicao\LEIA-ME.txt" $pasta
+& "$raiz\distribuicao\licencas.ps1" -Raiz $raiz -Saida "$pasta\LICENCAS-DE-TERCEIROS.txt"
 
 # Só o que está no Git: nada de app gerado, cópia de teste ou rascunho local.
 $arquivos = git -C $raiz ls-files -- crates/aether-core crates/aether-runtime crates/aether-data examples docs/ajuda LICENSE-MIT LICENSE-APACHE Cargo.lock

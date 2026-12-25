@@ -24,6 +24,7 @@ Aperte F1 na IDE para o passo a passo.
 
 LICENÇA
 MIT ou Apache 2.0, à sua escolha (arquivos LICENSE-MIT e LICENSE-APACHE).
+Bibliotecas e fontes de terceiros: LICENCAS-DE-TERCEIROS.txt.
 Código, dúvidas e problemas: https://github.com/DouglasGDev/aether-ide
 
 IN ENGLISH
