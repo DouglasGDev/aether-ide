@@ -118,7 +118,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aether-apk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -127,14 +127,14 @@ dependencies = [
 
 [[package]]
 name = "aether-codegen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-core",
 ]
 
 [[package]]
 name = "aether-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "accesskit",
  "ron",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "aether-data"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-core",
  "odbc-api",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "aether-designer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "accesskit",
  "aether-core",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "aether-espelho"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-core",
  "aether-runtime",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "aether-ide"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-apk",
  "aether-codegen",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "aether-inspector"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-core",
  "aether-widgets",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "aether-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "aether-widgets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-core",
  "egui",
