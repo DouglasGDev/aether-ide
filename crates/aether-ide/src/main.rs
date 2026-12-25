@@ -1418,12 +1418,19 @@ impl AetherIde {
         );
         let tela = self.project.add_screen(base);
         let nome = tela.name.clone();
+        // O app tem uma aparência só: tema, modo e classes passam para a tela nova.
+        let aparencia = (
+            self.doc.theme.clone(),
+            self.doc.mode,
+            self.doc.styles.clone(),
+        );
         self.stash_active();
         // A tela nova herda o viewport da que estava na frente: a prancheta não
         // muda de tamanho sozinha no meio do trabalho.
         let mut doc = DesignDocument::new(&nome);
         doc.metadata.target_width = lar;
         doc.metadata.target_height = alt;
+        (doc.theme, doc.mode, doc.styles) = aparencia;
         self.screen_active = nome.clone();
         self.doc = doc;
         self.saved_document = self.doc.to_ron().unwrap_or_default();

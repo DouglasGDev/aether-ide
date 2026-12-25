@@ -267,6 +267,14 @@ impl AetherIde {
                                     self.data_refresh = 0;
                                     ui.close_menu();
                                 }
+                                if ui
+                                    .button("Temas e aparência…")
+                                    .on_hover_text("Trocar as cores e os cantos do app inteiro")
+                                    .clicked()
+                                {
+                                    self.theme_window = true;
+                                    ui.close_menu();
+                                }
                                 let bibliotecas = match self.project.bibliotecas.len() {
                                     0 => "Bibliotecas…".to_string(),
                                     n => format!("Bibliotecas · {n}…"),

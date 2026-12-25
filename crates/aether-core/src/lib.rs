@@ -13,6 +13,7 @@ pub mod model;
 pub mod project;
 pub mod properties;
 pub mod style;
+pub mod temas;
 
 #[cfg(test)]
 mod tests;
@@ -31,3 +32,4 @@ pub use model::*;
 pub use project::*;
 pub use properties::*;
 pub use style::*;
+pub use temas::{TemaPronto, temas_prontos};

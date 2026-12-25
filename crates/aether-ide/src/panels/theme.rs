@@ -100,6 +100,8 @@ impl AetherIde {
                     );
                 });
                 ui.add_space(2.0);
+                self.draw_temas_prontos(ui);
+                ui.add_space(6.0);
                 self.draw_theme_mode_row(ui);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -141,6 +143,100 @@ impl AetherIde {
             self.theme_reset_confirm = false;
             self.flush_style_gesture();
         }
+    }
+
+    pub(crate) fn draw_temas_prontos(&mut self, ui: &mut egui::Ui) {
+        panel::section(
+            ui,
+            "temas prontos",
+            Some("um clique troca as cores e os cantos de todas as telas do app"),
+        );
+        let cor = |c: Color| {
+            let [r, g, b, a] = c.to_rgba_bytes();
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+        };
+        let mut escolhido = None;
+        ui.horizontal_wrapped(|ui| {
+            for tema in aether_core::temas_prontos() {
+                let (fundo, destaque, texto) = tema.amostra();
+                let atual = self.doc.theme.esta_com(tema) && self.doc.mode == tema.modo;
+                if panel::amostra_de_tema(
+                    ui,
+                    tema.nome,
+                    cor(fundo),
+                    cor(destaque),
+                    cor(texto),
+                    atual,
+                )
+                .clicked()
+                {
+                    escolhido = Some(tema);
+                }
+            }
+        });
+        if let Some(tema) = escolhido {
+            self.aplicar_tema(tema);
+        }
+    }
+
+    /// Aplica o tema em todas as telas do projeto. Cada tela tem o seu histórico, então o
+    /// desfazer vale para a tela em que ele é pedido.
+    pub(crate) fn aplicar_tema(&mut self, tema: &aether_core::TemaPronto) {
+        self.flush_inspector();
+        self.flush_style_gesture();
+        vestir(&mut self.doc, &mut self.history, tema);
+        let outras: Vec<String> = self
+            .project
+            .screens
+            .iter()
+            .map(|tela| tela.name.clone())
+            .filter(|nome| *nome != self.screen_active)
+            .collect();
+        let mut faltaram = Vec::new();
+        for nome in &outras {
+            if !self.stored.contains_key(nome) && !self.guardar_tela_do_disco(nome) {
+                faltaram.push(nome.clone());
+            }
+            if let Some(estado) = self.stored.get_mut(nome) {
+                vestir(&mut estado.doc, &mut estado.history, tema);
+            }
+        }
+        self.message = if faltaram.is_empty() {
+            format!(
+                "Tema «{}» em {} — Ctrl+S grava, Ctrl+Z desfaz nesta tela.",
+                tema.nome,
+                panel::plural(outras.len() + 1, "tela", "telas")
+            )
+        } else {
+            format!(
+                "Tema «{}» aplicado, menos em {} — o arquivo não abriu.",
+                tema.nome,
+                faltaram.join(", ")
+            )
+        };
+    }
+
+    /// Uma tela que ainda não foi aberta nesta sessão vem para o bolso, para ser alterada
+    /// e salva junto com as outras.
+    fn guardar_tela_do_disco(&mut self, nome: &str) -> bool {
+        let caminho = self.screen_path(nome);
+        let Ok(mut doc) = load_document(Path::new(&caminho)) else {
+            return false;
+        };
+        doc.name = nome.to_string();
+        let saved = doc.to_ron().unwrap_or_default();
+        self.stored.insert(
+            nome.to_string(),
+            ScreenState {
+                doc,
+                saved,
+                history: CommandHistory::new(),
+                file_path: caminho,
+                handlers: None,
+                handlers_dirty: false,
+            },
+        );
+        true
     }
 
     pub(crate) fn draw_theme_mode_row(&mut self, ui: &mut egui::Ui) {
@@ -401,5 +497,65 @@ impl AetherIde {
                 }
             }
         });
+    }
+}
+
+/// Um passo de desfazer que leva as cores, os cantos e o modo do tema.
+fn vestir(doc: &mut DesignDocument, history: &mut CommandHistory, tema: &aether_core::TemaPronto) {
+    let (antes, modo) = (doc.theme.clone(), doc.mode);
+    let mut depois = antes.clone();
+    depois.aplicar(tema);
+    if antes == depois && modo == tema.modo {
+        return;
+    }
+    history.execute(
+        Box::new(CompositeCommand::new(
+            "Tema pronto",
+            vec![
+                Box::new(UpdateStyleDocCommand::new(
+                    StyleSnapshot::Theme(antes),
+                    StyleSnapshot::Theme(depois),
+                    "Cores do tema",
+                )),
+                Box::new(UpdateStyleDocCommand::new(
+                    StyleSnapshot::Mode(modo),
+                    StyleSnapshot::Mode(tema.modo),
+                    "Modo do tema",
+                )),
+            ],
+        )),
+        doc,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::*;
+
+    #[test]
+    fn o_tema_pronto_veste_todas_as_telas_e_a_nova_ja_nasce_vestida() {
+        let mut app = AetherIde::default();
+        let primeira = app.screen_active.clone();
+        let segunda = app.add_screen("Detalhe");
+        let tema = &aether_core::temas_prontos()[6];
+        app.aplicar_tema(tema);
+        app.switch_screen(&primeira);
+        assert!(
+            app.doc.theme.esta_com(tema),
+            "a tela que estava atrás também"
+        );
+        assert_eq!(app.doc.mode, tema.modo);
+        app.history.undo(&mut app.doc);
+        assert!(
+            !app.doc.theme.esta_com(tema),
+            "um desfazer devolve a tela inteira"
+        );
+        assert_eq!(app.doc.mode, ThemeMode::Light);
+        app.switch_screen(&segunda);
+        assert!(app.doc.theme.esta_com(tema), "cada tela desfaz a sua");
+        let terceira = app.add_screen("Outra");
+        assert_eq!(app.screen_active, terceira);
+        assert!(app.doc.theme.esta_com(tema));
+        assert_eq!(app.doc.mode, tema.modo);
     }
 }

@@ -444,9 +444,67 @@ pub fn compacta(texto: &str, largura: usize) -> String {
         + "…"
 }
 
+/// Amostra clicável de um tema: o fundo dele, um botão na cor de destaque e o nome.
+pub fn amostra_de_tema(
+    ui: &mut Ui,
+    nome: &str,
+    fundo: Color32,
+    destaque: Color32,
+    texto: Color32,
+    selecionado: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(104.0, 58.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selecionado, nome)
+    });
+    let borda = if selecionado || response.hovered() {
+        egui::Stroke::new(2.0, ui.visuals().selection.stroke.color)
+    } else {
+        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+    };
+    let pintor = ui.painter();
+    pintor.rect(rect, 8.0, fundo, borda, egui::StrokeKind::Inside);
+    let botao =
+        egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(52.0, 14.0));
+    pintor.rect_filled(botao, 6.0, destaque);
+    pintor.text(
+        rect.left_bottom() + egui::vec2(10.0, -8.0),
+        egui::Align2::LEFT_BOTTOM,
+        nome,
+        egui::FontId::proportional(12.0),
+        texto,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_amostra_de_tema_pinta_o_nome_com_as_cores_dadas() {
+        let ctx = egui::Context::default();
+        let mut tamanho = egui::Vec2::ZERO;
+        let saida = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                tamanho = amostra_de_tema(
+                    ui,
+                    "Oceano",
+                    Color32::WHITE,
+                    Color32::BLUE,
+                    Color32::BLACK,
+                    true,
+                )
+                .rect
+                .size();
+            });
+        });
+        assert_eq!(tamanho, egui::vec2(104.0, 58.0));
+        assert!(saida.shapes.iter().any(|forma| matches!(
+            &forma.shape,
+            egui::Shape::Text(texto) if texto.galley.text() == "Oceano"
+        )));
+    }
 
     fn luminance(color: Color32) -> f32 {
         let linear = |value: u8| {
