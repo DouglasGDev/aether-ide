@@ -40,6 +40,9 @@ pub struct AppProject {
     /// Fontes de dados compartilhadas pelas telas (fase 20).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<crate::DataSource>,
+    /// Crates do crates.io que o app usa — ver [`crate::Biblioteca`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bibliotecas: Vec<crate::Biblioteca>,
 }
 
 /// Nome de tela precisa virar identificador Rust no código gerado.
@@ -132,6 +135,7 @@ impl AppProject {
                 file: format!("tela_principal.{SCREEN_EXTENSION}"),
             }],
             sources: Vec::new(),
+            bibliotecas: Vec::new(),
         }
     }
 
@@ -286,6 +290,18 @@ impl AppProject {
             return Err(AetherError::InvalidDocument(
                 "o projeto não tem telas".into(),
             ));
+        }
+        for (casa, biblioteca) in self.bibliotecas.iter().enumerate() {
+            biblioteca.validar()?;
+            if self.bibliotecas[..casa]
+                .iter()
+                .any(|outra| outra.mesma(&biblioteca.nome))
+            {
+                return Err(AetherError::InvalidDocument(format!(
+                    "biblioteca repetida: {}",
+                    biblioteca.nome
+                )));
+            }
         }
         let mut nomes = std::collections::HashSet::new();
         let mut arquivos = std::collections::HashSet::new();

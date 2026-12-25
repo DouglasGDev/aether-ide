@@ -5,8 +5,11 @@
 //! [`aether_widgets::panel`]. Assim o `main.rs` fica com o documento e a
 //! mecânica do projeto — e quem procura a janela de dados acha um arquivo só dela.
 pub(crate) mod acoes;
+pub(crate) mod ajuda;
+pub(crate) mod bibliotecas;
 pub(crate) mod chrome;
 pub(crate) mod code;
+pub(crate) mod componentes;
 pub(crate) mod data;
 pub(crate) mod dialogs;
 pub(crate) mod navigation;

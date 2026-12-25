@@ -1,6 +1,7 @@
 pub mod acessibilidade;
 pub mod align;
 pub mod auditoria;
+pub mod biblioteca;
 pub mod commands;
 pub mod connector;
 pub mod data;
@@ -18,6 +19,7 @@ mod tests;
 
 pub use acessibilidade::*;
 pub use align::*;
+pub use biblioteca::*;
 pub use commands::*;
 pub use connector::*;
 pub use data::*;

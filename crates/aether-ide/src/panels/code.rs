@@ -395,6 +395,15 @@ fn listar_componentes(no: &ComponentNode, out: &mut Vec<(ComponentId, String, Co
     }
 }
 
+/// O código de costume de um componente, para a ajuda: as mesmas linhas do «Inserir no código».
+pub(crate) fn exemplo_do_componente(tipo: &ComponentType, nome: &str) -> String {
+    trechos_do_componente(tipo, nome)
+        .into_iter()
+        .map(|(rotulo, codigo)| format!("// {rotulo}\n{}", codigo.replace(MARCA, "")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn trechos_do_componente(tipo: &ComponentType, nome: &str) -> Vec<(&'static str, String)> {
     let n = format!("\"{}\"", nome.replace('\\', "\\\\").replace('"', "\\\""));
     let texto = [
@@ -430,6 +439,18 @@ fn trechos_do_componente(tipo: &ComponentType, nome: &str) -> Vec<(&'static str,
                 format!("app.set_selected({n}, {MARCA}0);"),
             ),
         ],
+        ComponentType::PageControl => vec![
+            (
+                "Ler a aba aberta",
+                format!("let aba = app.selected({n}).unwrap_or_default();{MARCA}"),
+            ),
+            ("Virar a aba", format!("app.set_selected({n}, {MARCA}0);")),
+        ],
+        // Quem só guarda ou mostra outros não tem texto para ler.
+        ComponentType::Container
+        | ComponentType::ScrollView
+        | ComponentType::Image
+        | ComponentType::TabPage => Vec::new(),
         _ => texto.into(),
     }
 }

@@ -232,6 +232,9 @@ struct AetherIde {
     saved_document: String,
     canvas: DesignerCanvas,
     paleta: Palette,
+    bibliotecas: panels::bibliotecas::JanelaBibliotecas,
+    meus: panels::componentes::MeusComponentes,
+    ajuda: panels::ajuda::Ajuda,
     selection: Selection,
     history: CommandHistory,
     inspector: ObjectInspector,
@@ -403,6 +406,9 @@ impl Default for AetherIde {
             doc,
             canvas: DesignerCanvas::new(),
             paleta: Palette::default(),
+            bibliotecas: Default::default(),
+            meus: Default::default(),
+            ajuda: Default::default(),
             selection: Selection::new(),
             history: CommandHistory::new(),
             inspector: ObjectInspector::default(),
@@ -2320,6 +2326,9 @@ impl eframe::App for AetherIde {
         self.show_acoes_window(ctx);
         self.show_data_window(ctx);
         self.show_validar_window(ctx);
+        self.show_bibliotecas_window(ctx);
+        self.show_componente_windows(ctx);
+        self.show_ajuda_window(ctx);
         self.draw_confirm_new(ctx);
         self.draw_confirm_sair(ctx);
         self.draw_confirm_gravar(ctx);

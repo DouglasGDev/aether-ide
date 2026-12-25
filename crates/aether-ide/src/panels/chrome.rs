@@ -168,6 +168,18 @@ impl AetherIde {
                                         ui.close_menu();
                                     }
                                 });
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        tem_selecao,
+                                        egui::Button::new("Guardar como componente…"),
+                                    )
+                                    .on_hover_text("Põe a seleção em «Meus componentes», na paleta.")
+                                    .clicked()
+                                {
+                                    self.pedir_nome_do_modelo();
+                                    ui.close_menu();
+                                }
                             })
                             .response
                             .on_hover_text("Setas movem · Shift+setas esticam · Ctrl+seta anda 1 px");
@@ -255,6 +267,18 @@ impl AetherIde {
                                     self.data_refresh = 0;
                                     ui.close_menu();
                                 }
+                                let bibliotecas = match self.project.bibliotecas.len() {
+                                    0 => "Bibliotecas…".to_string(),
+                                    n => format!("Bibliotecas · {n}…"),
+                                };
+                                if ui
+                                    .button(bibliotecas)
+                                    .on_hover_text("Instalar um pacote do crates.io no app")
+                                    .clicked()
+                                {
+                                    self.bibliotecas.aberta = true;
+                                    ui.close_menu();
+                                }
                                 if ui
                                     .button("Navegação do app…")
                                     .on_hover_text(
@@ -337,6 +361,12 @@ impl AetherIde {
                                     .changed()
                                 {
                                     let _ = save_options(&self.options);
+                                }
+                            });
+                            ui.menu_button("Ajuda", |ui| {
+                                if ui.button("Documentação      F1").clicked() {
+                                    self.abrir_ajuda();
+                                    ui.close_menu();
                                 }
                             });
                             ui.menu_button("Executar", |ui| {
@@ -652,7 +682,10 @@ impl AetherIde {
                     .show_inside(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("palette_scroll")
-                            .show(ui, |ui| self.paleta.draw(ui));
+                            .show(ui, |ui| {
+                                self.draw_meus_componentes(ui);
+                                self.paleta.draw(ui);
+                            });
                     });
             });
     }

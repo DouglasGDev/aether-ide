@@ -39,7 +39,7 @@ pub fn generate_com(
     let files = vec![
         GeneratedFile {
             path: "Cargo.toml".into(),
-            content: cargo_toml(config, false),
+            content: cargo_toml(config, false, &[]),
         },
         GeneratedFile {
             path: "src/main.rs".into(),
@@ -707,7 +707,36 @@ fn rust_string(raw: &str) -> String {
     out
 }
 
-fn cargo_toml(config: &CodegenConfig, com_conector: bool) -> String {
+/// Uma linha de `[dependencies]` por biblioteca do projeto. Nome, versão e recursos já vêm
+/// validados por [`aether_core::Biblioteca::validar`].
+fn linhas_das_bibliotecas(bibliotecas: &[aether_core::Biblioteca]) -> String {
+    bibliotecas
+        .iter()
+        .map(|lib| {
+            if lib.recursos.is_empty() {
+                format!("{} = \"{}\"\n", lib.nome, lib.versao)
+            } else {
+                let recursos = lib
+                    .recursos
+                    .iter()
+                    .map(|r| format!("\"{r}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "{} = {{ version = \"{}\", features = [{recursos}] }}\n",
+                    lib.nome, lib.versao
+                )
+            }
+        })
+        .collect()
+}
+
+fn cargo_toml(
+    config: &CodegenConfig,
+    com_conector: bool,
+    bibliotecas: &[aether_core::Biblioteca],
+) -> String {
+    let proprias = linhas_das_bibliotecas(bibliotecas);
     let dados = if com_conector {
         format!(
             "aether-data = {{ path = \"{}\" }}\n",
@@ -717,7 +746,7 @@ fn cargo_toml(config: &CodegenConfig, com_conector: bool) -> String {
         String::new()
     };
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}{proprias}\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
 }
@@ -950,7 +979,11 @@ pub fn generate_project_com(
     }
     files.push(GeneratedFile {
         path: "Cargo.toml".into(),
-        content: cargo_toml(config, tem_conector(&project.sources)?),
+        content: cargo_toml(
+            config,
+            tem_conector(&project.sources)?,
+            &project.bibliotecas,
+        ),
     });
     files.push(GeneratedFile {
         path: "src/handlers.rs".into(),
