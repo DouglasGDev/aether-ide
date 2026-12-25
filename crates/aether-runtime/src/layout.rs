@@ -187,6 +187,79 @@ pub fn apply_anchors(
     }
     out
 }
+/// Altura da tira de abas de um `PageControl` — o mesmo número em todo o app, porque é por ele
+/// que a pintura desenha as abas, o clique descobre qual aba foi tocada e o layout decide onde
+/// começa a página. Quem inventar outro número desfaz as três telas.
+pub use aether_core::ABA_ALTURA;
+
+/// Os retângulos das abas, na ordem dos rótulos, dentro da largura do controle. A conta das
+/// larguras é do design model — é por ela que a prancheta do IDE clica na aba que o app viraria.
+pub fn rects_das_abas(rect: RectF, rotulos: &[String]) -> Vec<RectF> {
+    let mut x = rect.x;
+    aether_core::larguras_das_abas(rotulos, rect.width)
+        .into_iter()
+        .map(|largura| {
+            let folha = RectF::new(
+                x,
+                rect.y,
+                largura.min((rect.right() - x).max(0.0)),
+                rect.height,
+            );
+            x += largura;
+            folha
+        })
+        .collect()
+}
+
+/// A caixa onde o conteúdo da página entra: o retângulo do controle menos a tira de abas e a
+/// borda. É o retângulo que um `TabPage` passa a ocupar — o autor desenha dentro da página, não
+/// ao lado das abas.
+pub fn area_da_pagina(rect: RectF, borda: f32) -> RectF {
+    let (dy, largura, altura) = aether_core::caixa_da_pagina(rect.width, rect.height, borda, 1.0);
+    RectF::new(rect.x + borda, rect.y + dy, largura, altura)
+}
+
+/// Página de aba não é o que o autor cravou em `(x, y)`: é o que sobra do `PageControl` depois
+/// da tira. Esta passada põe cada `TabPage` na área da página do pai e leva os descendentes
+/// junto, na mesma conta que `apply_scroll` faz com o scroll — uma aba que se move sem o conteúdo
+/// dela é uma página com o formulário deslocado.
+///
+/// Roda em pré-ordem (o achatamento já vem assim), então quando uma aba é encaixada o retângulo
+/// do controle acima dela é o final, e uma aba dentro de outra aba herda o deslocamento certo.
+pub fn encaixa_as_abas(rects: &[RectF], parents: &[usize], widgets: &[&Widget]) -> Vec<RectF> {
+    let mut out = rects.to_vec();
+    for (index, widget) in widgets.iter().enumerate() {
+        if widget.kind != crate::widget::WidgetKind::TabPage {
+            continue;
+        }
+        let pai = parents[index];
+        if pai == usize::MAX || widgets[pai].kind != crate::widget::WidgetKind::PageControl {
+            continue;
+        }
+        // A borda de 1 px é o traço do Delphi e o padrão da caixa: encaixar por ela mantém a
+        // página dentro do contorno pintado.
+        let alvo = area_da_pagina(out[pai], 1.0);
+        let atual = out[index];
+        let (dx, dy) = (alvo.x - atual.x, alvo.y - atual.y);
+        if dx == 0.0 && dy == 0.0 && alvo.width == atual.width && alvo.height == atual.height {
+            continue;
+        }
+        out[index] = alvo;
+        for (filho, rect) in out.iter_mut().enumerate().skip(index + 1) {
+            let mut cursor = parents[filho];
+            while cursor != usize::MAX {
+                if cursor == index {
+                    rect.x += dx;
+                    rect.y += dy;
+                    break;
+                }
+                cursor = parents[cursor];
+            }
+        }
+    }
+    out
+}
+
 /// Tamanho do Taffy a partir do `Dimension` do design. É o que faz um filho flex
 /// medir o pai em vez de ficar preso ao número que o codegen resolveu no desenho.
 /// O design guarda percentual de 0 a 100 (`Percent(50.0)` é metade); o Taffy guarda
@@ -452,12 +525,12 @@ pub fn area_do_desenho(root: &Widget) -> RectF {
 pub fn resolve_na_janela(root: &Widget, area: RectF) -> (Vec<RectF>, Vec<usize>) {
     let pais = parents_of(root);
     let desenho = area_do_desenho(root);
-    let design = layout(root, desenho);
+    let mut flat: Vec<&Widget> = Vec::new();
+    flatten(root, &mut flat);
+    let design = encaixa_as_abas(&layout(root, desenho), &pais, &flat);
     if desenho == area {
         return (design, pais);
     }
-    let mut flat: Vec<&Widget> = Vec::with_capacity(design.len());
-    flatten(root, &mut flat);
     let mut out = apply_anchors(&design, &pais, &flat, area);
     // Segunda passada com a caixa que a âncora esticou: um container colado nas laterais
     // distribui os itens pela largura nova, não pela desenhada.
@@ -471,7 +544,8 @@ pub fn resolve_na_janela(root: &Widget, area: RectF) -> (Vec<RectF>, Vec<usize>)
             out[indice] = vivo[indice];
         }
     }
-    (out, pais)
+    // Última passada, depois de âncora e flex: a página acompanha a caixa que o controle ficou.
+    (encaixa_as_abas(&out, &pais, &flat), pais)
 }
 
 #[cfg(test)]

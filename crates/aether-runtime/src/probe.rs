@@ -286,6 +286,32 @@ impl Probe {
         self.pressionar_em(ponto)
     }
 
+    /// Aperta a aba `casa` da tira de um `PageControl`. O centro do controle é o corpo da página,
+    /// e o corpo não responde a clique — por isso virar aba precisa do retângulo da aba, não do
+    /// `pressionar`. É o mesmo retângulo que a pintura usa, vindo de `layout::abas_do`.
+    pub fn pressionar_aba(&mut self, widget: &str, casa: usize) -> &mut Self {
+        let flat = achatados(&self.root);
+        let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
+        let indice = flat
+            .iter()
+            .position(|w| w.name == widget)
+            .unwrap_or_else(|| panic!("o componente {widget} não está na tela"));
+        let Some(aba) = interact::abas_do(flat[indice], rects[indice])
+            .into_iter()
+            .nth(casa)
+        else {
+            panic!("o controle {widget} não tem a aba {casa}");
+        };
+        self.pressionar_em(aba.center())
+    }
+
+    /// A aba que está na frente num `PageControl`, lida do estado do app — o que a pintura mostra.
+    pub fn aba_da_frente(&self, widget: &str) -> Option<usize> {
+        let flat = achatados(&self.root);
+        let indice = flat.iter().position(|w| w.name == widget)?;
+        interact::aba_da_frente(flat[indice], &self.app)
+    }
+
     fn pressionar_em(&mut self, ponto: (f32, f32)) -> &mut Self {
         let flat = achatados(&self.root);
         let rects = retangulos(&self.root, self.area, &self.inter.scrolls);
@@ -492,7 +518,7 @@ impl Probe {
             return self;
         };
         let flat = achatados(&self.root);
-        let fired = interact::submit(flat[focado], focado);
+        let fired = interact::enter(&flat, &mut self.app, focado);
         self.despachar(fired);
         self
     }
@@ -1503,6 +1529,117 @@ mod tests {
             status.value(),
             probe.mensagem(),
             "a árvore fala a mesma frase da barra"
+        );
+    }
+
+    /// A tela de abas do Delphi: um controle, duas folhas com um botão cada, e um campo fora delas.
+    /// As alturas dos botões diferem de propósito — as duas folhas ocupam a mesma caixa, e dois
+    /// retângulos no mesmo ponto fariam um clique acertar o botão da folha vizinha.
+    fn tela_abas(frente: usize) -> (Widget, StyleContext) {
+        let root = Widget::container("Raiz")
+            .rect(0.0, 0.0, 320.0, 260.0)
+            .children(vec![
+                Widget::page_control("Painel")
+                    .rect(16.0, 16.0, 288.0, 160.0)
+                    .selected(frente)
+                    .on_change(|app| app.message("virei"))
+                    .children(vec![
+                        Widget::tab_page("Dados").caption("Dados").children(vec![
+                            Widget::button("SalvarDados")
+                                .rect(8.0, 8.0, 120.0, 32.0)
+                                .text_value("dados")
+                                .on_click(|app| app.message("dados")),
+                        ]),
+                        Widget::tab_page("Itens").caption("Itens").children(vec![
+                            Widget::button("SalvarItens")
+                                .rect(8.0, 64.0, 120.0, 32.0)
+                                .text_value("itens")
+                                .on_click(|app| app.message("itens")),
+                        ]),
+                    ]),
+                Widget::text_input("Nota")
+                    .rect(16.0, 192.0, 200.0, 28.0)
+                    .on_change(sem_handler),
+            ]);
+        (root, contexto(aether_core::ThemeMode::Light))
+    }
+
+    /// O que está atrás de outra aba não está na tela: o aperta não chega e o teclado não para na
+    /// folha — uma parada pelo controle, como no `TPageControl`.
+    #[test]
+    fn a_pagina_escondida_nao_aperta_e_o_teclado_para_no_controle() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        assert_eq!(probe.aba_da_frente("Painel"), Some(0));
+        assert_eq!(
+            probe.ordem_de_tab(),
+            vec!["Painel", "dados", "Nota"],
+            "a folha de trás tira o botão do caminho, o controle é que é o ponto de parada"
+        );
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Painel"));
+        probe.clicar("SalvarItens");
+        assert_eq!(
+            probe.mensagem(),
+            None,
+            "o botão da folha escondida não aperta"
+        );
+        probe.clicar("SalvarDados");
+        assert_eq!(probe.mensagem(), Some("dados"));
+    }
+
+    /// Aperta a tira e a outra folha vem para a frente na mesma hora, pelo mesmo caminho do clique
+    /// num botão: o `onChange` do controle dispara e é ele que decide o que a tela mostra.
+    #[test]
+    fn clicar_na_tira_vira_a_pagina_e_dispara_o_change() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        probe.pressionar_aba("Painel", 1);
+        assert_eq!(probe.aba_da_frente("Painel"), Some(1));
+        assert_eq!(probe.mensagem(), Some("virei"));
+        probe.clicar("SalvarDados");
+        assert_eq!(
+            probe.mensagem(),
+            Some("virei"),
+            "a folha que ficou atrás voltou a não apertar"
+        );
+        probe.clicar("SalvarItens");
+        assert_eq!(
+            probe.mensagem(),
+            Some("itens"),
+            "a página aberta é a que responde"
+        );
+        // Casa repetida não re-dispara: virar para a página que já está na frente não é mudança.
+        probe.pressionar_aba("Painel", 1);
+        assert_eq!(
+            probe.mensagem(),
+            Some("itens"),
+            "clicar a aba aberta não dispara o handler de novo"
+        );
+    }
+
+    /// Enter no controle de abas focado vira a página, o caminho de quem não usa o mouse. Com duas
+    /// folhas, o segundo Enter dá a volta — o mesmo `Ctrl+Tab` do Delphi numa tecla só.
+    #[test]
+    fn enter_no_controle_de_abas_vira_a_pagina() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Painel"));
+        probe.enter();
+        assert_eq!(probe.aba_da_frente("Painel"), Some(1));
+        assert_eq!(probe.mensagem(), Some("virei"));
+        probe.enter();
+        assert_eq!(
+            probe.aba_da_frente("Painel"),
+            Some(0),
+            "duas folhas: o Enter dá a volta na tira"
+        );
+        probe.clicar("SalvarDados");
+        assert_eq!(
+            probe.mensagem(),
+            Some("dados"),
+            "a página que o Enter abriu é a que aperta"
         );
     }
 }

@@ -25,6 +25,10 @@ pub enum WidgetKind {
     ProgressBar,
     Slider,
     Switch,
+    /// O `TPageControl`: a tira de abas com a página da frente.
+    PageControl,
+    /// O `TTabSheet`: o conteúdo de uma aba, filho de um [`WidgetKind::PageControl`].
+    TabPage,
 }
 
 impl WidgetKind {
@@ -47,6 +51,8 @@ impl WidgetKind {
             Self::ProgressBar => ComponentType::ProgressBar,
             Self::Slider => ComponentType::Slider,
             Self::Switch => ComponentType::Switch,
+            Self::PageControl => ComponentType::PageControl,
+            Self::TabPage => ComponentType::TabPage,
         }
     }
 }
@@ -187,6 +193,12 @@ impl Widget {
     }
     pub fn switch(name: &str) -> Self {
         Self::new(WidgetKind::Switch, name)
+    }
+    pub fn page_control(name: &str) -> Self {
+        Self::new(WidgetKind::PageControl, name)
+    }
+    pub fn tab_page(name: &str) -> Self {
+        Self::new(WidgetKind::TabPage, name)
     }
 
     pub fn rect(mut self, x: f32, y: f32, width: f32, height: f32) -> Self {

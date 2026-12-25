@@ -30,7 +30,7 @@ fn legenda_viva(widget: &Widget, app: &App) -> Option<String> {
     if !aether_core::tem_fala_propriia(&widget.kind.component_type()) {
         return None;
     }
-    let texto = if widget.kind == WidgetKind::GroupBox {
+    let texto = if matches!(widget.kind, WidgetKind::GroupBox | WidgetKind::TabPage) {
         widget.props.caption.clone()
     } else {
         let state = app.state.get(&widget.name);
@@ -90,6 +90,12 @@ pub fn valor_do_widget(widget: &Widget, app: &App) -> Option<String> {
             ))
         }
         WidgetKind::Slider | WidgetKind::ProgressBar => Some(numero(numero_vivo(widget, app))),
+        // O que se ouve do conjunto de abas é qual página ele mostra: "Cartão, conjunto de
+        // abas: Notas" diz ao autor da navegação onde a tela está, sem precisar ver o realce.
+        WidgetKind::PageControl => crate::interact::aba_da_frente(widget, app)
+            .and_then(|casa| widget.children.get(casa))
+            .map(|aba| aba.props.caption.clone())
+            .filter(|legenda| !legenda.trim().is_empty()),
         _ => None,
     }
 }
@@ -112,6 +118,11 @@ pub struct Item {
     pub nome: String,
     pub valor: Option<String>,
     pub marcado: Option<bool>,
+    /// `Some` só numa aba de `PageControl`: é ela a página na frente do controle. A plataforma lê
+    /// como `Selected`, para quem percorre a tela com o cursor virtual. Na frase do Tab a página
+    /// aberta aparece pelo valor do controle — a aba não é ponto de parada, então anunciar por ela
+    /// não teria quando.
+    pub na_frente: Option<bool>,
     /// A casa na ordem do Tab, começando de 1; `0` para quem o Tab não visita.
     pub passo: usize,
     /// Quantas peças o Tab visita nesta tela.
@@ -157,9 +168,16 @@ impl Item {
 pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
     let mut flat: Vec<&Widget> = Vec::new();
     crate::layout::flatten(root, &mut flat);
+    // O que está atrás de outra aba não está na tela: sai da contagem do Tab e entra na árvore
+    // marcado como oculto, senão o leitor anunciaria um formulário que ninguém alcança.
+    let na_tela = crate::interact::na_tela(&flat, app);
+    let pais = crate::layout::parents_of(root);
     let visitaveis = flat
         .iter()
-        .filter(|widget| crate::interact::interactive(widget.kind) && widget.props.enabled)
+        .enumerate()
+        .filter(|(indice, widget)| {
+            crate::interact::interactive(widget.kind) && widget.props.enabled && na_tela[*indice]
+        })
         .count();
     let mut out = Vec::with_capacity(flat.len());
     let mut rotulo_antes: Option<String> = None;
@@ -167,7 +185,8 @@ pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
     for indice in crate::layout::percurso_do_tab(root) {
         let widget = flat[indice];
         let tipo = widget.kind.component_type();
-        let visita = crate::interact::interactive(widget.kind) && widget.props.enabled;
+        let visita =
+            crate::interact::interactive(widget.kind) && widget.props.enabled && na_tela[indice];
         if visita {
             passo += 1;
         }
@@ -190,6 +209,7 @@ pub fn itens(root: &Widget, app: &App) -> Vec<Item> {
             nome: nome.clone(),
             valor: valor_do_widget(widget, app),
             marcado,
+            na_frente: crate::interact::aba_na_frente(&flat, &pais, indice, app),
             passo: if visita { passo } else { 0 },
             total: visitaveis,
         });
@@ -236,6 +256,7 @@ pub fn arvore(
 ) -> TreeUpdate {
     let mut flat: Vec<&Widget> = Vec::new();
     crate::layout::flatten(root, &mut flat);
+    let mostra = crate::interact::na_tela(&flat, app);
     let itens = itens(root, app);
     let mut nodes: Vec<(NodeId, Node)> = Vec::with_capacity(itens.len() + 2);
     let mut raiz = Node::new(Role::Window);
@@ -258,6 +279,15 @@ pub fn arvore(
         if item.passo > 0 {
             node.set_position_in_set(item.passo);
             node.set_size_of_set(item.total);
+        }
+        // A folha da frente se marca como selecionada e as outras como desmarcadas: `Selected` leva
+        // o valor nas duas direções, senão uma aba sem estado nenhum não se lê como aba do conjunto.
+        // `Hidden` é bandeira — só o que a aba escondida guarda sai da leitura.
+        if let Some(na_frente) = item.na_frente {
+            node.set_selected(na_frente);
+        }
+        if !mostra[item.indice] {
+            node.set_hidden();
         }
         if let Some(marcado) = item.marcado {
             node.set_toggled(if marcado {
@@ -375,6 +405,11 @@ mod tests {
             .find(|(n, _)| *n == id)
             .expect("nó na árvore")
             .1
+    }
+
+    /// O nó que a plataforma publica para um componente nomeado, na árvore montada por `arvore`.
+    fn no_da<'a>(rvore: &'a TreeUpdate, root: &Widget, nome: &str) -> &'a Node {
+        no(rvore, no_da_casa(indice_de(root, nome)))
     }
 
     fn indice_de(root: &Widget, nome: &str) -> usize {
@@ -608,5 +643,110 @@ mod tests {
         assert_eq!(lista.row_count(), Some(3));
         assert_eq!(lista.row_index(), Some(2));
         assert_eq!(no(&arvore, no_da_casa(1)).role(), Role::ComboBox);
+    }
+
+    /// Um controle de abas com duas folhas e um botão em cada — a tela que a paleta monta, escrita
+    /// à mão para a árvore ter o que falar sobre a página aberta. Os botões ficam em alturas
+    /// diferentes senão os dois retângulos caem no mesmo ponto e o teste não distingue página.
+    fn tela_de_abas() -> Widget {
+        Widget::container("Forma").children(vec![
+            Widget::page_control("Painel")
+                .rect(16.0, 16.0, 288.0, 160.0)
+                .children(vec![
+                    Widget::tab_page("Dados").caption("Dados").children(vec![
+                        Widget::button("SalvarDados")
+                            .rect(8.0, 8.0, 120.0, 32.0)
+                            .text_value("Salvar")
+                            .on_click(sem_handler),
+                    ]),
+                    Widget::tab_page("Itens").caption("Itens").children(vec![
+                        Widget::button("SalvarItens")
+                            .rect(8.0, 64.0, 120.0, 32.0)
+                            .text_value("Item")
+                            .on_click(sem_handler),
+                    ]),
+                ]),
+            Widget::text_input("Nota")
+                .rect(16.0, 192.0, 200.0, 28.0)
+                .on_change(sem_handler),
+        ])
+    }
+
+    /// O Tab para no controle, não em cada folha: uma parada por tela, como no `TPageControl`. As
+    /// abas continuam na árvore para o cursor virtual, mas o teclado não anda por elas — e o botão
+    /// da folha escondida sai da contagem, porque não tem como alcançá-lo.
+    #[test]
+    fn o_controle_de_abas_e_a_para_do_teclado_e_a_folha_nao() {
+        let root = tela_de_abas();
+        let app = app_de(&root);
+        let pecas = itens(&root, &app);
+        assert_eq!(casa(&pecas, indice_de(&root, "Painel")).passo, 1);
+        assert_eq!(
+            casa(&pecas, indice_de(&root, "Dados")).passo,
+            0,
+            "a aba da frente não é ponto de parada"
+        );
+        assert_eq!(casa(&pecas, indice_de(&root, "Itens")).passo, 0);
+        assert_eq!(
+            casa(&pecas, indice_de(&root, "SalvarDados")).passo,
+            2,
+            "o botão da página aberta vem logo depois do controle"
+        );
+        assert_eq!(
+            casa(&pecas, indice_de(&root, "Nota")).total,
+            3,
+            "o botão da folha que está atrás não entra na conta do Tab"
+        );
+    }
+
+    /// A frase do controle diz qual página está aberta: é como quem não vê a tela sabe onde caiu,
+    /// sem depender do realce da tira.
+    #[test]
+    fn a_frase_do_controle_de_abas_diz_a_pagina_aberta() {
+        let root = tela_de_abas();
+        let mut app = app_de(&root);
+        assert_eq!(
+            anuncio(&root, &app, indice_de(&root, "Painel")).as_deref(),
+            Some("Painel, conjunto de abas, 1 de 3: Dados")
+        );
+        app.set_selected("Painel", 1);
+        assert_eq!(
+            anuncio(&root, &app, indice_de(&root, "Painel")).as_deref(),
+            Some("Painel, conjunto de abas, 1 de 3: Itens"),
+            "virar a página muda a frase, não só o desenho"
+        );
+    }
+
+    /// Na árvore da plataforma a folha aberta é `Selected` e o conteúdo da outra é `Hidden` — os
+    /// dois estados mudam de lado juntos quando a página vira, senão o leitor descreve uma tela
+    /// que não existe.
+    #[test]
+    fn a_arvore_da_plataforma_marca_a_pagina_da_frente_e_esconde_a_de_tras() {
+        let root = tela_de_abas();
+        let mut app = app_de(&root);
+        let rects = layout(&root, RectF::new(0.0, 0.0, 320.0, 260.0));
+        // `Selected` na plataforma é um valor (`Option<bool>`), `Hidden` é bandeira: as duas
+        // leituras têm de ser exatas, senão o teste passa com o estado ausente.
+        let antes = crate::a11y::arvore("Pedido", &root, &rects, &app, None);
+        assert_eq!(no_da(&antes, &root, "Painel").role(), Role::TabList);
+        assert_eq!(no_da(&antes, &root, "Dados").role(), Role::Tab);
+        assert_eq!(no_da(&antes, &root, "Dados").label(), Some("Dados"));
+        assert_eq!(
+            no_da(&antes, &root, "Dados").is_selected(),
+            Some(true),
+            "a folha aberta é a selecionada do conjunto"
+        );
+        assert_eq!(no_da(&antes, &root, "Itens").is_selected(), Some(false));
+        assert!(
+            no_da(&antes, &root, "SalvarItens").is_hidden(),
+            "o que a outra folha esconde não se lê"
+        );
+        assert!(!no_da(&antes, &root, "SalvarDados").is_hidden());
+        app.set_selected("Painel", 1);
+        let depois = crate::a11y::arvore("Pedido", &root, &rects, &app, None);
+        assert_eq!(no_da(&depois, &root, "Dados").is_selected(), Some(false));
+        assert_eq!(no_da(&depois, &root, "Itens").is_selected(), Some(true));
+        assert!(no_da(&depois, &root, "SalvarDados").is_hidden());
+        assert!(!no_da(&depois, &root, "SalvarItens").is_hidden());
     }
 }

@@ -215,6 +215,56 @@ fn build_scene(
         WidgetKind::Container | WidgetKind::ScrollView => {
             scene.quads.push(frame(rect, style));
         }
+        WidgetKind::TabPage => {
+            // A aba não desenha nada: quem pinta a caixa e a tira é o PageControl, e a página
+            // é o retângulo onde o layout já pôs os filhos.
+        }
+        WidgetKind::PageControl => {
+            scene.quads.push(frame(rect, style));
+            let borda = style.border_width.max(1.0);
+            let pagina = crate::layout::area_da_pagina(rect, borda);
+            let mut caixa = frame(pagina, style);
+            caixa.border_width = borda;
+            scene.quads.push(caixa);
+            let ativa = crate::interact::aba_da_frente(widget, app);
+            for (ordem, aba) in crate::interact::abas_do(widget, rect).iter().enumerate() {
+                if aba.width <= 0.0 {
+                    continue;
+                }
+                let na_frente = ativa == Some(ordem);
+                // A aba da frente tem o fundo da página, para continuar o contorno dela; as
+                // outras ficam no tom secundário, como no Delphi.
+                let mut folha = frame(*aba, style);
+                folha.fill = if na_frente {
+                    ink(style.background, style.opacity)
+                } else {
+                    faint(ink(style.background, style.opacity), FAINT)
+                };
+                folha.radius = style.radius;
+                scene.quads.push(folha);
+                let titulo = widget
+                    .children
+                    .get(ordem)
+                    .map_or(String::new(), |filho| filho.props.caption.clone());
+                if !titulo.is_empty() {
+                    scene.texts.push(text_of(
+                        widget,
+                        &format!("aba-{ordem}"),
+                        *aba,
+                        titulo,
+                        style,
+                        if na_frente {
+                            foreground
+                        } else {
+                            faint(foreground, FAINT)
+                        },
+                        true,
+                        false,
+                        None,
+                    ));
+                }
+            }
+        }
         WidgetKind::GroupBox => {
             scene.quads.push(frame(rect, style));
             if !widget.props.caption.is_empty() {
@@ -575,21 +625,33 @@ fn build_scene(
     }
 }
 
+/// O que a travessia carrega de um nó para o próximo: a conta de layout, o estado vivo e a
+/// máscara que esconde o que mora atrás de outra aba.
+struct Caminhada<'a> {
+    rects: &'a [RectF],
+    app: &'a App,
+    inter: &'a Interaction,
+    na_tela: &'a [bool],
+}
+
 fn walk(
     scene: &mut Scene,
     widget: &Widget,
     index: usize,
-    rects: &[RectF],
-    app: &App,
-    inter: &Interaction,
     clip: Option<RectF>,
+    c: &Caminhada,
 ) -> usize {
-    build_scene(scene, widget, index, rects[index], app, inter);
+    // O que mora atrás de outra aba não aparece: nem quad, nem texto, nem glifo no atlas.
+    if c.na_tela.get(index).copied().unwrap_or(true) {
+        build_scene(scene, widget, index, c.rects[index], c.app, c.inter);
+    }
     // O ListView rola por dentro da caixa, então a própria caixa corta as linhas.
     let recorte = if widget.kind == WidgetKind::ListView {
         Some(match clip {
-            Some(antes) => antes.intersection(&rects[index]).unwrap_or(rects[index]),
-            None => rects[index],
+            Some(antes) => antes
+                .intersection(&c.rects[index])
+                .unwrap_or(c.rects[index]),
+            None => c.rects[index],
         })
     } else {
         clip
@@ -599,11 +661,11 @@ fn walk(
     let mut cursor = index + 1;
     for child in &widget.children {
         let child_clip = if widget.kind == WidgetKind::ScrollView {
-            Some(rects[index])
+            Some(c.rects[index])
         } else {
             clip
         };
-        cursor = walk(scene, child, cursor, rects, app, inter, child_clip);
+        cursor = walk(scene, child, cursor, child_clip, c);
     }
     cursor
 }
@@ -618,7 +680,14 @@ pub fn build(
     inter: &Interaction,
 ) -> Scene {
     let mut scene = Scene::default();
-    walk(&mut scene, root, 0, rects, app, inter, None);
+    let mostra = crate::interact::na_tela(widgets, app);
+    let c = Caminhada {
+        rects,
+        app,
+        inter,
+        na_tela: &mostra,
+    };
+    walk(&mut scene, root, 0, None, &c);
     if let Some(combo) = inter.combo_open {
         let widget = widgets[combo];
         let total = crate::app::contagem_da_caixa(widget, app);

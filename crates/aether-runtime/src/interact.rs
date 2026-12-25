@@ -136,6 +136,9 @@ pub fn interactive(kind: WidgetKind) -> bool {
             | WidgetKind::ComboBox
             | WidgetKind::ListView
             | WidgetKind::Slider
+            // O `PageControl` recebe o mouse por causa da tira: é clicando numa aba que a
+            // página vira. O corpo do controle não faz nada com o clique.
+            | WidgetKind::PageControl
     )
 }
 
@@ -167,12 +170,99 @@ pub fn pode_interagir(widget: &Widget) -> bool {
     interactive(widget.kind) && widget.props.enabled
 }
 
-pub fn hit_test(widgets: &[&Widget], rects: &[RectF], point: (f32, f32)) -> Option<usize> {
+/// O que a tela mostra, um por componente na ordem de `flatten`. Um `PageControl` põe na frente
+/// a aba que o estado dele marca; o conteúdo das outras continua na árvore — com retângulo, com
+/// índice, fora da tela. Sem esta máscara, um botão escondido atrás de outra aba receberia o
+/// clique de quem vê outra coisa, e o Tab visitaria formulário que ninguém enxerga.
+///
+/// A aba em si fica `true`: ela é a peça que o teclado alcança para virar página. O que se
+/// esconde são os filhos dela.
+pub fn na_tela(widgets: &[&Widget], app: &App) -> Vec<bool> {
+    let mut out = vec![true; widgets.len()];
+    if !out.is_empty() {
+        marcar(widgets, app, 0, false, &mut out);
+    }
+    out
+}
+
+fn marcar(widgets: &[&Widget], app: &App, index: usize, herdado: bool, out: &mut Vec<bool>) {
+    out[index] = !herdado;
+    let widget = widgets[index];
+    let ativa = aba_da_frente(widget, app);
+    let mut cursor = index + 1;
+    for ordem in 0..widget.children.len() {
+        // Fora da aba da frente, o conteúdo some — e some junto com os netos dele.
+        let escondida = herdado || ativa.is_some_and(|ativa| ativa != ordem);
+        marcar(widgets, app, cursor, escondida, out);
+        cursor += contando(widgets, cursor);
+    }
+}
+
+/// Qual aba do controle está na frente, ou `None` se ele não é um `PageControl`. É o estado do
+/// app (o que o clique e o teclado mudam) com o valor do desenho por trás.
+pub fn aba_da_frente(widget: &Widget, app: &App) -> Option<usize> {
+    if widget.kind != WidgetKind::PageControl {
+        return None;
+    }
+    let total = widget.children.len();
+    let escolhida = app
+        .state
+        .get(&widget.name)
+        .map_or(widget.props.selected, |state| state.selected);
+    // Índice fora da faixa é arquivo escrito à mão: a última aba segura a tela em vez de deixar
+    // o controle sem página nenhuma.
+    Some(escolhida.min(total.saturating_sub(1)))
+}
+
+/// Quantos componentes o achatamento gasta com um widget e seus descendentes — é assim que se
+/// anda na árvore a partir da lista plana, que vem em pré-ordem.
+fn contando(widgets: &[&Widget], index: usize) -> usize {
+    let mut total = 1;
+    for _ in 0..widgets[index].children.len() {
+        total += contando(widgets, index + total);
+    }
+    total
+}
+
+/// Os retângulos das abas de um `PageControl`, na ordem dos filhos. Fora do controle, lista vazia.
+pub fn abas_do(widget: &Widget, rect: RectF) -> Vec<RectF> {
+    if widget.kind != WidgetKind::PageControl {
+        return Vec::new();
+    }
+    let rotulos: Vec<String> = widget
+        .children
+        .iter()
+        .map(|aba| aba.props.caption.clone())
+        .collect();
+    crate::layout::rects_das_abas(
+        RectF::new(rect.x, rect.y, rect.width, crate::layout::ABA_ALTURA),
+        &rotulos,
+    )
+}
+
+/// A aba tocada num `PageControl`, pelo ponto do clique. `None` é o corpo do controle: ali o
+/// clique não tem o que fazer.
+pub fn aba_no_ponto(widget: &Widget, rect: RectF, point: (f32, f32)) -> Option<usize> {
+    abas_do(widget, rect)
+        .into_iter()
+        .position(|aba| aba.width > 0.0 && aba.contains(point.0, point.1))
+}
+
+pub fn hit_test(
+    widgets: &[&Widget],
+    rects: &[RectF],
+    mostra: &[bool],
+    point: (f32, f32),
+) -> Option<usize> {
     widgets
         .iter()
         .enumerate()
         .rev()
-        .find(|(index, widget)| pode_interagir(widget) && rects[*index].contains(point.0, point.1))
+        .find(|(index, widget)| {
+            pode_interagir(widget)
+                && mostra.get(*index).copied().unwrap_or(true)
+                && rects[*index].contains(point.0, point.1)
+        })
         .map(|(index, _)| index)
 }
 
@@ -195,6 +285,59 @@ fn text_length(widget: &Widget, app: &App) -> usize {
 
 fn char_index_to_byte(text: &str, caret: usize) -> usize {
     text.chars().take(caret).map(|c| c.len_utf8()).sum()
+}
+
+/// Esta aba é a que está na frente do controle? `None` para quem não é aba de um `PageControl`.
+/// É a conta que põe o estado `Selected` na árvore da plataforma — sem ela, quem não vê a tela não
+/// sabe qual página abriu.
+pub fn aba_na_frente(widgets: &[&Widget], pais: &[usize], index: usize, app: &App) -> Option<bool> {
+    let aba = widgets.get(index)?;
+    if aba.kind != WidgetKind::TabPage {
+        return None;
+    }
+    let controle = pais.get(index).copied()?;
+    if controle == usize::MAX || widgets[controle].kind != WidgetKind::PageControl {
+        return None;
+    }
+    let pai = widgets[controle];
+    let ordem = pai
+        .children
+        .iter()
+        .position(|filho| std::ptr::eq(filho, *aba))?;
+    Some(aba_da_frente(pai, app) == Some(ordem))
+}
+
+/// Enter no controle de abas focado: a próxima página vem para a frente e o `onChange` dispara, o
+/// mesmo caminho do clique na tira. É o `Ctrl+Tab` do Delphi na tecla que alguém sem mouse
+/// experimenta. `reverse` é o Shift+Tab dele.
+pub fn virar_pagina_ao_lado(
+    widgets: &[&Widget],
+    app: &mut App,
+    index: usize,
+    reverse: bool,
+) -> Vec<Fired> {
+    let mut fired = Vec::new();
+    let controle = widgets[index];
+    if controle.kind != WidgetKind::PageControl {
+        return fired;
+    }
+    let total = controle.children.len();
+    if total == 0 {
+        return fired;
+    }
+    let atual = aba_da_frente(controle, app).unwrap_or(0);
+    let proxima = if reverse {
+        (atual + total - 1) % total
+    } else {
+        (atual + 1) % total
+    };
+    let state = app.state.entry(controle.name.clone()).or_default();
+    if state.selected == proxima {
+        return fired;
+    }
+    state.selected = proxima;
+    fire(controle, EVENT_ON_CHANGE, &mut fired, index);
+    fired
 }
 
 /// Clique em componente editável rouba o foco do anterior (onBlur/onFocus).
@@ -236,9 +379,24 @@ pub fn pointer_down(
             return fired;
         }
     }
-    let hit = hit_test(widgets, rects, point);
+    let mostra = na_tela(widgets, app);
+    let hit = hit_test(widgets, rects, &mostra, point);
     if let Some(index) = hit {
         let widget = widgets[index];
+        if widget.kind == WidgetKind::PageControl {
+            // A tira é o alvo: aba tocada é aba na frente. No corpo do controle o clique não tem
+            // o que fazer, e não vira pressed nem blur — a página continua mandando.
+            let Some(ordem) = aba_no_ponto(widget, rects[index], point) else {
+                return fired;
+            };
+            let state = app.state.entry(widget.name.clone()).or_default();
+            if state.selected == ordem {
+                return fired;
+            }
+            state.selected = ordem;
+            fire(widget, EVENT_ON_CHANGE, &mut fired, index);
+            return fired;
+        }
         if widget.kind == WidgetKind::ComboBox {
             inter.combo_open = Some(index);
             inter.combo_scroll = 0.0;
@@ -280,13 +438,14 @@ pub fn pointer_up(
     point: (f32, f32),
 ) -> Vec<Fired> {
     let mut fired = Vec::new();
+    let mostra = na_tela(widgets, app);
     let released = inter.pressed.take();
     let dedos = inter.pressed_at.map(|at| at.elapsed().as_secs_f64());
     inter.pressed_at = None;
     inter.slider_drag = None;
     inter.text_drag = None;
     let Some(index) = released else { return fired };
-    if hit_test(widgets, rects, point) != Some(index) {
+    if hit_test(widgets, rects, &mostra, point) != Some(index) {
         return fired;
     }
     let widget = widgets[index];
@@ -374,7 +533,7 @@ pub fn pointer_move(
     point: (f32, f32),
 ) -> Vec<Fired> {
     let mut fired = Vec::new();
-    inter.hovered = hit_test(widgets, rects, point);
+    inter.hovered = hit_test(widgets, rects, &na_tela(widgets, app), point);
     if let Some(index) = inter.slider_drag {
         let widget = widgets[index];
         let rect = rects[index];
@@ -422,12 +581,14 @@ pub fn wheel(
             return (true, fired);
         }
     }
+    let mostra = na_tela(widgets, app);
     let target = widgets
         .iter()
         .enumerate()
         .rev()
         .find(|(index, widget)| {
             matches!(widget.kind, WidgetKind::ScrollView | WidgetKind::ListView)
+                && mostra[*index]
                 && rects[*index].contains(point.0, point.1)
         })
         .map(|(index, _)| index);
@@ -477,9 +638,10 @@ pub fn tab_focus(inter: &mut Interaction, root: &Widget, app: &App, reverse: boo
     let mut fired = Vec::new();
     let mut widgets: Vec<&Widget> = Vec::new();
     crate::layout::flatten(root, &mut widgets);
+    let mostra = na_tela(&widgets, app);
     let targets: Vec<usize> = crate::layout::percurso_do_tab(root)
         .into_iter()
-        .filter(|index| pode_interagir(widgets[*index]))
+        .filter(|index| pode_interagir(widgets[*index]) && mostra[*index])
         .collect();
     let Some(&first) = targets.first() else {
         return fired;
@@ -620,6 +782,17 @@ pub fn blur(inter: &mut Interaction, widgets: &[&Widget]) -> Vec<Fired> {
     fired
 }
 
+/// Enter no componente focado. No controle de abas é virar a página, no campo é o submit, noutro
+/// controle não é nada. A janela e a prancheta chamam esta função — separá-las em duas regras é
+/// como o teste passaria numa tecla que o app não trata.
+pub fn enter(widgets: &[&Widget], app: &mut App, index: usize) -> Vec<Fired> {
+    let widget = widgets[index];
+    if widget.kind == WidgetKind::PageControl {
+        return virar_pagina_ao_lado(widgets, app, index, false);
+    }
+    submit(widget, index)
+}
+
 pub fn submit(widget: &Widget, index: usize) -> Vec<Fired> {
     let mut fired = Vec::new();
     fire(widget, EVENT_ON_SUBMIT, &mut fired, index);
@@ -682,8 +855,9 @@ mod tests {
             RectF::new(0.0, 0.0, 100.0, 100.0),
             RectF::new(10.0, 10.0, 40.0, 20.0),
         ];
-        assert_eq!(hit_test(&widgets, &rects, (20.0, 15.0)), Some(1));
-        assert_eq!(hit_test(&widgets, &rects, (80.0, 80.0)), None);
+        let mostra = vec![true; widgets.len()];
+        assert_eq!(hit_test(&widgets, &rects, &mostra, (20.0, 15.0)), Some(1));
+        assert_eq!(hit_test(&widgets, &rects, &mostra, (80.0, 80.0)), None);
     }
 
     #[test]

@@ -156,6 +156,8 @@ fn construir(kind: &ComponentType, nome: &str) -> Widget {
         ComponentType::ProgressBar => Widget::progress_bar(nome),
         ComponentType::Slider => Widget::slider(nome),
         ComponentType::Switch => Widget::switch(nome),
+        ComponentType::PageControl => Widget::page_control(nome),
+        ComponentType::TabPage => Widget::tab_page(nome),
     }
 }
 

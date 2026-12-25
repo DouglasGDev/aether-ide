@@ -614,7 +614,7 @@ impl Runner {
                     interact::move_caret(widget, &self.app, &mut self.inter, delta, shift);
                     Vec::new()
                 }
-                Key::Named(NamedKey::Enter) => interact::submit(widget, index),
+                Key::Named(NamedKey::Enter) => interact::enter(&flat, &mut self.app, index),
                 Key::Named(NamedKey::Escape) => interact::blur(&mut self.inter, &flat),
                 _ => Vec::new(),
             }
