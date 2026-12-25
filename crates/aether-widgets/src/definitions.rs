@@ -76,6 +76,32 @@ impl WidgetDef {
                 node.properties.set("max", PropertyValue::Number(100.0));
                 node.properties.set("position", PropertyValue::Number(30.0));
             }
+            // Uma página nasce com duas abas: é o que faz a tira ter o que mostrar no primeiro
+            // clique. As outras o autor acrescenta soltando "Aba" dentro dela.
+            ComponentType::PageControl => {
+                node.properties.set("selected", PropertyValue::Number(0.0));
+                let (dy, largura, altura) = aether_core::caixa_da_pagina(
+                    self.default_size.0,
+                    self.default_size.1,
+                    1.0,
+                    1.0,
+                );
+                for rótulo in ["Aba 1", "Aba 2"] {
+                    let mut aba = ComponentNode::new(ComponentType::TabPage);
+                    aba.name = Some(format!("TabPage_{}", aba.id.0));
+                    aba.properties
+                        .set("caption", PropertyValue::String(rótulo.into()));
+                    aba.layout.x = 1.0;
+                    aba.layout.y = dy;
+                    aba.layout.width = Dimension::Px(largura);
+                    aba.layout.height = Dimension::Px(altura);
+                    node.children.push(aba);
+                }
+            }
+            ComponentType::TabPage => {
+                node.properties
+                    .set("caption", PropertyValue::String("Aba".into()));
+            }
             ComponentType::ListView => {
                 node.properties.set(
                     "items",
@@ -196,6 +222,20 @@ pub fn all_widget_defs() -> Vec<WidgetDef> {
             category: "Entrada",
             default_size: (160.0, 28.0),
         },
+        WidgetDef {
+            component_type: ComponentType::PageControl,
+            default_classes: &[],
+            display_name: "Página de abas",
+            category: "Layout",
+            default_size: (260.0, 180.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::TabPage,
+            default_classes: &[],
+            display_name: "Aba",
+            category: "Layout",
+            default_size: (256.0, 150.0),
+        },
     ]
 }
 
@@ -206,7 +246,7 @@ mod tests {
     #[test]
     fn palette_creates_typed_editable_widgets() {
         let defs = all_widget_defs();
-        assert_eq!(defs.len(), 15);
+        assert_eq!(defs.len(), 17);
         for def in defs {
             let node = def.create_node();
             assert_eq!(node.component_type, def.component_type);
@@ -302,6 +342,8 @@ mod tests {
             ComponentType::Switch,
             ComponentType::Slider,
             ComponentType::ProgressBar,
+            ComponentType::PageControl,
+            ComponentType::TabPage,
         ]
     }
 
@@ -342,5 +384,50 @@ mod tests {
         let rolagem = criar(ComponentType::ScrollView);
         assert_eq!(rolagem.layout.height, Dimension::Px(180.0));
         assert!(ComponentType::ScrollView.accepts_children());
+    }
+
+    /// O par do Delphi nasce fechado: a página vem com duas abas, e nenhuma das duas cabe no
+    /// lugar errado. É esta conta que a prancheta usa para decidir onde um arraste cai, então ela
+    /// tem de estar na peça da paleta — não escondida no canvas.
+    #[test]
+    fn pagina_de_abas_nasce_com_abas_e_a_aba_so_cabe_nela() {
+        let criar = |tipo: ComponentType| {
+            all_widget_defs()
+                .into_iter()
+                .find(|d| d.component_type == tipo)
+                .unwrap()
+                .create_node()
+        };
+        let pagina = criar(ComponentType::PageControl);
+        assert_eq!(
+            pagina.children.len(),
+            2,
+            "a página nasce sem abas para virar"
+        );
+        assert!(
+            pagina
+                .children
+                .iter()
+                .all(|aba| aba.component_type == ComponentType::TabPage),
+            "filho de página de abas que não é aba"
+        );
+        assert_eq!(
+            pagina.properties.get("selected"),
+            Some(&PropertyValue::Number(0.0)),
+            "a primeira aba é a que está na frente"
+        );
+        assert!(matches!(
+            pagina.children[0].properties.get("caption"),
+            Some(PropertyValue::String(c)) if c == "Aba 1"
+        ));
+        assert!(ComponentType::PageControl.aceita_como_filho(&ComponentType::TabPage));
+        assert!(!ComponentType::PageControl.aceita_como_filho(&ComponentType::Button));
+        assert!(!ComponentType::Container.aceita_como_filho(&ComponentType::TabPage));
+        assert!(ComponentType::TabPage.accepts_children());
+        let aba = criar(ComponentType::TabPage);
+        assert!(matches!(
+            aba.properties.get("caption"),
+            Some(PropertyValue::String(_))
+        ));
     }
 }

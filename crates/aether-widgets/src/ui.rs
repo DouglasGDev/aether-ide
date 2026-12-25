@@ -159,6 +159,8 @@ pub fn component_name(kind: &ComponentType) -> &str {
         ComponentType::Switch => "Interruptor",
         ComponentType::Slider => "Controle deslizante",
         ComponentType::ProgressBar => "Barra de progresso",
+        ComponentType::PageControl => "Página de abas",
+        ComponentType::TabPage => "Aba",
         ComponentType::Custom(_) => "Componente",
     }
 }
