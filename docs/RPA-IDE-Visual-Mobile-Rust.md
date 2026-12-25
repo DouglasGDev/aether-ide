@@ -2622,6 +2622,103 @@ profundidade não errar em arquivo comentado, ofeecer "criar ajuda" quando a bus
 em comentário, e levar o clique do eco para as linhas da primeira aba (ações), que hoje só saltam
 para a declaração.
 
+### Fase 46 — A paleta diz o que existe, o padding tem campo e o dedo que fica é outro gesto
+
+**O que era.** Três buracos do mesmo tipo: a janela prometia menos do que o motor faz. A paleta
+tinha 13 peças para 15 componentes reais — `Switch` e `ScrollView` eram pintados pelo runtime
+(`design.rs` constrói os dois), disparados pela interação, vestidos pelo estilo e gerados pelo
+codegen, mas ninguém chegava neles arrastando: só quem escrevia o `.aether` na mão os conhecia. O
+`Padding` do container aparecia no inspetor uma vez, no bloco "resolvido", como quatro números de
+leitura — o campo que o Taffy já respeitava não tinha onde ser escrito. E `onLongPress` morava no
+core como evento suportado do botão, ganhava o rótulo "Pressão longa" na aba de eventos, e estava
+fora de `RUNTIME_EVENTS`, que é a lista única de onde codegen, auditoria e inspetor tiram a
+mesma resposta: sem stub no `handlers.rs`, sem ligação no `ui.rs`, e com um aviso da auditoria
+dizendo — corretamente — que a função nasce mas não roda.
+
+**O que foi feito.**
+
+1. `aether-widgets/src/definitions.rs` ganha **Interruptor** (Entrada, 160×28, `label` +
+   `checked=false`) e **Caixa de rolagem** (Layout, 260×180, aceita filhos). As duas entradas vão
+   para o **fim** da lista de propósito: os testes do canvas pegam `all_widget_defs()[0]`, `[1]` e
+   `[2]` por posição, e inserir no meio reescreveria dez índices alheios sem ganho nenhum.
+2. Teste de contrato `cada_peca_do_modelo_tem_lugar_na_paleta`: para cada um dos 15 componentes do
+   modelo, exatamente um `WidgetDef` — nem ausente, nem duplicado — com nome e categoria. É o que
+   impede a paleta de mentir de novo; `Custom` fica fora porque é nome livre do autor.
+3. `aether-inspector`: linha **Padding** dentro do bloco Flex, quatro `DragValue` de 0 a 200 com a
+   mesma notação `c/b/d/e` da Margem, e um hover que distingue os dois — "não confunda com a Margem
+   de cima, que é o espaço do componente dentro do pai dele".
+4. `aether-core`: `EVENT_ON_LONG_PRESS` entra em `RUNTIME_EVENTS`, e o doc-comment da lista é
+   corrigido — ele dizia que os demais "ganham stub no `handlers.rs`", quando quem não está na lista
+   não ganha stub nem ligação.
+5. `aether-runtime`: `Widget::on_long_press`; `Interaction.pressed_at: Option<Instant>` marcado no
+   `pointer_down`; `PRESSAO_LONGA = 0.5` (o meio segundo do Android e do Windows); a soltura do
+   botão escolhe **um** evento — abaixo do limite `onClick`, no ou acima só `onLongPress`; e
+   `Interaction::envelhecer_pressao(segundos)` para o teste envelhecer a marca em vez de dormir.
+6. `aether-runtime/src/probe.rs`: `segurar(segundos)` e `pressionar_longo(widget)`, o gesto
+   completo da sonda — `passear`, `pressionar`, passar do limite, `soltar`.
+7. `aether-codegen`: `"onLongPress" => "on_long_press"` em `event_method`. Antes disso a função
+   caía no `_ => "on_click"`, que é o tipo de engano que gera um app que compila fazendo outra
+   coisa. Stub, ligação no `ui.rs`, nome do handler e o vínculo declarativo da prévia vieram de
+   carona, porque todos leem a mesma `RUNTIME_EVENTS`.
+8. `aether-core/src/auditoria.rs`: `toque_longo_ainda_so_avisa` vira **`toque_longo_roda`** e
+   asserção o contrário — amarrar função no gesto não pode mais ser aviso de "não roda".
+
+**O que doeu.**
+
+- **Uma mutação sobreviveu e a causa foi medida.** O teste do padding escolhia o campo filtrando o
+  texto pintado `c0.0` pela linha do rótulo "Padding". Trocar `top` por `bottom` morreu na hora,
+  mas jogar o filtro de linha fora não derrubou nada: com a fixture da Fase 37 a caixa selecionada
+  não tem pai flex, então **não existe Margem na tela** — o único `c0.0` já era o do padding, e o
+  filtro era enfeite. A fixture nova, `caixa_no_meio`, é uma caixa flex dentro de outra caixa flex
+  com `margin.top = 3.0` semeado: os dois campos da letra `c` pintam números diferentes, o teste
+  exige que ambos estejam lá e que o clique não tenha mexido na margem. Filtro que não discrimina
+  dois candidatos não prova escolha nenhuma.
+- **Inverter três testes que guardavam a ausência** (`!first.contains("on_long_press")`,
+  `handler_for_event(...,"onLongPress") == None`, o `expect` da auditoria) sem provar seria escrever
+  o contrário por fé. Tiram o ramo `"onLongPress"` do `event_method` e cai o teste do `ui.rs`; tiram
+  o evento de `RUNTIME_EVENTS` e caem quatro de uma vez.
+- **Edit com âncora curta**: inserir um teste antes de `o_cursor_do_desenho_move_a_fonte_e_a_tela_acompanha`
+  comeu a linha `let doc = tela_de(` — a mesma lição da Fase 45 sobre âncora cobrir o bloco inteiro,
+  e a inspeção com `sed -n` achou o estrago antes do compilador reclamar. Sobrou também um
+  `ui.labelled_by` solto de uma substituição mal-fechada, limpo em duas edições.
+
+**As suítes.** core 181, data 58, designer 21, widgets 17 (+2), codegen 69 (mesma contagem, com
+quatro asserções invertidas para o que passou a ser verdade), IDE 98,
+inspector 16 (+1), runtime 155 (+2) — **615 passes**, 0 falhas. Sete mutações provadas uma a uma,
+com backup fora do repositório e checksum conferido na restauração: lados trocados no padding,
+padding ligado ao `margin`, gate do `if !flex` fora, limiar que nunca é atingido, `segurar` que não
+envelhece nada, `event_method` sem o ramo novo, e o evento fora de `RUNTIME_EVENTS`. Os quatro
+gates verdes (`fmt --check`, `check`, `test`, `clippy -D warnings`); o projeto gerado passa o
+`cargo check` do teste ignorado, com `.on_long_press(crate::handlers::x_on_long_press)` ligado ao
+stub que o `handlers.rs` ganhou; `aether-valida` verde em `examples/tela_demo.aether` e
+`examples/loja/loja.aetherproj`; e o banco do exemplo intocado — `examples/loja/dados/loja.db` com
+o mesmo `95105d97144513834a161f2ab34aed93` de antes da fase.
+
+**O que isto não é.** A pressão longa é medida **na soltura**: a janela não tem timer, então o
+handler roda quando o dedo sai, não no instante em que o meio segundo vira. Só o botão tem o gesto,
+porque é o `supported_events_for` que decide — a lista nova não inventa evento para texto ou
+caixa. O canvas do IDE continua sem rodar flex: quem editar o padding vê o efeito no app em
+execução, não na prancheta. E o `Padding` do inspetor é o do **layout** (`node.layout.padding`); o
+da cascata de estilo (`style.padding`, que a pintura respeita) continua sem campo próprio, no bloco
+"resolvido".
+
+**Nível de risco: médio-baixo.** O que sobe: `RUNTIME_EVENTS` é uma lista lida por codegen,
+auditoria e inspetor ao mesmo tempo, então adicionar um evento fez **todo botão de todo projeto**
+ganhar um stub `X_on_long_press` no `handlers.rs` — quem abrir um exemplo salvo vê o arquivo
+crescer; e o clique que antes era sempre `onClick` agora depende de quanto tempo o mouse ficou
+premido, o que é comportamento novo em tela que já existia. O que baixa: nada toca o mundo externo,
+a paleta e o inspetor passaram a expor o que já estava implementado, e a escolha entre os dois
+eventos é excludente por construção. A conferência na janela nativa continua devendo das Fases 30 a
+46 — nenhum teclado ou clique é injetado nesta máquina e a tela não é capturada; as provas de UI
+desta fase são as de `egui::Context` headless e as da sonda.
+
+**Fica para a Fase 47:** o helper de 32 bits do ODBC, o `DELETE` guiado, o empacotamento mobile, a
+conferência NVDA/讲述人, as três filhas da Fase 45 (comentário de bloco no `saldo_de_chaves`,
+"criar ajuda" quando a busca acha a palavra só em comentário, clique do eco também na aba de ações),
+e três novas desta: disparar a pressão longa com o dedo ainda em cima — o que pede um timer no
+loop da janela; um selo visual do padding no canvas, como o selo `flex`; e o campo do `style.padding`
+na aba de estilo, que hoje só se escreve por classe.
+
 ## 6. Matriz de Risco e Realismo
 
 | Componente | Maturidade das deps | Esforço para construir | Risco |

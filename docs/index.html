@@ -826,14 +826,14 @@
           <h3>Designer <span class="contagem">11</span></h3>
           <ul>
             <li><strong>Documento RON</strong> versionável, propriedades tipadas e undo/redo</li>
-            <li>Canvas, palette, seleção, preview, snap, réguas e zoom</li>
+            <li>Canvas, palette, seleção, preview, snap, réguas e zoom — a paleta tem as <strong>15 peças</strong> que o modelo entende, e um teste jura que nenhuma some de lá em silêncio</li>
             <li><strong>Prévia de janela</strong>: a alça no canto do form arrasta uma janela de verdade e a prancheta resolve âncora e flex pela conta do app — <kbd>Esc</kbd> volta ao desenho gravado</li>
             <li>Abas <strong>Propriedades</strong> e <strong>Eventos</strong>, no jeito Delphi</li>
             <li>Multi-seleção <kbd>Ctrl</kbd>+clique, alinhar/distribuir, copiar/colar/duplicar</li>
             <li>Setas movem e esticam, <kbd>Ctrl</kbd>+setas anda 1 px, ordem de pintura</li>
             <li>Opções do IDE persistidas entre sessões</li>
             <li><strong>Acessibilidade na prancheta</strong>: os números do Tab saem da conta do documento — o apagado sai da contagem —, o selo diz <em>quem é</em> no hover e a mesma árvore vai para o leitor de tela do IDE</li>
-            <li><strong>Layout escrito no inspetor</strong>: as alças de distribuição (<strong>Distribui</strong>, <strong>Alinha</strong>, <strong>Espaço</strong>, <strong>Margem</strong>, <strong>Cresce</strong>, os tetos de largura e altura) e o <strong>TabOrder</strong> do Delphi — <em>numerar</em> põe a casa em que a peça foi desenhada, o campo troca o número, <em>auto</em> apaga a autoria — tudo sem abrir o <code>.aether</code></li>
+            <li><strong>Layout escrito no inspetor</strong>: as alças de distribuição (<strong>Distribui</strong>, <strong>Alinha</strong>, <strong>Espaço</strong>, <strong>Padding</strong> pelas quatro bordas, <strong>Margem</strong>, <strong>Cresce</strong>, os tetos de largura e altura) e o <strong>TabOrder</strong> do Delphi — <em>numerar</em> põe a casa em que a peça foi desenhada, o campo troca o número, <em>auto</em> apaga a autoria — tudo sem abrir o <code>.aether</code></li>
             <li><strong>Buscador de ações</strong> — a janela <em>Ações do app</em> diz que função cada evento chama, em que linha do <code>handlers.rs</code> ela está, <strong>o que o corpo dela faz</strong> e o que está torto nela — clicar no achado abre o <code>handlers.rs</code> na linha dita — com <strong>criar</strong>, <strong>virar função</strong>, <strong>batizar</strong> e <strong>renomear</strong> repontando os vínculos de todas as telas</li>
             <li>A aba <strong>Eventos</strong> mostra o nome que o <code>ui.rs</code> vai escrever, na cor de onde ele veio: batizado por você, derivado do botão, código solto que <em>não roda</em> ou <strong>nenhuma função</strong> — e um clique leva ao buscador com a busca já escrita</li>
           </ul>
@@ -858,7 +858,7 @@
           </ul>
         </div>
         <div class="grupo">
-          <h3>Codegen <span class="contagem">9</span></h3>
+          <h3>Codegen <span class="contagem">10</span></h3>
           <ul>
             <li><code>Cargo.toml</code>, <code>main.rs</code>, <code>ui.rs</code>, <code>theme.rs</code> e <code>data.rs</code></li>
             <li>Mesclagem de <code>handlers.rs</code> — o gerador completa, nunca apaga</li>
@@ -869,6 +869,7 @@
             <li><strong>Um dono só para o nome da função</strong>: <code>aether-codegen/src/acoes.rs</code> responde o que o <code>ui.rs</code> chama e gerador, índice, inspetor e stub leem todos dali — renomear o botão não escreve mais um nome que o código não usa</li>
             <li>Cada função nova nasce dizendo <code>/// chamado por: Tela · Salvar [onClick]</code> — o <code>handlers.rs</code> responde <em>como cheguei aqui</em>, na geração e no merge que preserva o seu corpo</li>
             <li>O índice lê o corpo: <code>busca_no_corpo</code> acha a função pelo que ela faz — <code>app.fonte("pedido")</code>, <code>app.set_text("cliente", …)</code>, <code>app.goto("Confirmar")</code> — e devolve a linha do arquivo com o trecho tal qual; <code>fn</code> privado e método de <code>impl</code> entram como ajuda, e <code>renomear_no_arquivo</code> reponta a declaração e as chamadas sem tocar em texto nem comentário</li>
+            <li>Uma lista só para os eventos que o runtime desktop dispara (<code>aether-core/src/events.rs</code>): o que está nela ganha stub no <code>handlers.rs</code>, ligação no <code>ui.rs</code>, nome na aba Eventos, ação declarativa na prévia e silêncio da auditoria — foi assim que <code>onLongPress</code> deixou de ser um vínculo que o gerador trocava pelo clique</li>
           </ul>
         </div>
         <div class="grupo">
@@ -898,7 +899,7 @@
           <h3>Runtime e validação <span class="contagem">10</span></h3>
           <ul>
             <li>Taffy + wgpu: quads SDF instanciados, texto glyphon/cosmic-text</li>
-            <li>Clique, hover, slider, checkbox/switch, dropdown, grupos de rádio</li>
+            <li>Clique, hover, slider, checkbox/switch, dropdown, grupos de rádio — e no botão o dedo que fica é outro gesto: segurar meia segundo dispara <code>onLongPress</code> <em>no lugar</em> do <code>onClick</code></li>
             <li>Scroll com recorte e <code>onScroll</code>, Tab/Shift+Tab, caret por clique, seleção por arrasto, <kbd>Ctrl</kbd>+A/C/X/V</li>
             <li>Âncoras estilo Delphi no runtime (esq/cima/dir/baixo)</li>
             <li><strong>TabOrder autoral</strong>: <kbd>Tab</kbd>/<kbd>Shift</kbd>+<kbd>Tab</kbd> e a casa que o leitor anuncia passam pelo número escrito no inspetor, enquanto a árvore da plataforma continua vendo os filhos em ordem de pintura — como no Win32</li>
@@ -912,9 +913,10 @@
       </div>
       <p class="pendencias">
         <strong>Ainda pendente:</strong> runtime Android e iOS, empacotamento
-        mobile, <code>onLongPress</code> no desktop, o <code>Padding</code> do layout e a
-        <code>Switch</code> que falta na paleta de peças, e o helper de 32 bits para drivers
-        ODBC de 32 bits. O plano
+        mobile, o helper de 32 bits para drivers ODBC de 32 bits, o <code>DELETE</code> guiado pelo
+        inspetor, disparar a pressão longa com o dedo ainda em cima (hoje o gesto fecha no
+        soltar) e o campo do <code>style.padding</code> na aba de Estilo — o <strong>Padding</strong>
+        que já se edita é o do container flex. O plano
         chama essas fases e elas não são prazo garantido.
       </p>
     </div>
@@ -1031,9 +1033,9 @@ cd examples/tela_demo_app &amp;&amp; cargo run</code></pre>
           <p>Catálogo Delphi, estilo por tokens, âncoras, interações e clipboard.</p>
         </div>
         <div class="etapa etapa-feita">
-          <span class="quando">Fase 20–33 · entregue</span>
-          <strong>Dados e validação</strong>
-          <p>Fontes de dados, conectores, REST autenticado, sonda de ações, fonte viva, lista virtualizada, suspensa do <code>ComboBox</code> com teto e rolagem e a suspensa que cabe na janela no app gerado.</p>
+          <span class="quando">Fase 20–46 · entregue</span>
+          <strong>Dados, validação e mãos</strong>
+          <p>Fontes de dados, conectores, REST autenticado, sonda de ações, fonte viva, lista virtualizada, suspensa do <code>ComboBox</code> com teto e rolagem, a suspensa que cabe na janela no app gerado, o leitor de tela e o toque longo no botão.</p>
         </div>
         <div class="etapa">
           <span class="quando">Fase 4 · planejada</span>
