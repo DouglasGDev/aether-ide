@@ -18,6 +18,8 @@ Oito temas com um clique, estilos prontos no inspetor e texto que quebra linha s
 <img src="docs/assets/vitrine-ajustes.jpg" width="240" alt="Ajustes com interruptor, caixa de seleção, controle deslizante e campo de texto">
 </p>
 
+![A janela de temas com oito cartões: Padrão, Oceano, Esmeralda, Violeta, Pôr do sol, Grafite, Meia-noite e Neon](docs/assets/ide-temas.jpg)
+
 ## Do zero ao app rodando
 
 Você precisa de um Rust atual ([rustup.rs](https://rustup.rs)) e, no Windows, das ferramentas de compilação C++ do Visual Studio.
