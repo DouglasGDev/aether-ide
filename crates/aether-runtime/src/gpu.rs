@@ -80,8 +80,10 @@ fn triangle_sdf(p: vec2<f32>) -> f32 {
 fn shape_sdf(p: vec2<f32>, half: vec2<f32>, qmeta: vec4<f32>) -> f32 {
     if (qmeta.z < 0.5) {
         let r = min(qmeta.x, min(half.x, half.y));
-        let q = max(abs(p) - (half - vec2<f32>(r)), vec2<f32>(0.0));
-        return length(q) - r;
+        let q = abs(p) - (half - vec2<f32>(r));
+        // O `min` dá a distância por dentro: sem ele o miolo de um canto reto vale 0, que
+        // o serrilhado pinta a 50% (e a borda, se houver, cobre a caixa inteira).
+        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
     }
     if (qmeta.z < 1.5) {
         return length(p) - min(half.x, half.y);
@@ -1494,6 +1496,9 @@ mod tests {
             perto(pixel(56, 16), [203, 218, 250]);
             // Sombra preta a 50% sobre branco.
             perto(pixel(136, 16), [128, 128, 128]);
+            // Canto reto com borda: o miolo continua sendo o fundo, a beirada é a borda.
+            assert_eq!(pixel(172, 16), [0x25, 0x63, 0xEB], "miolo");
+            assert_eq!(pixel(160, 16), [0xEA, 0x58, 0x0C], "borda");
             assert_eq!(traco(8), [0x25, 0x63, 0xEB], "texto");
             perto(traco(72), [146, 177, 245]);
         }
@@ -1545,7 +1550,7 @@ mod tests {
         let quad = |x, y, largura, altura, fill, shadow| scene::Quad {
             rect: RectF::new(x, y, largura, altura),
             fill,
-            radius: 1.0,
+            radius: 0.0,
             border_width: 0.0,
             border: scene::TRANSPARENT,
             shape: Shape::Rect,
@@ -1566,6 +1571,11 @@ mod tests {
             ),
             // Só a sombra, deslocada 40 px: cai de x = 120 a 152.
             quad(80.0, 0.0, 32.0, 32.0, sem, [40.0, 0.0, 0.0, 0.5]),
+            scene::Quad {
+                border_width: 2.0,
+                border: scene::rgba(Color::from_hex("#EA580C").expect("hex")),
+                ..quad(160.0, 0.0, 24.0, 32.0, azul, sem)
+            },
         ] {
             let viewport = [LARGURA as f32, ALTURA as f32, 0.0, 0.0];
             quad_instance(&quad, None, 1.0, viewport, &mut instances);
