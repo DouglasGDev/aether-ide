@@ -1,0 +1,23 @@
+(
+    version: 1,
+    name: "Aurora Café",
+    start: "Inicio",
+    screens: [
+        (
+            name: "Inicio",
+            file: "inicio.aether",
+        ),
+        (
+            name: "Cardapio",
+            file: "cardapio.aether",
+        ),
+        (
+            name: "Loja",
+            file: "loja.aether",
+        ),
+        (
+            name: "Sobre",
+            file: "sobre.aether",
+        ),
+    ],
+)
