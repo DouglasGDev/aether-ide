@@ -45,6 +45,12 @@ impl WidgetDef {
                 node.properties
                     .set("checked", PropertyValue::Boolean(false));
             }
+            ComponentType::Switch => {
+                node.properties
+                    .set("label", PropertyValue::String("Interruptor".into()));
+                node.properties
+                    .set("checked", PropertyValue::Boolean(false));
+            }
             ComponentType::ComboBox => {
                 node.properties.set(
                     "items",
@@ -176,6 +182,20 @@ pub fn all_widget_defs() -> Vec<WidgetDef> {
             category: "Barras",
             default_size: (200.0, 32.0),
         },
+        WidgetDef {
+            component_type: ComponentType::ScrollView,
+            default_classes: &[],
+            display_name: "Caixa de rolagem",
+            category: "Layout",
+            default_size: (260.0, 180.0),
+        },
+        WidgetDef {
+            component_type: ComponentType::Switch,
+            default_classes: &[],
+            display_name: "Interruptor",
+            category: "Entrada",
+            default_size: (160.0, 28.0),
+        },
     ]
 }
 
@@ -186,7 +206,7 @@ mod tests {
     #[test]
     fn palette_creates_typed_editable_widgets() {
         let defs = all_widget_defs();
-        assert_eq!(defs.len(), 13);
+        assert_eq!(defs.len(), 15);
         for def in defs {
             let node = def.create_node();
             assert_eq!(node.component_type, def.component_type);
@@ -261,5 +281,69 @@ mod tests {
             node.properties.get("enabled"),
             Some(&PropertyValue::Boolean(true))
         );
+    }
+
+    /// Os componentes que o modelo desenha e o runtime constrói. `Custom` fica fora:
+    /// é nome livre do autor, não peça de paleta.
+    fn tipos_reais() -> Vec<ComponentType> {
+        vec![
+            ComponentType::Container,
+            ComponentType::Text,
+            ComponentType::Button,
+            ComponentType::TextInput,
+            ComponentType::CheckBox,
+            ComponentType::RadioButton,
+            ComponentType::ComboBox,
+            ComponentType::Memo,
+            ComponentType::GroupBox,
+            ComponentType::Image,
+            ComponentType::ScrollView,
+            ComponentType::ListView,
+            ComponentType::Switch,
+            ComponentType::Slider,
+            ComponentType::ProgressBar,
+        ]
+    }
+
+    /// A paleta não pode esconder uma peça que o runtime desenha e o codegen gera:
+    /// quem escreve `Widget::switch` à mão hoje não tem como chegar nela pela janela.
+    #[test]
+    fn cada_peca_do_modelo_tem_lugar_na_paleta() {
+        let defs = all_widget_defs();
+        assert_eq!(defs.len(), tipos_reais().len());
+        for tipo in tipos_reais() {
+            let vezes = defs
+                .iter()
+                .filter(|def| def.component_type == tipo)
+                .count();
+            assert_eq!(vezes, 1, "{tipo:?} aparece {vezes} vezes na paleta");
+            let def = defs.iter().find(|d| d.component_type == tipo).unwrap();
+            assert!(!def.display_name.is_empty(), "{tipo:?} sem nome na paleta");
+            assert!(!def.category.is_empty(), "{tipo:?} sem categoria");
+        }
+    }
+
+    #[test]
+    fn interruptor_e_caixa_de_rolagem_nascem_editaveis() {
+        let criar = |tipo: ComponentType| {
+            all_widget_defs()
+                .into_iter()
+                .find(|d| d.component_type == tipo)
+                .unwrap()
+                .create_node()
+        };
+        let interruptor = criar(ComponentType::Switch);
+        assert_eq!(
+            interruptor.properties.get("label"),
+            Some(&PropertyValue::String("Interruptor".into()))
+        );
+        assert_eq!(
+            interruptor.properties.get("checked"),
+            Some(&PropertyValue::Boolean(false))
+        );
+        assert!(!ComponentType::Switch.accepts_children());
+        let rolagem = criar(ComponentType::ScrollView);
+        assert_eq!(rolagem.layout.height, Dimension::Px(180.0));
+        assert!(ComponentType::ScrollView.accepts_children());
     }
 }
