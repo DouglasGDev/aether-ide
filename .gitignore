@@ -4,6 +4,9 @@
 .DS_Store
 Thumbs.db
 
+# O projeto de teste: a cópia do exemplo em que cada um mexe
+/workspace/
+
 # Projetos gerados pelo IDE (Ctrl+G / rodar.bat)
 /*_app/
 /examples/*_app/

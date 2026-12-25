@@ -33,6 +33,19 @@ impl AetherIde {
                                     ui.close_menu();
                                 }
                                 if ui
+                                    .button("Abrir o projeto de teste")
+                                    .on_hover_text("A cópia do exemplo que fica em workspace/")
+                                    .clicked()
+                                {
+                                    if self.pendente() {
+                                        self.message =
+                                            "Salve antes de abrir o projeto de teste.".into();
+                                    } else {
+                                        self.abrir_teste();
+                                    }
+                                    ui.close_menu();
+                                }
+                                if ui
                                     .button("Salvar tudo     Ctrl+S")
                                     .on_hover_text("Grava cada tela no arquivo do projeto.")
                                     .clicked()

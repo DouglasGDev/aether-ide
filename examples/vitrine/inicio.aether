@@ -519,6 +519,58 @@
                 ],
             ),
             (
+                id: (15),
+                name: Some("RegistrarVenda"),
+                component_type: Button,
+                properties: (
+                    entries: {
+                        "enabled": Boolean(true),
+                        "label": String("Registrar venda"),
+                    },
+                ),
+                layout: (
+                    x: 24.0,
+                    y: 428.0,
+                    width: Px(312.0),
+                    height: Px(48.0),
+                    min_width: Auto,
+                    min_height: Auto,
+                    max_width: Auto,
+                    max_height: Auto,
+                    margin: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    padding: (
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    ),
+                    flex: false,
+                    flex_direction: Row,
+                    justify_content: Start,
+                    align_items: Stretch,
+                    gap: 0.0,
+                    flex_grow: 0.0,
+                ),
+                children: [],
+                events: [
+                    (
+                        source: (15),
+                        event_name: "onClick",
+                        handler: CallFunction("registrar_venda_on_click"),
+                        nav: None,
+                    ),
+                ],
+                visible: true,
+                classes: [
+                    "btn-secondary",
+                ],
+            ),
+            (
                 id: (12),
                 name: Some("VerPainel"),
                 component_type: Button,

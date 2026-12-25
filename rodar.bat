@@ -8,7 +8,7 @@ rem  Compila o código do repositório (nunca um binário velho) e regera os
 rem  apps de examples\*.aether, então contempla tudo que é alterado no
 rem  workspace sem precisar editar este arquivo.
 rem
-rem  rodar.bat            abre o IDE com o primeiro exemplo carregado
+rem  rodar.bat            abre o IDE no projeto de teste (pasta workspace)
 rem  rodar.bat projeto    abre o IDE com o projeto multi-tela (examples\*\*.aetherproj)
 rem  rodar.bat app        abre o app gerado no runtime nativo (wgpu)
 rem  rodar.bat app loja   abre por nome: examples\loja_app ou examples\loja\loja_app
@@ -43,8 +43,8 @@ echo [1/3] Compilando o workspace...
 cargo build --locked --workspace || goto falhou
 echo [2/3] Regerando os projetos de exemplo...
 call :gerar_exemplos || goto falhou
-echo [3/3] Abrindo o IDE com %EXEMPLO%...
-start "" cargo run --locked -q -p aether-ide -- %EXEMPLO%
+echo [3/3] Abrindo o IDE no projeto de teste...
+start "" cargo run --locked -q -p aether-ide
 goto fim
 :projeto
 echo [1/3] Compilando o workspace...
@@ -61,7 +61,7 @@ goto fim
 :tudo
 call :gates_only || goto falhou
 call :gerar_exemplos || goto falhou
-start "" cargo run --locked -q -p aether-ide -- %EXEMPLO%
+start "" cargo run --locked -q -p aether-ide
 goto fim
 :preparar_app
 call :gerar_exemplos || goto falhou

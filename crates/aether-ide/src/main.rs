@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod panels;
+mod teste;
 
 use panels::acoes::{CriandoAcao, FiltroAcao};
 use panels::saida::Fase;
@@ -2468,8 +2469,11 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             design::configure(&cc.egui_ctx);
             let mut app = AetherIde::default();
-            if let Some(path) = startup {
-                app.open_any(&path);
+            match startup {
+                Some(path) => {
+                    app.open_any(&path);
+                }
+                None => app.abrir_teste(),
             }
             if app.options.espelho {
                 app.ligar_celular();

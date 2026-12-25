@@ -837,7 +837,7 @@
                 component_type: Text,
                 properties: (
                     entries: {
-                        "text": String("Ctrl+Tab troca de aba, como no Delphi."),
+                        "text": String("Toque numa aba para trocar."),
                     },
                 ),
                 layout: (
