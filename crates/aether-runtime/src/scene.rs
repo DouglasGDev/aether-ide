@@ -71,6 +71,14 @@ pub struct TextSpec {
     pub caret: Option<usize>,
 }
 
+/// Uma foto na cena: o arquivo e a moldura em que ela se encaixa.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImagemNaCena {
+    pub caminho: String,
+    pub rect: RectF,
+    pub raio: f32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub quads: Vec<Quad>,
@@ -79,6 +87,11 @@ pub struct Scene {
     /// `None` significa tela inteira.
     pub quad_clips: Vec<Option<RectF>>,
     pub text_clips: Vec<Option<RectF>>,
+    /// As fotos, pintadas depois dos quads do desenho.
+    pub imagens: Vec<ImagemNaCena>,
+    pub recortes_das_imagens: Vec<Option<RectF>>,
+    /// A partir deste quad vem o que cobre as fotos: a lista suspensa e a barra de aviso.
+    pub quads_por_cima: usize,
 }
 
 pub fn rgba(color: Color) -> [f32; 4] {
@@ -618,6 +631,14 @@ fn build_scene(
         }
         WidgetKind::Image => {
             scene.quads.push(frame(rect, style));
+            if let Some(caminho) = app.foto(&widget.name) {
+                scene.imagens.push(ImagemNaCena {
+                    caminho: caminho.to_string(),
+                    rect,
+                    raio: style.radius,
+                });
+                return;
+            }
             scene.quads.push(Quad {
                 rect: RectF::new(
                     rect.x + rect.width * 0.58,
@@ -683,6 +704,9 @@ fn walk(
     };
     scene.quad_clips.resize(scene.quads.len(), recorte);
     scene.text_clips.resize(scene.texts.len(), recorte);
+    scene
+        .recortes_das_imagens
+        .resize(scene.imagens.len(), recorte);
     let mut cursor = index + 1;
     for child in &widget.children {
         let child_clip = if widget.kind == WidgetKind::ScrollView {
@@ -713,6 +737,7 @@ pub fn build(
         na_tela: &mostra,
     };
     walk(&mut scene, root, 0, None, &c);
+    scene.quads_por_cima = scene.quads.len();
     if let Some(combo) = inter.combo_open {
         let widget = widgets[combo];
         let total = crate::app::contagem_da_caixa(widget, app);

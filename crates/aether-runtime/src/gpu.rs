@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aether_core::Color;
 use glyphon::{
@@ -20,6 +20,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::imagem::PintorDeImagens;
 use crate::toque::{Dedo, Lado, Tocavel};
 use crate::{
     app::{App, ScreenFn, seed_state},
@@ -416,6 +417,7 @@ struct Gpu {
     atlas: TextAtlas,
     text_renderer: TextRenderer,
     quad_pipeline: wgpu::RenderPipeline,
+    imagens: PintorDeImagens,
     corner_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
 }
@@ -463,6 +465,9 @@ fn text_key(spec: &scene::TextSpec) -> String {
 #[derive(Debug)]
 struct TiqueFonte;
 
+/// De quanto em quanto tempo o laço pergunta se a câmera ou a localização já responderam.
+const ESPERA_DO_APARELHO: Duration = Duration::from_millis(200);
+
 pub struct Runner {
     root: Widget,
     app: App,
@@ -478,6 +483,8 @@ pub struct Runner {
     /// O gesto do primeiro dedo na tela; os outros são ignorados.
     dedo: Dedo,
     trocou_de_tela: bool,
+    /// Quantos pedidos ao aparelho (câmera, localização) ainda não responderam.
+    esperando: u32,
     dedo_id: Option<u64>,
     /// O sistema tirou a superfície (app no fundo): nada é pintado até voltar.
     suspenso: bool,
@@ -532,6 +539,7 @@ impl Runner {
             transferencia: Transferencia::default(),
             dedo: Dedo::default(),
             trocou_de_tela: false,
+            esperando: 0,
             dedo_id: None,
             suspenso: false,
             last_position: PhysicalPosition::new(0.0, 0.0),
@@ -559,8 +567,44 @@ impl Runner {
         if self.app.fontes_mudaram() {
             self.app.aplicar_ligacoes(&self.root);
         }
+        self.atender_pedidos();
         self.apply_nav();
         self.window.request_redraw();
+    }
+
+    /// Manda ao aparelho o que o handler pediu.
+    fn atender_pedidos(&mut self) {
+        for pedido in self.app.tomar_pedidos() {
+            match crate::aparelho::atender(&pedido) {
+                Ok(true) => self.esperando += 1,
+                Ok(false) => {}
+                Err(aviso) => self.app.message(&aviso),
+            }
+        }
+    }
+
+    /// Entrega na tela o que o aparelho já respondeu. Devolve quando olhar de novo.
+    fn receber_respostas(&mut self) -> Option<Instant> {
+        if self.esperando == 0 {
+            return None;
+        }
+        while let Some(resposta) = crate::aparelho::proxima_resposta() {
+            self.esperando = self.esperando.saturating_sub(1);
+            let destino = self.app.receber(resposta);
+            let mudou = destino.and_then(|nome| {
+                widgets_of(&self.root)
+                    .iter()
+                    .position(|widget| widget.name == nome)
+            });
+            match mudou {
+                Some(widget) => self.dispatch(vec![Fired {
+                    widget,
+                    event: aether_core::EVENT_ON_CHANGE,
+                }]),
+                None => self.window.request_redraw(),
+            }
+        }
+        (self.esperando > 0).then(|| Instant::now() + ESPERA_DO_APARELHO)
     }
 
     /// O tique do relógio das fontes vivas: rega as vencidas, deposita o que as
@@ -991,6 +1035,7 @@ impl Runner {
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
         let quad_pipeline = pipeline_dos_quads(&device, formato);
         let (corner_buffer, index_buffer) = malha_do_quad(&device);
+        let imagens = PintorDeImagens::novo(&device, formato);
         self.gpu = Some(Gpu {
             instance,
             device,
@@ -1005,6 +1050,7 @@ impl Runner {
             atlas,
             text_renderer,
             quad_pipeline,
+            imagens,
             corner_buffer,
             index_buffer,
         });
@@ -1031,6 +1077,8 @@ impl Runner {
 
         let flat = widgets_of(&self.root);
         let scene: Scene = scene::build(&self.root, &flat, &rects, &self.app, &self.inter);
+        gpu.imagens
+            .preparar(&gpu.device, &gpu.queue, &scene.imagens);
 
         for spec in scene.texts.iter() {
             let key = text_key(spec);
@@ -1230,7 +1278,34 @@ impl Runner {
             });
             let viewport = [size.width as f32, size.height as f32, 0.0, 0.0];
             let mut instances: Vec<f32> = Vec::new();
-            for (quad, clip) in scene.quads.iter().zip(&scene.quad_clips) {
+            let por_cima = scene.quads_por_cima.min(scene.quads.len());
+            let quads = scene.quads.iter().zip(&scene.quad_clips);
+            for (quad, clip) in quads.clone().take(por_cima) {
+                quad_instance(quad, *clip, scale, viewport, &mut instances);
+            }
+            // As fotos ficam sobre o desenho e debaixo da lista suspensa e do aviso.
+            if !scene.imagens.is_empty() {
+                pintar_quads(
+                    &gpu.device,
+                    &mut pass,
+                    &gpu.quad_pipeline,
+                    &gpu.corner_buffer,
+                    &gpu.index_buffer,
+                    &instances,
+                );
+                instances.clear();
+                gpu.imagens.pintar(
+                    &gpu.device,
+                    &mut pass,
+                    &gpu.corner_buffer,
+                    &gpu.index_buffer,
+                    &scene.imagens,
+                    &scene.recortes_das_imagens,
+                    scale,
+                    (viewport[0], viewport[1]),
+                );
+            }
+            for (quad, clip) in quads.skip(por_cima) {
                 quad_instance(quad, *clip, scale, viewport, &mut instances);
             }
             for (quad, clip) in &caret_quads {
@@ -1454,7 +1529,13 @@ impl ApplicationHandler<TiqueFonte> for Application {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let proximo = self.runner.as_mut().and_then(Runner::tique_do_dedo);
+        let proximo = self.runner.as_mut().and_then(|runner| {
+            let resposta = runner.receber_respostas();
+            [runner.tique_do_dedo(), resposta]
+                .into_iter()
+                .flatten()
+                .min()
+        });
         event_loop.set_control_flow(match proximo {
             Some(quando) => ControlFlow::WaitUntil(quando),
             None => ControlFlow::Wait,
@@ -1787,6 +1868,128 @@ mod tests {
                 .await
                 .ok()
         })
+    }
+
+    /// A foto passa pelo shader próprio: confere cor, encaixe e recorte na placa.
+    #[test]
+    fn a_foto_sai_com_as_cores_dela_inteira_e_recortada() {
+        const LADO: u32 = 64;
+        let Some((device, queue)) = gpu_de_teste() else {
+            return;
+        };
+        let pasta = tempfile::tempdir().unwrap();
+        let arquivo = pasta.path().join("foto.png");
+        // Deitada, 2 por 1: metade vermelha, metade azul.
+        image::RgbaImage::from_fn(32, 16, |x, _| {
+            image::Rgba(if x < 16 {
+                [200, 10, 20, 255]
+            } else {
+                [10, 20, 200, 255]
+            })
+        })
+        .save(&arquivo)
+        .unwrap();
+        let formato = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pintor = PintorDeImagens::novo(&device, formato);
+        let (cantos, indices) = malha_do_quad(&device);
+        let imagens = [scene::ImagemNaCena {
+            caminho: arquivo.to_string_lossy().into_owned(),
+            rect: RectF::new(0.0, 0.0, LADO as f32, LADO as f32),
+            raio: 0.0,
+        }];
+        pintor.preparar(&device, &queue, &imagens);
+        let pintar = |recorte: Option<RectF>| {
+            let textura = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: LADO,
+                    height: LADO,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: formato,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let vista = textura.create_view(&wgpu::TextureViewDescriptor::default());
+            let destino = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(LADO * LADO * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &vista,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let tela = (LADO as f32, LADO as f32);
+                pintor.pintar(
+                    &device,
+                    &mut pass,
+                    &cantos,
+                    &indices,
+                    &imagens,
+                    &[recorte],
+                    1.0,
+                    tela,
+                );
+            }
+            encoder.copy_texture_to_buffer(
+                textura.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &destino,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(LADO * 4),
+                        rows_per_image: None,
+                    },
+                },
+                textura.size(),
+            );
+            queue.submit(Some(encoder.finish()));
+            destino
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.expect("mapear"));
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("a GPU termina o quadro");
+            let bytes = destino
+                .slice(..)
+                .get_mapped_range()
+                .expect("faixa mapeada")
+                .to_vec();
+            move |x: u32, y: u32| {
+                let i = ((y * LADO + x) * 4) as usize;
+                [bytes[i], bytes[i + 1], bytes[i + 2]]
+            }
+        };
+
+        let inteira = pintar(None);
+        assert_eq!(inteira(8, 32), [200, 10, 20], "metade esquerda");
+        assert_eq!(inteira(56, 32), [10, 20, 200], "metade direita");
+        assert_eq!(inteira(32, 4), [255, 255, 255], "sobra em cima");
+        assert_eq!(inteira(32, 60), [255, 255, 255], "sobra embaixo");
+
+        let cortada = pintar(Some(RectF::new(0.0, 0.0, 32.0, LADO as f32)));
+        assert_eq!(cortada(8, 32), [200, 10, 20]);
+        assert_eq!(cortada(56, 32), [255, 255, 255], "fora do recorte");
     }
 
     /// Um quadro com cada tipo de mistura, devolvido em RGBA.

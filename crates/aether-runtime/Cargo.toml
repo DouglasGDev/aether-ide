@@ -8,6 +8,8 @@ aether-core = { path = "../aether-core" }
 accesskit = { workspace = true }
 accesskit_winit = "0.23"
 glyphon = "0.12"
+# As fotos que o componente Imagem mostra.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 pollster = "0.4"
 taffy = "0.17"
 wgpu = "30"
@@ -18,6 +20,8 @@ winit = "0.30"
 arboard = "3"
 
 [target.'cfg(target_os = "android")'.dependencies]
+# Fala com a atividade Java do APK: câmera, localização, vibração.
+jni = "0.21"
 winit = { version = "0.30", features = ["android-native-activity"] }
 
 [dev-dependencies]

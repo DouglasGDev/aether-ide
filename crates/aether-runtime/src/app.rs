@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::aparelho::{Pedido, Resposta};
 use crate::data::Dataset;
 use crate::state::ComponentState;
 use crate::style::StyleContext;
@@ -27,6 +28,10 @@ pub struct App {
     pub(crate) nav: Option<NavAction>,
     /// Fontes abertas do projeto, por nome — o que os handlers mexem o cursor.
     pub(crate) datasets: HashMap<String, Dataset>,
+    /// O que os handlers pediram ao aparelho e ainda não foi atendido.
+    pub(crate) pedidos: Vec<Pedido>,
+    /// A última posição que o aparelho informou.
+    pub(crate) posicao: Option<(f64, f64)>,
 }
 
 impl App {
@@ -36,6 +41,8 @@ impl App {
             message: None,
             nav: None,
             datasets: HashMap::new(),
+            pedidos: Vec::new(),
+            posicao: None,
         }
     }
 
@@ -152,6 +159,83 @@ impl App {
         self.message = Some(text.to_string());
     }
 
+    /// Abre a câmera. A foto aparece no componente Imagem `destino`, e o "ao mudar" dele
+    /// é chamado.
+    pub fn tirar_foto(&mut self, destino: &str) {
+        self.pedidos.push(Pedido::Foto(destino.to_string()));
+    }
+
+    /// Como [`tirar_foto`](Self::tirar_foto), com uma foto que já está no aparelho.
+    pub fn escolher_foto(&mut self, destino: &str) {
+        self.pedidos.push(Pedido::Galeria(destino.to_string()));
+    }
+
+    /// O arquivo que o componente Imagem está mostrando.
+    pub fn foto(&self, nome: &str) -> Option<&str> {
+        let caminho = self.state.get(nome)?.image.as_str();
+        (!caminho.is_empty()).then_some(caminho)
+    }
+
+    /// Mostra num componente Imagem um arquivo PNG ou JPEG; vazio tira a foto.
+    pub fn mostrar_foto(&mut self, nome: &str, caminho: &str) {
+        self.entry(nome).image = caminho.to_string();
+    }
+
+    /// Pede a localização, com a permissão se ainda faltar. Ela é escrita no componente
+    /// `destino` como `latitude, longitude`, e o "ao mudar" dele é chamado.
+    pub fn pedir_localizacao(&mut self, destino: &str) {
+        self.pedidos.push(Pedido::Localizacao(destino.to_string()));
+    }
+
+    /// A última posição recebida: latitude e longitude.
+    pub fn localizacao(&self) -> Option<(f64, f64)> {
+        self.posicao
+    }
+
+    /// Vibra o celular por tantos milissegundos.
+    pub fn vibrar(&mut self, milissegundos: u32) {
+        self.pedidos.push(Pedido::Vibrar(milissegundos));
+    }
+
+    /// Abre a folha de compartilhar do aparelho com o texto.
+    pub fn compartilhar(&mut self, texto: &str) {
+        self.pedidos.push(Pedido::Compartilhar(texto.to_string()));
+    }
+
+    /// Abre o endereço no app que o aparelho usa para ele (`https:`, `tel:`, `mailto:`…).
+    pub fn abrir_link(&mut self, endereco: &str) {
+        self.pedidos.push(Pedido::AbrirLink(endereco.to_string()));
+    }
+
+    /// Guarda o que o aparelho respondeu e devolve o componente que mudou.
+    pub(crate) fn receber(&mut self, resposta: Resposta) -> Option<String> {
+        match resposta {
+            Resposta::Foto { destino, caminho } => {
+                self.mostrar_foto(&destino, &caminho);
+                Some(destino)
+            }
+            Resposta::Local {
+                destino,
+                latitude,
+                longitude,
+            } => {
+                self.posicao = Some((latitude, longitude));
+                self.set_text(&destino, &format!("{latitude:.5}, {longitude:.5}"));
+                Some(destino)
+            }
+            Resposta::Nada => None,
+            Resposta::Erro(aviso) => {
+                self.message(&aviso);
+                None
+            }
+        }
+    }
+
+    /// Os pedidos ainda não atendidos, que saem da fila.
+    pub fn tomar_pedidos(&mut self) -> Vec<Pedido> {
+        std::mem::take(&mut self.pedidos)
+    }
+
     fn entry(&mut self, name: &str) -> &mut ComponentState {
         self.state.entry(name.to_string()).or_default()
     }
@@ -261,6 +345,7 @@ pub(crate) fn seed_state(widget: &Widget, state: &mut HashMap<String, ComponentS
             checked: widget.props.checked,
             value: widget.props.value,
             selected: widget.props.selected,
+            image: String::new(),
         },
     );
     for child in &widget.children {

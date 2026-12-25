@@ -8,10 +8,12 @@ pub mod a11y;
 pub mod action;
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod aparelho;
 pub mod app;
 pub mod data;
 pub mod design;
 pub mod gpu;
+mod imagem;
 pub mod interact;
 pub mod layout;
 pub mod probe;

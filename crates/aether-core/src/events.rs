@@ -155,6 +155,13 @@ pub fn supported_events_for(component_type: &str) -> &'static [&'static str] {
         "CheckBox" | "RadioButton" | "ComboBox" => &[EVENT_ON_CLICK, EVENT_ON_CHANGE],
         "Memo" => &[EVENT_ON_CHANGE, EVENT_ON_FOCUS, EVENT_ON_BLUR],
         "ProgressBar" => &[],
+        // O `onChange` é a resposta do aparelho que chega neles: a foto e a localização.
+        "Image" | "Text" => &[
+            EVENT_ON_CHANGE,
+            EVENT_ON_CLICK,
+            EVENT_ON_SWIPE_LEFT,
+            EVENT_ON_SWIPE_RIGHT,
+        ],
         "GroupBox" => &[EVENT_ON_SWIPE_LEFT, EVENT_ON_SWIPE_RIGHT],
         "Switch" => &[EVENT_ON_CHANGE],
         "Slider" => &[EVENT_ON_CHANGE],

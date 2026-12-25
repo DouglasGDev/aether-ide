@@ -621,8 +621,35 @@ impl Probe {
             aether_core::EVENT_ON_LONG_PRESS => self.pressionar_longo(widget),
             aether_core::EVENT_ON_SWIPE_LEFT => self.deslizar_sobre(widget, Lado::Esquerda),
             aether_core::EVENT_ON_SWIPE_RIGHT => self.deslizar_sobre(widget, Lado::Direita),
+            aether_core::EVENT_ON_CHANGE if self.muda_pelo_aparelho(widget) => {
+                self.responder_como_o_aparelho(widget)
+            }
             _ => self.agir(widget),
         }
+    }
+
+    fn muda_pelo_aparelho(&self, widget: &str) -> bool {
+        achatados(&self.root)
+            .iter()
+            .any(|w| w.name == widget && matches!(w.kind, WidgetKind::Image | WidgetKind::Text))
+    }
+
+    /// Dispara o `onChange` como a chegada de uma foto ou da localização faria: num Imagem
+    /// ou num Texto não há toque que o dispare.
+    fn responder_como_o_aparelho(&mut self, widget: &str) -> &mut Self {
+        if let Some(indice) = achatados(&self.root).iter().position(|w| w.name == widget) {
+            self.despachar(vec![Fired {
+                widget: indice,
+                event: aether_core::EVENT_ON_CHANGE,
+            }]);
+        }
+        self
+    }
+
+    /// O que os handlers pediram ao aparelho desde a última olhada. A sonda não atende:
+    /// quem escreve o teste confere o pedido.
+    pub fn pedidos(&mut self) -> Vec<crate::aparelho::Pedido> {
+        self.app.tomar_pedidos()
     }
 
     /// Aperta e solta em outro ponto, como o arrasto do slider ou a seleção de texto.
@@ -1933,5 +1960,27 @@ mod tests {
             Some("dados"),
             "a página que o Enter abriu é a que aperta"
         );
+    }
+
+    #[test]
+    fn a_sonda_guarda_o_pedido_e_simula_a_resposta() {
+        let tela = Widget::container("Tela")
+            .rect(0.0, 0.0, 200.0, 200.0)
+            .children(vec![
+                Widget::button("Fotografar")
+                    .rect(0.0, 0.0, 100.0, 30.0)
+                    .on_click(|app| app.tirar_foto("Foto")),
+                Widget::image("Foto")
+                    .rect(0.0, 40.0, 100.0, 100.0)
+                    .on_change(|app| app.message("chegou")),
+            ]);
+        let mut probe = Probe::tela(tela, &StyleContext::default());
+        probe.clicar("Fotografar");
+        assert_eq!(
+            probe.pedidos(),
+            [crate::aparelho::Pedido::Foto("Foto".into())]
+        );
+        probe.disparar("Foto", aether_core::EVENT_ON_CHANGE);
+        assert_eq!(probe.mensagem(), Some("chegou"));
     }
 }

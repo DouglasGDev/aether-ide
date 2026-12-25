@@ -595,6 +595,7 @@ fn auditar_eventos(
         ]
         .contains(&binding.event_name.as_str())
             && !crate::is_interactive(&node.component_type)
+            && !muda_pelo_aparelho(&node.component_type, &binding.event_name)
         {
             rel.achados.push(Achado {
                 gravidade: Gravidade::Bloqueiro,
@@ -886,6 +887,12 @@ pub fn auditar_projeto(projeto: &AppProject, docs: &[(String, DesignDocument)]) 
         }
     }
     rel
+}
+
+/// A foto e a localização chegam a quem não se toca: é o `onChange` deles.
+fn muda_pelo_aparelho(tipo: &crate::ComponentType, evento: &str) -> bool {
+    use crate::ComponentType as T;
+    evento == crate::EVENT_ON_CHANGE && matches!(tipo, T::Image | T::Text)
 }
 
 #[cfg(test)]
@@ -1284,6 +1291,27 @@ mod tests {
         let rel = auditar_projeto(&projeto(), &docs);
         let achado = codigo(&rel, "evento-nao-suportado").expect("acha o evento impossível");
         assert!(achado.descricao.contains("nenhum"), "{}", achado.descricao);
+    }
+
+    #[test]
+    fn a_foto_e_o_texto_recebem_a_resposta_do_aparelho() {
+        let mut docs = docs_inteiros();
+        for (tipo, nome) in [
+            (ComponentType::Image, "Foto"),
+            (ComponentType::Text, "Onde"),
+        ] {
+            let quem = com_evento(
+                componente(tipo, nome),
+                crate::EVENT_ON_CHANGE,
+                "mudou",
+                None,
+                None,
+            );
+            docs[0].1.root.children.push(quem);
+        }
+        let rel = auditar_projeto(&projeto(), &docs);
+        assert!(codigo(&rel, "componente-nao-reage").is_none());
+        assert!(codigo(&rel, "evento-nao-suportado").is_none());
     }
 
     #[test]
