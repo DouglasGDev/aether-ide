@@ -6,11 +6,6 @@ use crate::*;
 const PASTA: &str = "workspace";
 const MANIFESTO: &str = "vitrine.aetherproj";
 
-/// A raiz do repositório de onde a IDE foi compilada.
-fn raiz_do_codigo() -> Option<&'static Path> {
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2)
-}
-
 /// Cria o que faltar em `workspace/` e devolve o manifesto. O que já está lá é do
 /// visitante e não é sobrescrito. `None` quando não há exemplo para copiar.
 fn preparar_teste(raiz: &Path) -> std::io::Result<Option<PathBuf>> {
@@ -45,10 +40,11 @@ fn preparar_teste(raiz: &Path) -> std::io::Result<Option<PathBuf>> {
 
 impl AetherIde {
     pub(crate) fn abrir_teste(&mut self) {
-        let Some(raiz) = raiz_do_codigo() else {
+        let Some(raiz) = pacote::achar() else {
+            self.message = pacote::FALTA_O_PACOTE.into();
             return;
         };
-        match preparar_teste(raiz) {
+        match preparar_teste(&raiz) {
             Ok(Some(manifesto)) => {
                 if self.open_any(&manifesto.to_string_lossy()) {
                     self.message = "Projeto de teste aberto: mude o que quiser e aperte Rodar. \
@@ -114,7 +110,7 @@ mod tests {
     #[test]
     fn o_exemplo_do_repositorio_abre_como_projeto_de_teste() {
         let raiz = raiz_vazia("teste-real");
-        let origem = raiz_do_codigo().unwrap().join("examples/vitrine");
+        let origem = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vitrine");
         let copia = raiz.join("examples/vitrine");
         std::fs::create_dir_all(&copia).unwrap();
         for entrada in std::fs::read_dir(&origem).unwrap() {

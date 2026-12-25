@@ -20,6 +20,11 @@ ron = { workspace = true }
 # A janela de abrir e salvar do sistema.
 rfd = "0.16"
 
+[features]
+# Ligada ao montar o .zip: a IDE só procura os arquivos ao lado do executável, e o caminho
+# de quem compilou não vai no binário.
+pacote = []
+
 [dev-dependencies]
 # Só para os testes montarem um banco de fixture: as mesmas features do aether-data,
 # para o cargo unificar e não compilar o SQLite duas vezes.

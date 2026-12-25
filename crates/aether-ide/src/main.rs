@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod pacote;
 mod panels;
 mod teste;
 
@@ -2117,10 +2118,7 @@ fn comando_do_apk(exe: &Path, dir: &Path, instalar: bool) -> std::process::Comma
 }
 
 fn target_dos_apps() -> PathBuf {
-    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    dir.pop();
-    dir.pop();
-    dir.join("target").join("apps")
+    pacote::raiz().join("target").join("apps")
 }
 
 /// Onde um projeto novo nasce quando o autor só aperta "Salvar": uma pasta própria,
@@ -2182,9 +2180,7 @@ fn project_dir(file_path: &str) -> PathBuf {
 }
 
 fn runtime_path() -> String {
-    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    dir.pop();
-    dir.push("aether-runtime");
+    let dir = pacote::raiz().join("crates").join("aether-runtime");
     dir.display().to_string().replace('\\', "/")
 }
 
@@ -2226,6 +2222,7 @@ fn write_project(
         };
         std::fs::write(&path, content).map_err(|error| error.to_string())?;
     }
+    pacote::semear_lock(&pacote::raiz(), dir);
     Ok((
         format!(
             "{} arquivos gerados em {}{}",
@@ -2312,6 +2309,7 @@ fn write_project_app(
         };
         std::fs::write(&path, content).map_err(|error| error.to_string())?;
     }
+    pacote::semear_lock(&pacote::raiz(), dir);
     Ok((
         format!(
             "{} arquivos do app gerados em {}{}",
