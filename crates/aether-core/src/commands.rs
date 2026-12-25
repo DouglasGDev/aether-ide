@@ -357,6 +357,15 @@ fn accepts_children(node: &ComponentNode) -> bool {
     node.component_type.accepts_children()
 }
 
+/// Além de caber na caixa, o filho tem de ser do tipo que aquela caixa aceita: uma aba solta num
+/// container ou um botão dentro de um controle de abas chegariam ao runtime como conteúdo que
+/// nenhuma tira mostra.
+fn aceita_na_caixa(parent: &ComponentNode, child: &ComponentNode) -> bool {
+    parent
+        .component_type
+        .aceita_como_filho(&child.component_type)
+}
+
 fn collect_ids(node: &ComponentNode, ids: &mut HashSet<ComponentId>) -> bool {
     ids.insert(node.id) && node.children.iter().all(|child| collect_ids(child, ids))
 }
@@ -439,6 +448,7 @@ fn insert_node(
     };
     if let Some(parent) = target
         && accepts_children(parent)
+        && aceita_na_caixa(parent, node)
     {
         let idx = index.min(parent.children.len());
         parent.children.insert(idx, node.clone());
@@ -461,6 +471,7 @@ fn move_node(
         None => &*root,
     };
     if !accepts_children(parent)
+        || !aceita_na_caixa(parent, node)
         || find_node(node, parent.id).is_some()
         || !valid_subtree(root, node, Some(target_id))
     {
@@ -1302,5 +1313,80 @@ mod tests {
         }
 
         assert_eq!(history.undo_count(), 3);
+    }
+
+    /// Página de abas é um par, e o par errado morre na porta: o arrasto que tentasse soltar um
+    /// botão dentro do controle, ou uma folha fora dele, deixaria conteúdo que nenhuma tira mostra.
+    #[test]
+    fn o_historico_so_deixa_a_folha_entrar_no_controle_de_abas() {
+        let mut doc = make_doc();
+        let controle = ComponentNode::new(ComponentType::PageControl);
+        let casa = controle.id;
+        doc.root.children.push(controle);
+        let mut history = CommandHistory::new();
+        let vazio = doc.to_ron().unwrap();
+        let botao = ComponentNode::new(ComponentType::Button);
+        let aba = ComponentNode::new(ComponentType::TabPage);
+        history.execute(
+            Box::new(AddComponentCommand::new(Some(casa), botao.clone(), 0)),
+            &mut doc,
+        );
+        assert!(
+            doc.root.find(casa).unwrap().children.is_empty(),
+            "peça solta não entra numa página de abas"
+        );
+        assert_eq!(doc.to_ron().unwrap(), vazio, "a recusa não escreveu nada");
+        history.execute(
+            Box::new(AddComponentCommand::new(Some(casa), aba.clone(), 0)),
+            &mut doc,
+        );
+        assert_eq!(
+            doc.root.find(casa).unwrap().children.len(),
+            1,
+            "a folha é o que cabe no controle"
+        );
+        let com_folha = doc.to_ron().unwrap();
+        history.execute(
+            Box::new(AddComponentCommand::new(None, aba.clone(), 0)),
+            &mut doc,
+        );
+        assert!(
+            doc.root
+                .children
+                .iter()
+                .all(|n| n.component_type != ComponentType::TabPage),
+            "aba solta na raiz não tem tira que a mostre"
+        );
+        assert_eq!(doc.to_ron().unwrap(), com_folha, "idem fora do controle");
+        // Mover é a outra metade do arrasto: o botão da raiz não entra no controle e a folha que já
+        // está na tira não migra para o form.
+        let dentro = doc.root.find(casa).unwrap().children[0].id;
+        let solto = ComponentNode::new(ComponentType::Button);
+        doc.root.children.push(solto.clone());
+        history.execute(
+            Box::new(MoveComponentCommand::new(solto.id, Some(casa), 0)),
+            &mut doc,
+        );
+        assert_eq!(
+            doc.root.find(casa).unwrap().children.len(),
+            1,
+            "mover para dentro do controle obedece a mesma regra"
+        );
+        history.execute(
+            Box::new(MoveComponentCommand::new(dentro, None, 0)),
+            &mut doc,
+        );
+        assert_eq!(
+            doc.root.find(casa).unwrap().children.len(),
+            1,
+            "a folha não sai da tira para o form"
+        );
+        assert!(
+            doc.root
+                .children
+                .iter()
+                .any(|n| n.component_type == ComponentType::Button),
+            "o botão que não coube ficou onde estava"
+        );
     }
 }

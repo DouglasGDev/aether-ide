@@ -419,6 +419,47 @@ fn varrer(
         });
     }
 
+    // O histórico não deixa arrastar o par errado, mas um `.aether` escrito à mão chega aqui — e
+    // o que chega é conteúdo invisível: a tira não tem onde mostrá-lo.
+    for child in &node.children {
+        let controle = node.component_type.is_page_control();
+        let aba = child.component_type.is_tab_page();
+        if controle == aba {
+            continue;
+        }
+        let (codigo, descricao) = if controle {
+            (
+                "pagina-de-abas-com-peca-solta",
+                format!(
+                    "{} (um {}) está dentro da página de abas {}: a tira só aceita Abas, e o que \
+                     está aqui nunca apareceria na tela",
+                    rotulo_do_componente(child),
+                    chave_do_tipo(&child.component_type),
+                    rotulo_do_componente(node)
+                ),
+            )
+        } else {
+            (
+                "aba-fora-da-pagina-de-abas",
+                format!(
+                    "{} é uma Aba dentro de {}: sem um controle de abas acima, não há tira para \
+                     virá-la e o conteúdo dela fica invisível",
+                    rotulo_do_componente(child),
+                    chave_do_tipo(&node.component_type)
+                ),
+            )
+        };
+        rel.achados.push(Achado {
+            gravidade: Gravidade::Bloqueiro,
+            codigo,
+            tela: doc.name.clone(),
+            // Quem salta do aviso tem de cair na peça errada, não no pai dela: a tira mostra o
+            // problema no filho que não deveria estar ali.
+            componente: rotulo_do_componente(child),
+            descricao,
+        });
+    }
+
     for (numero, nomes) in crate::tab_orders_duplicados(node) {
         rel.achados.push(Achado {
             gravidade: Gravidade::Aviso,
@@ -1481,5 +1522,57 @@ mod tests {
         let texto = rel.texto();
         assert!(texto.contains("[bloqueia]"), "{texto}");
         assert!(texto.contains("Corrija os bloqueios"), "{texto}");
+    }
+
+    /// Os dois lados do par de abas, por código e não por texto do aviso: peça solta dentro do
+    /// controle é conteúdo invisível, e folha fora do controle é aba que nenhuma tira mostra.
+    #[test]
+    fn o_par_de_abas_quebrado_e_um_bloqueio() {
+        let codigo_de = |doc: &DesignDocument, codigo: &str| -> Vec<(String, Gravidade)> {
+            auditar(doc)
+                .achados
+                .into_iter()
+                .filter(|a| a.codigo == codigo)
+                .map(|a| (a.componente, a.gravidade))
+                .collect()
+        };
+        let mut doc = DesignDocument::new("Pedido");
+        let mut controle = componente(ComponentType::PageControl, "Painel");
+        controle
+            .children
+            .push(componente(ComponentType::Button, "Solto"));
+        doc.root.children.push(controle);
+        assert_eq!(
+            codigo_de(&doc, "pagina-de-abas-com-peca-solta"),
+            vec![("Solto".to_string(), Gravidade::Bloqueiro)],
+            "o botão dentro do controle é a peça que a tira não mostra"
+        );
+
+        let mut doc = DesignDocument::new("Pedido");
+        doc.root
+            .children
+            .push(componente(ComponentType::TabPage, "Dados"));
+        assert_eq!(
+            codigo_de(&doc, "aba-fora-da-pagina-de-abas"),
+            vec![("Dados".to_string(), Gravidade::Bloqueiro)],
+            "a folha solta no form não tem controle que a desenhe"
+        );
+
+        // O par certo não gera achado nenhum — senão a regra não distingue nada.
+        let mut doc = DesignDocument::new("Pedido");
+        let mut controle = componente(ComponentType::PageControl, "Painel");
+        let mut aba = componente(ComponentType::TabPage, "Dados");
+        aba.children
+            .push(componente(ComponentType::Button, "Salvar"));
+        controle.children.push(aba);
+        doc.root.children.push(controle);
+        assert!(
+            auditar(&doc)
+                .achados
+                .iter()
+                .all(|a| a.codigo != "pagina-de-abas-com-peca-solta"
+                    && a.codigo != "aba-fora-da-pagina-de-abas"),
+            "o conteúdo mora dentro da folha, não do controle"
+        );
     }
 }
