@@ -8,6 +8,16 @@ Página do projeto: <https://douglasgdev.github.io/aether-ide/> — a mesma idei
 
 Você desenha a interface arrastando componentes (Texto, Botão, Campo de texto, Lista, Slider, Switch…) numa prancheta com coordenadas absolutas, ajusta tudo no Object Inspector e dá duplo clique para cair direto na função do evento — a tela de código abre no centro da própria IDE. O Aether gera o projeto Rust: `ui.rs` é do gerador, `main.rs` é do gerador, **`handlers.rs` é seu** — o IDE nunca sobrescreve sua lógica, apenas acrescenta a função de cada evento que você atribuir.
 
+## Com a cara que você quiser
+
+Oito temas com um clique, estilos prontos no inspetor e texto que quebra linha sozinho. O que aparece na prancheta é o que o app mostra. As três telas abaixo são o exemplo [`examples/vitrine`](examples/vitrine), sem uma linha de código escrita à mão.
+
+<p>
+<img src="docs/assets/vitrine-inicio.jpg" width="240" alt="Tela inicial no tema escuro, com cartões de vendas e meta e dois botões">
+<img src="docs/assets/vitrine-painel.jpg" width="240" alt="Painel com duas abas e barras de progresso por produto">
+<img src="docs/assets/vitrine-ajustes.jpg" width="240" alt="Ajustes com interruptor, caixa de seleção, controle deslizante e campo de texto">
+</p>
+
 ## Do zero ao app rodando
 
 Você precisa de um Rust atual ([rustup.rs](https://rustup.rs)) e, no Windows, das ferramentas de compilação C++ do Visual Studio.
@@ -120,7 +130,7 @@ Um projeto de exemplo está em [`examples/tela_demo.aether`](examples/tela_demo.
 | Design Model (documento RON, propriedades tipadas, undo/redo) | ✅ |
 | Designer visual (canvas, palette, inspector, árvore, snap, zoom) | ✅ |
 | Customização estilo Delphi (abas Propriedades/Eventos, multi-seleção Ctrl+clique, alinhar/distribuir, copiar/colar/duplicar, setas movendo/esticando, ordem de pintura, Opções persistidas, ordem de tabulação) | ✅ |
-| Estilo: tokens de design + classes utilitárias nativas (cascata, variantes de estado, modo escuro, sombra) | ✅ |
+| Estilo: tokens de design + classes utilitárias nativas (cascata, variantes de estado, modo escuro, sombra); temas prontos e estilos de um clique | ✅ |
 | Codegen (`ui.rs`/`main.rs`/`theme.rs`/`Cargo.toml` + mesclagem de `handlers.rs`); projeto: um módulo por tela + registro | ✅ |
 | Projeto multi-tela estilo Delphi (`projeto.aetherproj` + um `.aether` por tela, abas, tela inicial, salvar/abrir tudo) | ✅ |
 | Navegação declarada no evento (`trocar` / `empilhar` / `voltar`), mapa de navegação no IDE e `app.goto`/`app.push`/`app.back` no runtime | ✅ |

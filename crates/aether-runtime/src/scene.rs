@@ -292,6 +292,10 @@ fn build_scene(
             }
         }
         WidgetKind::Text => {
+            // Um texto com fundo ou borda (a etiqueta) pinta a caixa, como a prancheta mostra.
+            if style.background.a > 0.0 || style.border_width > 0.0 {
+                scene.quads.push(frame(rect, style));
+            }
             let area = content(rect, pad);
             // Como o `WordWrap` do `TLabel`: a caixa com altura para duas linhas quebra o
             // texto; a de uma linha só continua numa linha.
@@ -419,6 +423,24 @@ fn build_scene(
                 style,
                 ink(style.background, style.opacity),
             ));
+            if !widget.props.text.is_empty() {
+                scene.texts.push(text_of(
+                    widget,
+                    "label",
+                    RectF::new(
+                        track.right() + 10.0,
+                        rect.y,
+                        (rect.right() - track.right() - 10.0).max(0.0),
+                        rect.height,
+                    ),
+                    widget.props.text.clone(),
+                    style,
+                    foreground,
+                    false,
+                    false,
+                    None,
+                ));
+            }
         }
         WidgetKind::RadioButton => {
             let side = rect.height.clamp(10.0, 18.0);
@@ -587,10 +609,11 @@ fn build_scene(
                     accent,
                 )
             });
+            // Na cor do fundo o marcador sumia na tela, no claro e no escuro.
             scene.quads.push(circle(
                 RectF::new(thumb_x - 8.0, center_y - 8.0, 16.0, 16.0),
                 style,
-                ink(style.background, style.opacity),
+                accent,
             ));
         }
         WidgetKind::Image => {
@@ -837,6 +860,52 @@ mod tests {
             (true, true),
             "o memo começa no alto"
         );
+    }
+
+    #[test]
+    fn o_texto_so_pinta_caixa_quando_tem_fundo_ou_borda() {
+        let quadros = |estilo: aether_core::ResolvedStyle| {
+            let mut widget = Widget::text("Selo").text_value("+18%");
+            widget.style.base = estilo;
+            let mut app = App::new(std::collections::HashMap::new());
+            crate::app::seed_state(&widget, &mut app.state);
+            let mut scene = Scene::default();
+            build_scene(
+                &mut scene,
+                &widget,
+                0,
+                RectF::new(0.0, 0.0, 68.0, 28.0),
+                &app,
+                &Interaction::default(),
+            );
+            scene.quads.len()
+        };
+        let mut estilo = aether_core::ResolvedStyle::default();
+        estilo.background.a = 0.0;
+        assert_eq!(quadros(estilo), 0, "texto solto não desenha caixa");
+        estilo.background.a = 0.25;
+        assert_eq!(quadros(estilo), 1, "a etiqueta tem fundo");
+    }
+
+    #[test]
+    fn o_interruptor_escreve_o_rotulo_ao_lado() {
+        let widget = Widget::switch("Avisos")
+            .label("Avisar")
+            .rect(0.0, 0.0, 200.0, 32.0);
+        let mut app = App::new(std::collections::HashMap::new());
+        crate::app::seed_state(&widget, &mut app.state);
+        let mut scene = Scene::default();
+        build_scene(
+            &mut scene,
+            &widget,
+            0,
+            RectF::new(0.0, 0.0, 200.0, 32.0),
+            &app,
+            &Interaction::default(),
+        );
+        assert_eq!(scene.texts.len(), 1);
+        assert_eq!(scene.texts[0].text, "Avisar");
+        assert!(scene.texts[0].rect.x > scene.quads[0].rect.right());
     }
 
     fn clientes() -> crate::data::Dataset {

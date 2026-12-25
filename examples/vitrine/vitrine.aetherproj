@@ -1,0 +1,19 @@
+(
+    version: 1,
+    name: "vitrine",
+    start: "Inicio",
+    screens: [
+        (
+            name: "Inicio",
+            file: "inicio.aether",
+        ),
+        (
+            name: "Painel",
+            file: "painel.aether",
+        ),
+        (
+            name: "Ajustes",
+            file: "ajustes.aether",
+        ),
+    ],
+)

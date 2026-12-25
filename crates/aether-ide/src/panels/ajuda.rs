@@ -17,6 +17,10 @@ const TEXTOS: &[(&str, &str)] = &[
         include_str!("../../../../docs/ajuda/telas.md"),
     ),
     (
+        "Aparência",
+        include_str!("../../../../docs/ajuda/aparencia.md"),
+    ),
+    (
         "Eventos e código",
         include_str!("../../../../docs/ajuda/eventos.md"),
     ),

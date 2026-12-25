@@ -1494,6 +1494,34 @@ fn draw_widget(
                 &legenda(node),
             );
         }
+        ComponentType::Switch => {
+            // As mesmas medidas do app.
+            let height = rect.height().clamp(14.0 * scale, 24.0 * scale);
+            let track = Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - height / 2.0),
+                Vec2::new(height * 1.8, height),
+            );
+            let checked = node.properties.get("checked") == Some(&PropertyValue::Boolean(true));
+            let fill = if checked {
+                look.accent
+            } else {
+                look.border.color
+            };
+            painter.rect_filled(track, height / 2.0, fill);
+            let x = if checked {
+                track.right() - height / 2.0
+            } else {
+                track.left() + height / 2.0
+            };
+            let knob = Pos2::new(x, track.center().y);
+            look.circle(&painter, knob, height / 2.0 - 2.0 * scale, look.fill);
+            look.text(
+                &painter,
+                egui::pos2(track.right() + 10.0 * scale, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &legenda(node),
+            );
+        }
         ComponentType::ComboBox => {
             look.paint(&painter);
             let items = property_items(node, "items");
@@ -1661,7 +1689,7 @@ fn draw_widget(
                 look.accent,
             );
             let thumb = Pos2::new(rect.left() + rect.width() * fraction, rect.center().y);
-            look.circle(&painter, thumb, (7.0 * scale).max(5.0), look.fill);
+            look.circle(&painter, thumb, (7.0 * scale).max(5.0), look.accent);
         }
         ComponentType::Image => {
             look.paint(&painter);
