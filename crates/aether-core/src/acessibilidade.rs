@@ -34,6 +34,10 @@ pub enum AccessibleRole {
     ListBox,
     ProgressBar,
     Image,
+    /// A tira de abas de um `PageControl`.
+    TabList,
+    /// Uma aba da tira: é o que o leitor anuncia e o que diz se ela está na frente.
+    Tab,
     /// Container sem papel próprio: o leitor atravessa, não anuncia.
     Generic,
 }
@@ -57,6 +61,8 @@ impl AccessibleRole {
             Self::ListBox => "lista",
             Self::ProgressBar => "barra de progresso",
             Self::Image => "imagem",
+            Self::TabList => "conjunto de abas",
+            Self::Tab => "aba",
             Self::Generic => "",
         }
     }
@@ -83,6 +89,8 @@ pub fn papel_da_plataforma(papel: AccessibleRole) -> accesskit::Role {
         AccessibleRole::ListBox => Role::ListBox,
         AccessibleRole::ProgressBar => Role::ProgressIndicator,
         AccessibleRole::Image => Role::Image,
+        AccessibleRole::TabList => Role::TabList,
+        AccessibleRole::Tab => Role::Tab,
         AccessibleRole::Generic => Role::GenericContainer,
     }
 }
@@ -105,6 +113,8 @@ pub fn papel_acessivel(kind: &ComponentType) -> AccessibleRole {
         ComponentType::ListView => AccessibleRole::ListBox,
         ComponentType::ProgressBar => AccessibleRole::ProgressBar,
         ComponentType::Image => AccessibleRole::Image,
+        ComponentType::PageControl => AccessibleRole::TabList,
+        ComponentType::TabPage => AccessibleRole::Tab,
         ComponentType::Custom(_) => AccessibleRole::Generic,
     }
 }
@@ -122,6 +132,10 @@ pub fn focavel_por_tab(kind: &ComponentType) -> bool {
             | ComponentType::ComboBox
             | ComponentType::ListView
             | ComponentType::Slider
+            // O `TPageControl` é o que o teclado alcança, não cada folha: no Delphi o controle é o
+            // ponto de parada e as abas são o que ele mostra. Pôr as folhas na lista daria um
+            // passo de Tab por página, e quem navega sem mouse andaria mais do que quer.
+            | ComponentType::PageControl
     )
 }
 
@@ -178,6 +192,7 @@ pub fn tem_fala_propriia(kind: &ComponentType) -> bool {
             | ComponentType::Switch
             | ComponentType::GroupBox
             | ComponentType::Text
+            | ComponentType::TabPage
     )
 }
 
@@ -196,6 +211,8 @@ pub fn empresta_o_rotulo(kind: &ComponentType) -> bool {
 pub fn legenda_por_chave(node: &ComponentNode) -> Option<&str> {
     let chaves: &[&str] = match node.component_type {
         ComponentType::Button | ComponentType::GroupBox => &["label", "caption", "text"],
+        // A aba se chama pelo que está escrito nela, como a caixa de grupo.
+        ComponentType::TabPage => &["caption", "text", "label"],
         ComponentType::CheckBox
         | ComponentType::RadioButton
         | ComponentType::Switch
@@ -387,4 +404,68 @@ pub fn tab_orders_duplicados(node: &ComponentNode) -> Vec<(i32, Vec<String>)> {
     }
     out.sort_by_key(|(ordem, _)| *ordem);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O par do Delphi no teclado: o controle é o ponto de parada, a folha é o que ele mostra. Pôr
+    /// as abas na lista daria ao autor uma numeração que o app nunca visita.
+    #[test]
+    fn o_controle_de_abas_e_focavel_e_a_folha_nao() {
+        assert!(focavel_por_tab(&ComponentType::PageControl));
+        assert!(
+            !focavel_por_tab(&ComponentType::TabPage),
+            "uma parada por controle, não uma por página"
+        );
+        assert_eq!(
+            papel_acessivel(&ComponentType::PageControl),
+            AccessibleRole::TabList
+        );
+        assert_eq!(
+            papel_acessivel(&ComponentType::TabPage),
+            AccessibleRole::Tab
+        );
+        assert_eq!(
+            papel_da_plataforma(AccessibleRole::TabList),
+            accesskit::Role::TabList
+        );
+        assert_eq!(
+            papel_da_plataforma(AccessibleRole::Tab),
+            accesskit::Role::Tab
+        );
+        assert_eq!(AccessibleRole::TabList.rotulo(), "conjunto de abas");
+        assert_eq!(AccessibleRole::Tab.rotulo(), "aba");
+        // A folha se chama pela legenda da tira; o controle, pelo nome que o autor escreveu.
+        assert!(tem_fala_propriia(&ComponentType::TabPage));
+        assert!(!tem_fala_propriia(&ComponentType::PageControl));
+    }
+
+    /// A aba lê a legenda pela chave que a paleta escreve, na ordem do Delphi: `caption` manda, e o
+    /// `text` fica por trás para uma folha chamada pelo texto não sair muda.
+    #[test]
+    fn a_folha_empresta_o_nome_da_legenda_da_tira() {
+        let mut aba = ComponentNode::new(ComponentType::TabPage);
+        aba.properties
+            .set("text", PropertyValue::String("segunda".into()));
+        assert_eq!(
+            legenda_por_chave(&aba),
+            Some("segunda"),
+            "sem caption o texto da folha empresta o nome"
+        );
+        aba.properties
+            .set("caption", PropertyValue::String("Dados".into()));
+        assert_eq!(
+            legenda_por_chave(&aba),
+            Some("Dados"),
+            "a legenda da tira vem antes do texto"
+        );
+        let controle = ComponentNode::new(ComponentType::PageControl);
+        assert_eq!(
+            legenda_por_chave(&controle),
+            None,
+            "o controle não tem texto próprio: quem o nomeia é o autor"
+        );
+    }
 }
