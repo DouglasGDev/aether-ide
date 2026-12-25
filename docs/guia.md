@@ -143,6 +143,14 @@ O manifesto do projeto é um arquivo RON simples (`name`, `start`, `screens[{nam
 
 Um projeto de exemplo está em [`examples/tela_demo.aether`](../examples/tela_demo.aether) — abra pelo botão **Abrir**.
 
+## Pacote para Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\empacotar.ps1
+```
+
+Monta `dist\aether-ide-<versão>-windows-x64.zip` com a IDE, os três crates de que o app gerado precisa, o `Cargo.lock`, os exemplos, a ajuda e as licenças. A IDE procura tudo isso ao lado do executável, e o script recusa o pacote se o binário ainda citar um caminho da máquina que compilou. Quem recebe o `.zip` ainda precisa do Rust instalado; o [LEIA-ME](../distribuicao/LEIA-ME.txt) que vai junto explica.
+
 ## O que já funciona
 
 | Área | Estado |

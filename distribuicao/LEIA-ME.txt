@@ -1,0 +1,31 @@
+Aether IDE - versão para Windows (64 bits)
+
+ANTES DE ABRIR
+1. Extraia o .zip inteiro para uma pasta sua (Documentos, por exemplo).
+   Não abra o programa de dentro do .zip nem o ponha em "Arquivos de Programas".
+2. Instale o Rust (https://rustup.rs) e as ferramentas de C++ do Visual Studio.
+   A IDE usa o Rust para compilar os apps que você desenha.
+
+ABRIR
+Dê duplo clique em aether-ide.exe. Ela abre num projeto de teste, na pasta workspace.
+O programa ainda não é assinado, então o Windows pode avisar que ele é desconhecido.
+Se o .zip veio da página de Releases do projeto: "Mais informações" e depois
+"Executar assim mesmo".
+Uma janela preta abre junto. Fechá-la fecha a IDE.
+
+RODAR O APP (F5)
+Na primeira vez o Rust baixa as bibliotecas (precisa de internet) e compila, o que leva
+alguns minutos. Depois é bem mais rápido.
+
+APK PARA ANDROID
+Precisa também do Android Studio com o NDK e, uma vez, de:
+    rustup target add aarch64-linux-android
+Aperte F1 na IDE para o passo a passo.
+
+LICENÇA
+MIT ou Apache 2.0, à sua escolha (arquivos LICENSE-MIT e LICENSE-APACHE).
+Código, dúvidas e problemas: https://github.com/DouglasGDev/aether-ide
+
+IN ENGLISH
+Extract the whole zip, install Rust (https://rustup.rs) and the Visual Studio C++ build
+tools, then run aether-ide.exe. The interface is in Portuguese.

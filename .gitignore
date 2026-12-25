@@ -4,6 +4,9 @@
 .DS_Store
 Thumbs.db
 
+# O .zip da versão distribuída (empacotar.ps1)
+/dist/
+
 # O projeto de teste: a cópia do exemplo em que cada um mexe
 /workspace/
 
