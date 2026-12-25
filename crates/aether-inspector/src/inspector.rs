@@ -308,6 +308,24 @@ impl ObjectInspector {
                     }
                 }
                 InspectorTab::Style => {
+                    let prontos = estilos_prontos(&draft.component_type);
+                    if !prontos.is_empty() {
+                        panel::section(
+                            ui,
+                            "estilos prontos",
+                            Some("um clique veste o componente; clicar no marcado tira o estilo"),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for (rotulo, classe) in prontos {
+                                let usado = draft.classes.iter().any(|c| c == classe);
+                                if ui.selectable_label(usado, *rotulo).clicked() {
+                                    vestir_estilo(draft, classe, &hints.resolver);
+                                    changed = true;
+                                    commit = true;
+                                }
+                            }
+                        });
+                    }
                     panel::section(
                         ui,
                         "classes",
@@ -1155,6 +1173,49 @@ fn campo_medida(
     });
 }
 
+/// Os estilos prontos de cada componente, com o nome que se lê e a classe que aplica.
+fn estilos_prontos(tipo: &ComponentType) -> &'static [(&'static str, &'static str)] {
+    match tipo {
+        ComponentType::Text => &[
+            ("Título", "title"),
+            ("Subtítulo", "subtitle"),
+            ("Legenda", "caption"),
+            ("Link", "link"),
+            ("Etiqueta", "chip"),
+        ],
+        ComponentType::Button => &[
+            ("Principal", "btn-primary"),
+            ("Secundário", "btn-secondary"),
+            ("Discreto", "btn-ghost"),
+            ("Perigo", "btn-danger"),
+        ],
+        ComponentType::Container | ComponentType::GroupBox | ComponentType::ScrollView => {
+            &[("Cartão", "card")]
+        }
+        _ => &[],
+    }
+}
+
+/// Um estilo de cada vez: o novo tira os outros da mesma família, e clicar no que já está
+/// tira. A caixa cresce quando a letra nova não caberia nela.
+fn vestir_estilo(draft: &mut ComponentNode, classe: &str, resolver: &StyleResolver) {
+    let tinha = draft.classes.iter().any(|c| c == classe);
+    let familia = estilos_prontos(&draft.component_type);
+    draft
+        .classes
+        .retain(|c| familia.iter().all(|(_, outra)| c != outra));
+    if tinha {
+        return;
+    }
+    draft.classes.push(classe.to_string());
+    if draft.component_type == ComponentType::Text
+        && let Dimension::Px(altura) = draft.layout.height
+    {
+        let linha = (resolver.resolve_node(draft).state.base.font_size * 1.35).ceil();
+        draft.layout.height = Dimension::Px(altura.max(linha));
+    }
+}
+
 fn property_name(key: &str) -> String {
     match key {
         "text" => "Texto".into(),
@@ -1818,6 +1879,26 @@ mod tests {
         CommandHistory, ComponentId, ComponentType, DesignDocument, EventBinding,
         UpdateComponentCommand,
     };
+
+    #[test]
+    fn um_estilo_pronto_troca_o_outro_e_a_caixa_acompanha_a_letra() {
+        let doc = DesignDocument::default();
+        let resolver = StyleResolver::new(&doc.theme, &doc.styles, doc.mode);
+        let mut texto = ComponentNode::new(ComponentType::Text);
+        texto.layout.height = Dimension::Px(20.0);
+        texto.classes = vec!["italico-meu".into()];
+        vestir_estilo(&mut texto, "title", &resolver);
+        assert_eq!(texto.classes, ["italico-meu", "title"]);
+        let Dimension::Px(altura) = texto.layout.height else {
+            panic!("altura em px");
+        };
+        assert!(altura >= 32.0, "o título de 24 px não cabe em 20: {altura}");
+        vestir_estilo(&mut texto, "caption", &resolver);
+        assert_eq!(texto.classes, ["italico-meu", "caption"], "um de cada vez");
+        assert_eq!(texto.layout.height, Dimension::Px(altura), "nunca encolhe");
+        vestir_estilo(&mut texto, "caption", &resolver);
+        assert_eq!(texto.classes, ["italico-meu"], "clicar no marcado tira");
+    }
 
     #[test]
     fn pending_property_edit_is_committed_once_and_can_be_undone() {

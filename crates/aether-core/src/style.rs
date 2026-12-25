@@ -1499,6 +1499,7 @@ pub fn default_stylesheet() -> StyleSheet {
         &["bg-muted/25", "text-text", "rounded-full", "px-3", "py-1"],
     );
     sheet.define("title", &["text-2xl", "font-bold", "text-text"]);
+    sheet.define("subtitle", &["text-lg", "font-medium", "text-text"]);
     sheet.define("caption", &["text-sm", "text-muted"]);
     sheet.define("link", &["text-primary", "font-medium"]);
     sheet
