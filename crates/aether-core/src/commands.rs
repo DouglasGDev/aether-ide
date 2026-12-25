@@ -132,9 +132,72 @@ impl Command for AddComponentCommand {
     }
 }
 
+/// Num `PageControl`, `selected` guarda a **casa** da folha da frente. Quem tira uma folha ou
+/// troca a ordem muda as casas, e sem acompanhar a folha a página aberta trocaria sozinha — na
+/// prancheta e, como o número vai para o arquivo, na abertura do app.
+struct Frente {
+    controle: ComponentId,
+    folha: Option<ComponentId>,
+    antes: Option<PropertyValue>,
+    casa: usize,
+}
+
+impl Frente {
+    /// `None` quando o componente não é um controle de abas.
+    fn anotar(root: &ComponentNode, controle: ComponentId) -> Option<Self> {
+        let no = find_node(root, controle)?;
+        if !no.component_type.is_page_control() {
+            return None;
+        }
+        let antes = no.properties.get("selected").cloned();
+        let pedida = match antes {
+            Some(PropertyValue::Number(n)) => n.max(0.0) as usize,
+            _ => 0,
+        };
+        let casa = pedida.min(no.children.len().saturating_sub(1));
+        let folha = no.children.get(casa).map(|f| f.id);
+        Some(Self {
+            controle,
+            folha,
+            antes,
+            casa,
+        })
+    }
+
+    /// Leva o `selected` para onde a mesma folha foi parar. Se ela saiu do controle, fica a casa,
+    /// que passa a mostrar a vizinha.
+    fn seguir(&self, root: &mut ComponentNode) {
+        let Some(no) = find_node_mut(root, self.controle) else {
+            return;
+        };
+        let nova = no
+            .children
+            .iter()
+            .position(|f| Some(f.id) == self.folha)
+            .unwrap_or_else(|| self.casa.min(no.children.len().saturating_sub(1)));
+        if nova != self.casa {
+            no.properties
+                .set("selected", PropertyValue::Number(nova as f64));
+        }
+    }
+
+    fn devolver(&self, root: &mut ComponentNode) {
+        let Some(no) = find_node_mut(root, self.controle) else {
+            return;
+        };
+        match &self.antes {
+            Some(valor) => no.properties.set("selected", valor.clone()),
+            None => {
+                no.properties.remove("selected");
+            }
+        }
+    }
+}
+
 pub struct RemoveComponentCommand {
     pub target_id: ComponentId,
     removed: Option<(ComponentNode, ComponentId, usize)>,
+    frente: Option<Frente>,
 }
 
 impl RemoveComponentCommand {
@@ -142,6 +205,7 @@ impl RemoveComponentCommand {
         Self {
             target_id,
             removed: None,
+            frente: None,
         }
     }
 }
@@ -149,10 +213,16 @@ impl RemoveComponentCommand {
 impl Command for RemoveComponentCommand {
     fn execute(&mut self, doc: &mut DesignDocument) {
         self.removed = None;
-        if let Some(parent_id) = find_parent_id(&doc.root, self.target_id)
-            && let Some((node, index)) = extract_node(&mut doc.root, self.target_id)
-        {
-            self.removed = Some((node, parent_id, index));
+        self.frente = None;
+        if let Some(parent_id) = find_parent_id(&doc.root, self.target_id) {
+            let frente = Frente::anotar(&doc.root, parent_id);
+            if let Some((node, index)) = extract_node(&mut doc.root, self.target_id) {
+                self.removed = Some((node, parent_id, index));
+                if let Some(frente) = &frente {
+                    frente.seguir(&mut doc.root);
+                }
+                self.frente = frente;
+            }
         }
     }
 
@@ -161,6 +231,9 @@ impl Command for RemoveComponentCommand {
             && insert_node(&mut doc.root, Some(*parent_id), node, *index)
         {
             self.removed = None;
+            if let Some(frente) = self.frente.take() {
+                frente.devolver(&mut doc.root);
+            }
         }
     }
 
@@ -174,6 +247,7 @@ pub struct MoveComponentCommand {
     pub new_parent_id: Option<ComponentId>,
     pub new_index: usize,
     original: Option<(ComponentId, usize)>,
+    frentes: Vec<Frente>,
 }
 
 impl MoveComponentCommand {
@@ -187,18 +261,37 @@ impl MoveComponentCommand {
             new_parent_id,
             new_index,
             original: None,
+            frentes: Vec::new(),
         }
     }
 }
 
 impl Command for MoveComponentCommand {
     fn execute(&mut self, doc: &mut DesignDocument) {
+        // Os dois lados do movimento podem ser controles de abas, e são o mesmo ao reordenar.
+        let antigo = find_parent_id(&doc.root, self.target_id);
+        let novo = self.new_parent_id.unwrap_or(doc.root.id);
+        let mut pais: Vec<ComponentId> = antigo.into_iter().collect();
+        if antigo != Some(novo) {
+            pais.push(novo);
+        }
+        let frentes: Vec<Frente> = pais
+            .into_iter()
+            .filter_map(|pai| Frente::anotar(&doc.root, pai))
+            .collect();
         self.original = move_node(
             &mut doc.root,
             self.target_id,
             self.new_parent_id,
             self.new_index,
         );
+        self.frentes.clear();
+        if self.original.is_some() {
+            for frente in &frentes {
+                frente.seguir(&mut doc.root);
+            }
+            self.frentes = frentes;
+        }
     }
 
     fn undo(&mut self, doc: &mut DesignDocument) {
@@ -206,6 +299,9 @@ impl Command for MoveComponentCommand {
             && move_node(&mut doc.root, self.target_id, Some(parent_id), index).is_some()
         {
             self.original = None;
+            for frente in self.frentes.drain(..) {
+                frente.devolver(&mut doc.root);
+            }
         }
     }
 
@@ -1300,6 +1396,62 @@ mod tests {
         assert_eq!(doc.mode, crate::ThemeMode::Light);
         assert_eq!(doc.theme.radii.get("lg"), Some(&20.0));
         assert_eq!(history.undo_count(), 1);
+    }
+
+    /// Três folhas, a do meio aberta.
+    fn doc_com_tres_folhas() -> (DesignDocument, ComponentId, Vec<ComponentId>) {
+        let mut doc = make_doc();
+        let mut controle = ComponentNode::new(ComponentType::PageControl);
+        controle
+            .properties
+            .set("selected", PropertyValue::Number(1.0));
+        for _ in 0..3 {
+            controle
+                .children
+                .push(ComponentNode::new(ComponentType::TabPage));
+        }
+        let casa = controle.id;
+        let folhas = controle.children.iter().map(|f| f.id).collect();
+        doc.root.children.push(controle);
+        (doc, casa, folhas)
+    }
+
+    fn folha_na_frente(doc: &DesignDocument, casa: ComponentId) -> ComponentId {
+        let no = doc.root.find(casa).unwrap();
+        let Some(PropertyValue::Number(n)) = no.properties.get("selected") else {
+            return no.children[0].id;
+        };
+        no.children[*n as usize].id
+    }
+
+    #[test]
+    fn mexer_em_outra_folha_nao_troca_a_pagina_aberta() {
+        let (mut doc, casa, folhas) = doc_com_tres_folhas();
+        let aberta = folhas[1];
+        let original = doc.to_ron().unwrap();
+        let comandos: [Box<dyn Command>; 3] = [
+            // A primeira passa para o fim e a última para o começo, por cima da aberta.
+            Box::new(MoveComponentCommand::new(folhas[0], Some(casa), 2)),
+            Box::new(MoveComponentCommand::new(folhas[2], Some(casa), 0)),
+            Box::new(RemoveComponentCommand::new(folhas[0])),
+        ];
+        for comando in comandos {
+            let mut history = CommandHistory::new();
+            history.execute(comando, &mut doc);
+            assert_eq!(folha_na_frente(&doc, casa), aberta);
+            history.undo(&mut doc);
+            assert_eq!(doc.to_ron().unwrap(), original, "o desfazer devolve tudo");
+        }
+    }
+
+    #[test]
+    fn tirar_a_folha_aberta_mostra_a_vizinha() {
+        let (mut doc, casa, folhas) = doc_com_tres_folhas();
+        let mut history = CommandHistory::new();
+        history.execute(Box::new(RemoveComponentCommand::new(folhas[1])), &mut doc);
+        assert_eq!(folha_na_frente(&doc, casa), folhas[2]);
+        history.execute(Box::new(RemoveComponentCommand::new(folhas[2])), &mut doc);
+        assert_eq!(folha_na_frente(&doc, casa), folhas[0]);
     }
 
     #[test]
