@@ -76,7 +76,12 @@ impl App {
             // Inteiro: as ferramentas do Android rodam de dentro da pasta de montagem, e
             // um caminho relativo passaria a apontar para outro lugar.
             pasta: std::path::absolute(pasta).map_err(|erro| erro.to_string())?,
-            rotulo: rotulo(&nome),
+            // O nome do projeto como foi escrito; sem ele, o do pacote.
+            rotulo: rotulo(
+                texto_do_manifesto(&manifesto, "rotulo")
+                    .as_deref()
+                    .unwrap_or(&nome),
+            ),
             pacote: pacote(&nome),
             nome,
             icone: icone::procurar(pasta),
@@ -87,6 +92,15 @@ impl App {
     pub fn apk(&self) -> PathBuf {
         self.pasta.join("apk").join(format!("{}.apk", self.nome))
     }
+}
+
+/// O valor de uma linha `chave = "valor"` dos metadados do pacote.
+fn texto_do_manifesto(manifesto: &str, chave: &str) -> Option<String> {
+    let inicio = format!("{chave} = \"");
+    let valor = manifesto
+        .lines()
+        .find_map(|l| l.strip_prefix(inicio.as_str())?.strip_suffix('"'))?;
+    Some(valor.replace("\\\"", "\"").replace("\\\\", "\\"))
 }
 
 /// A linha `cor = "#rrggbb"` que o gerador escreve nos metadados do pacote.
@@ -503,6 +517,17 @@ mod tests {
         assert_eq!(pacote("minha_loja"), "br.aether.minha_loja");
         assert_eq!(pacote("2048 & Cia"), "br.aether.app_2048cia");
         assert_eq!(pacote(""), "br.aether.app_");
+    }
+
+    #[test]
+    fn o_nome_embaixo_do_icone_e_o_do_projeto() {
+        let manifesto = "rotulo = \"Aurora Café \\\"da Praça\\\"\"\n";
+        assert_eq!(
+            texto_do_manifesto(manifesto, "rotulo").as_deref(),
+            Some("Aurora Café \"da Praça\"")
+        );
+        assert_eq!(texto_do_manifesto("cor = \"#000000\"\n", "rotulo"), None);
+        assert_eq!(rotulo("Aurora Café"), "Aurora Café");
     }
 
     #[test]
