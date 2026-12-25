@@ -73,7 +73,7 @@ impl AetherIde {
                     panel::empty_state(ui, "Nada a apontar: as ações levam aonde o desenho manda.");
                 }
                 for (titulo, lista, tone, marca) in [
-                    ("Para consertar antes de gerar", &bloqueios, Tone::Bad, "✕"),
+                    ("Para consertar antes de gerar", &bloqueios, Tone::Bad, "×"),
                     ("Avisos", &avisos, Tone::Warn, "⚠"),
                 ] {
                     if lista.is_empty() {

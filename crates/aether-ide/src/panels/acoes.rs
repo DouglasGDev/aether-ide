@@ -64,12 +64,16 @@ fn passa(acao: &aether_codegen::Acao, filtro: FiltroAcao, idx: &aether_codegen::
 /// O que cada linha da aba Eventos do inspetor deve escrever como função. Vem da mesma
 /// conta do índice — o inspetor não conhece o `ui.rs`, então é daqui que ele aprende o nome
 /// que a geração vai usar, inclusive nos eventos que ninguém vinculou.
-pub(crate) fn nomes_para_inspetor(doc: &DesignDocument) -> Vec<aether_inspector::NomeEvento> {
+pub(crate) fn nomes_para_inspetor(
+    doc: &DesignDocument,
+    escritas: &std::collections::HashSet<String>,
+) -> Vec<aether_inspector::NomeEvento> {
     aether_codegen::eventos_nominados(doc)
         .into_iter()
         .map(|nome| aether_inspector::NomeEvento {
             id: nome.id,
             evento: nome.evento,
+            herdada: !nome.batizada && escritas.contains(&nome.funcao),
             funcao: nome.funcao,
             batizada: nome.batizada,
             mudo: nome.mudo,
@@ -1478,7 +1482,7 @@ mod testes {
             Some(indo_para_cardapio(aether_core::NavMode::Replace)),
         );
         app.rebuild_acoes();
-        let nomes = nomes_para_inspetor(&app.doc);
+        let nomes = nomes_para_inspetor(&app.doc, &Default::default());
         let clic = nomes
             .iter()
             .find(|nome| nome.id == id && nome.evento == "onClick")
@@ -1495,7 +1499,7 @@ mod testes {
                 b.handler = EventHandler::CallFunction("salvar_pedido".into());
             }
         });
-        let depois = nomes_para_inspetor(&app.doc);
+        let depois = nomes_para_inspetor(&app.doc, &Default::default());
         let clic = depois
             .iter()
             .find(|nome| nome.id == id && nome.evento == "onClick")

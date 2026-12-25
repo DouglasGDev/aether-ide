@@ -1,7 +1,7 @@
 use aether_core::{
     AccessibleRole, AlignItems, Color, ComponentId, ComponentNode, ComponentType, CursorAction,
-    CursorOp, DataBind, DataSource, DataValue, DesignDocument, Dimension, EventHandler,
-    FlexDirection, JustifyContent, NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS,
+    CursorOp, DataBind, DataSource, DataValue, DesignDocument, Dimension, EventBinding,
+    EventHandler, FlexDirection, JustifyContent, NavMode, NavTarget, PropertyValue, RUNTIME_EVENTS,
     ResolvedStyle, StyleResolver, Variant, aceita_ligacao, builtin_utility_suggestions,
     casa_na_tela, class_names, document_utility_suggestions, format_class_list, nome_na_tela,
     ordem_de_tab, papel_acessivel, parse_class_list, supported_events_for,
@@ -74,6 +74,8 @@ pub struct NomeEvento {
     pub batizada: bool,
     /// Vínculo que não chama função, não viaja e não mexe em cursor: nada roda nele.
     pub mudo: bool,
+    /// Há uma função escrita com o nome do componente: ela roda mesmo sem vínculo.
+    pub herdada: bool,
 }
 
 #[derive(Default)]
@@ -85,6 +87,8 @@ pub struct ObjectInspector {
     pub fontes: Vec<DataSource>,
     /// Os nomes que a geração escreve, para a aba Eventos não esconder de onde vêm.
     pub nomes: Vec<NomeEvento>,
+    /// As funções do `handlers.rs` que um evento pode chamar.
+    pub funcoes: Vec<String>,
     dirty: bool,
     pending_handler: Option<(ComponentId, String)>,
     pending_acoes: Option<String>,
@@ -500,132 +504,68 @@ impl ObjectInspector {
                 InspectorTab::Events => {
                     panel::section(
                         ui,
-                        "vínculos",
-                        Some("o nome abaixo é o que o ui.rs gerado chama; buscar e criar função fica na janela Ações do app"),
+                        "eventos",
+                        Some("como no Delphi: escolha a função de cada evento, ou dê duplo clique no nome dele para criar e escrever"),
                     );
-                    if draft.events.is_empty() {
-                        panel::empty_state(ui, "Nenhum evento vinculado.");
-                    }
-                    let nomes: Vec<NomeEvento> = self
-                        .nomes
-                        .iter()
-                        .filter(|nome| nome.id == draft.id)
-                        .cloned()
-                        .collect();
-                    let mut removed: Option<String> = None;
-                    let mut navs: Vec<Option<NavTarget>> =
-                        draft.events.iter().map(|b| b.nav.clone()).collect();
-                    let mut cursors: Vec<Option<CursorAction>> =
-                        draft.events.iter().map(|b| b.cursor.clone()).collect();
-                    let nomes_fontes: Vec<String> =
-                        self.fontes.iter().map(|f| f.nome.clone()).collect();
-                    for (index, binding) in draft.events.iter().enumerate() {
-                        let (texto, cor, porque) = origem_do_handler(&binding.handler, &nomes, &binding.event_name);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(event_name(&binding.event_name))
-                                    .size(12.0)
-                                    .color(TEXT),
-                            );
-                            ui.label(RichText::new(texto).monospace().size(11.0).color(cor))
-                                .on_hover_text(porque);
-                            nav_button(ui, &mut navs[index], &self.screens.clone());
-                            cursor_button(ui, &mut cursors[index], &nomes_fontes);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("Remover")
-                                        .on_hover_text("Desvincula o handler deste evento")
-                                        .clicked()
-                                    {
-                                        removed = Some(binding.event_name.clone());
-                                    }
-                                },
-                            );
-                        });
-                    }
-                    let nav_mudou =
-                        navs.iter().enumerate().any(|(index, nav)| {
-                            *nav != draft.events[index].nav
-                        });
-                    let cursor_mudou = cursors.iter().enumerate().any(|(index,acao)| {
-                        *acao != draft.events[index].cursor
-                    });
-                    if nav_mudou || cursor_mudou {
-                        for (index, nav) in navs.into_iter().enumerate() {
-                            draft.events[index].nav = nav;
-                        }
-                        for (index, acao) in cursors.into_iter().enumerate() {
-                            draft.events[index].cursor = acao;
-                        }
-                        changed = true;
-                        commit = true;
-                    } else if let Some(event) = removed
-                        && unbind_event(draft, &event)
-                    {
-                        changed = true;
-                        commit = true;
-                    }
-
-                    ui.add_space(6.0);
-                    panel::section(
-                        ui,
-                        "disponíveis",
-                        Some("duplo clique abre o handler Rust na janela de código e escreve o stub que falta"),
-                    );
-                    for event in supported_events_for(&format!("{:?}", draft.component_type)) {
-                        let bound = draft
-                            .events
+                    let contexto = ContextoEventos {
+                        nomes: self
+                            .nomes
                             .iter()
-                            .any(|binding| binding.event_name == *event);
-                        let color = if bound { ACCENT } else { TEXT };
-                        let quem = nomes.iter().find(|nome| nome.evento == *event);
-                        let row = ui.horizontal(|ui| {
-                            ui.label(RichText::new(event_name(event)).size(12.0).color(color));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(*event).monospace().size(11.0).color(MUTED),
-                                    );
-                                    if let Some(quem) = quem {
-                                        let cor = if quem.batizada { ACCENT } else { MUTED };
-                                        ui.label(
-                                            RichText::new(quem.funcao.clone())
-                                                .monospace()
-                                                .size(11.0)
-                                                .color(cor),
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                        let live = RUNTIME_EVENTS.contains(event);
-                        let aviso = if !live {
-                            "Este evento ainda não é disparado pelo runtime desktop"
-                        } else if let Some(quem) = quem
-                            && !quem.batizada
-                        {
-                            "o ui.rs chama este nome porque ele sai do componente; renomear o componente muda o nome"
-                        } else {
-                            "Duplo clique abre o handler Rust na janela de código"
-                        };
-                        let response = ui
-                            .interact(
-                                row.response.rect,
-                                ui.id().with(("event-row", *event)),
-                                egui::Sense::click(),
-                            )
-                            .on_hover_text(aviso);
-                        if live
-                            && response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .double_clicked()
-                        {
+                            .filter(|nome| nome.id == draft.id)
+                            .collect(),
+                        funcoes: &self.funcoes,
+                        telas: &self.screens,
+                        fontes: self.fontes.iter().map(|f| f.nome.clone()).collect(),
+                    };
+                    let tipo = format!("{:?}", draft.component_type);
+                    let (vivos, parados): (Vec<&str>, Vec<&str>) = supported_events_for(&tipo)
+                        .iter()
+                        .copied()
+                        .partition(|event| RUNTIME_EVENTS.contains(event));
+                    if vivos.is_empty() {
+                        panel::empty_state(ui, "Este componente não dispara eventos no app desktop.");
+                    }
+                    for event in &vivos {
+                        let pedido = linha_de_evento(ui, draft, event, &contexto);
+                        changed |= pedido.mudou;
+                        commit |= pedido.mudou;
+                        if pedido.abrir {
                             pending_handler = Some((draft.id, (*event).to_string()));
                         }
                     }
+                    // Vínculo em evento que o app não dispara: só dá para tirar.
+                    let soltos: Vec<String> = draft
+                        .events
+                        .iter()
+                        .map(|binding| binding.event_name.clone())
+                        .filter(|event| !vivos.contains(&event.as_str()))
+                        .collect();
+                    for event in soltos {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{} não é disparado", event_name(&event)))
+                                    .size(11.0)
+                                    .color(panel::BAD),
+                            );
+                            if ui.small_button("Remover").clicked() && unbind_event(draft, &event) {
+                                changed = true;
+                                commit = true;
+                            }
+                        });
+                    }
+                    if !parados.is_empty() {
+                        let lista = parados
+                            .iter()
+                            .map(|event| event_name(event))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(
+                            RichText::new(format!("Ainda não disparados pelo app: {lista}."))
+                                .size(10.5)
+                                .color(MUTED),
+                        );
+                    }
+
                     ui.add_space(6.0);
                     if ui
                         .small_button("Buscar ações deste componente")
@@ -1520,14 +1460,11 @@ fn aplicar_previa_caixa(draft: &mut ComponentNode, fontes: &[DataSource]) {
 /// declarados no evento em vez de escritos à mão no handler.
 fn cursor_button(ui: &mut Ui, cursor: &mut Option<CursorAction>, fontes: &[String]) {
     let rotulo = match cursor.as_ref() {
-        Some(acao) => format!("⌁ {} › {}", acao.fonte, acao.op.rotulo()),
+        Some(acao) => format!("{} › {}", acao.fonte, acao.op.rotulo()),
         None => "dados…".into(),
     };
     let cor = if cursor.is_some() { ACCENT } else { MUTED };
-    let resposta = ui
-        .small_button(RichText::new(rotulo).size(11.0).color(cor))
-        .on_hover_text("Move o cursor de uma fonte quando esta ação dispara");
-    resposta.context_menu(|ui| {
+    ui.menu_button(RichText::new(rotulo).size(11.0).color(cor), |ui| {
         if ui.button("Sem movimento de fonte").clicked() {
             *cursor = None;
             ui.close_menu();
@@ -1566,7 +1503,9 @@ fn cursor_button(ui: &mut Ui, cursor: &mut Option<CursorAction>, fontes: &[Strin
                 }
             }
         }
-    });
+    })
+    .response
+    .on_hover_text("Move o cursor de uma fonte quando este evento dispara");
 }
 
 /// Botão que mostra e muda para onde a ação vai: nenhuma tela, trocar,
@@ -1578,13 +1517,10 @@ fn nav_button(ui: &mut Ui, nav: &mut Option<NavTarget>, screens: &[String]) {
             NavMode::Replace => format!("→ {}", target.screen),
             NavMode::Push => format!("→ {}", target.screen),
         },
-        None => "ir…".into(),
+        None => "ir para…".into(),
     };
     let cor = if nav.is_some() { ACCENT } else { MUTED };
-    let resposta = ui
-        .small_button(RichText::new(rotulo).size(11.0).color(cor))
-        .on_hover_text("Para onde esta ação leva o app");
-    resposta.context_menu(|ui| {
+    ui.menu_button(RichText::new(rotulo).size(11.0).color(cor), |ui| {
         if ui.button("Sem navegação").clicked() {
             *nav = None;
             ui.close_menu();
@@ -1610,7 +1546,9 @@ fn nav_button(ui: &mut Ui, nav: &mut Option<NavTarget>, screens: &[String]) {
                 ui.close_menu();
             }
         }
-    });
+    })
+    .response
+    .on_hover_text("Para onde este evento leva o app");
     let pilha = nav
         .as_ref()
         .is_some_and(|target| target.mode == NavMode::Push);
@@ -1639,53 +1577,218 @@ fn dimension_text(dimension: &Dimension) -> String {
     }
 }
 
-/// A etiqueta do handler de uma linha de vínculo: o nome que o `ui.rs` escreve, o tom que
-/// diz de onde ele veio, e a frase que explica por que aquele nome é aquele.
-fn origem_do_handler(
-    handler: &EventHandler,
-    nomes: &[NomeEvento],
+/// O que uma linha da aba Eventos precisa saber do resto do projeto.
+struct ContextoEventos<'a> {
+    nomes: Vec<&'a NomeEvento>,
+    funcoes: &'a [String],
+    telas: &'a [String],
+    fontes: Vec<String>,
+}
+
+#[derive(Default)]
+struct PedidoEvento {
+    mudou: bool,
+    abrir: bool,
+}
+
+/// A função que o evento chama hoje, se chama alguma.
+fn funcao_do_evento(
+    draft: &ComponentNode,
+    quem: Option<&NomeEvento>,
     evento: &str,
-) -> (String, egui::Color32, &'static str) {
-    let quem = nomes.iter().find(|nome| nome.evento == evento);
-    match (handler, quem) {
-        (EventHandler::CallFunction(nome), _) => (
-            nome.clone(),
-            ACCENT,
-            "nome batizado por você: renomear o componente não mexe nele",
-        ),
-        (EventHandler::RustCode(_), Some(quem)) => (
-            quem.funcao.clone(),
-            panel::BAD,
-            "código solto do modelo antigo não roda: vire função na janela Ações do app",
-        ),
-        (EventHandler::RustCode(_), None) => (
-            "código solto".to_string(),
-            panel::BAD,
-            "código solto do modelo antigo não roda: vire função na janela Ações do app",
-        ),
-        (_, Some(quem)) if quem.mudo => (
-            "nenhuma função".to_string(),
-            MUTED,
-            "este vínculo só ajusta o desenho — nenhum código roda nele",
-        ),
-        (_, Some(quem)) => (
-            quem.funcao.clone(),
-            MUTED,
-            "nome derivado do componente e do evento: renomear ou colar muda este nome",
-        ),
-        (_, None) => (
-            handler_name(handler),
-            MUTED,
-            "nenhum nome de função para este evento no runtime desktop",
-        ),
+) -> Option<String> {
+    let derivada = || quem.map(|q| q.funcao.clone());
+    match draft.events.iter().find(|b| b.event_name == evento) {
+        Some(binding) => match &binding.handler {
+            EventHandler::CallFunction(nome) => Some(nome.clone()),
+            EventHandler::RustCode(_) => derivada(),
+            EventHandler::SetProperty(..) => {
+                (binding.nav.is_some() || binding.cursor.is_some()).then(derivada)?
+            }
+        },
+        None => quem.filter(|q| q.herdada).map(|q| q.funcao.clone()),
     }
 }
 
-fn handler_name(handler: &EventHandler) -> String {
-    match handler {
-        EventHandler::CallFunction(name) | EventHandler::RustCode(name) => name.clone(),
-        EventHandler::SetProperty(id, key, _) => format!("#{}/{}", id.0, key),
+/// Aponta o evento para `funcao`, criando o vínculo quando não há.
+fn atribuir(draft: &mut ComponentNode, evento: &str, funcao: &str) {
+    let handler = EventHandler::CallFunction(funcao.to_string());
+    match draft.events.iter_mut().find(|b| b.event_name == evento) {
+        Some(binding) => binding.handler = handler,
+        None => {
+            let binding = EventBinding::new(draft.id, evento, handler);
+            draft.events.push(binding);
+        }
     }
+}
+
+/// Nome de função Rust a partir do que o autor digitou.
+fn nome_de_funcao(digitado: &str) -> String {
+    let mut nome = String::new();
+    for c in digitado.trim().chars() {
+        let c = match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'â' | 'ã' => 'a',
+            'é' | 'ê' => 'e',
+            'í' => 'i',
+            'ó' | 'ô' | 'õ' => 'o',
+            'ú' => 'u',
+            'ç' => 'c',
+            outro => outro,
+        };
+        if c.is_ascii_alphanumeric() {
+            nome.push(c);
+        } else if !nome.is_empty() && !nome.ends_with('_') {
+            nome.push('_');
+        }
+    }
+    let nome = nome.trim_end_matches('_').to_string();
+    if nome.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("n_{nome}")
+    } else {
+        nome
+    }
+}
+
+/// Uma linha do Object Inspector: o evento, a função que ele chama e o botão de ir ao código.
+fn linha_de_evento(
+    ui: &mut Ui,
+    draft: &mut ComponentNode,
+    evento: &str,
+    contexto: &ContextoEventos<'_>,
+) -> PedidoEvento {
+    let mut pedido = PedidoEvento::default();
+    let quem = contexto.nomes.iter().copied().find(|n| n.evento == evento);
+    let atual = funcao_do_evento(draft, quem, evento);
+    let vinculado = draft.events.iter().any(|b| b.event_name == evento);
+    let pela_escrita = !vinculado && atual.is_some();
+
+    let rotulo = ui
+        .add(
+            egui::Label::new(
+                RichText::new(event_name(evento))
+                    .size(12.0)
+                    .strong()
+                    .color(TEXT),
+            )
+            .sense(egui::Sense::click())
+            .selectable(false),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Duplo clique cria a função, se faltar, e abre o código");
+    pedido.abrir = rotulo.double_clicked();
+
+    let mut escolha: Option<Option<String>> = None;
+    let mut digitada: Option<String> = None;
+    ui.horizontal(|ui| {
+        let texto = match &atual {
+            Some(nome) => RichText::new(nome).monospace().size(11.5).color(ACCENT),
+            None => RichText::new("nenhuma função").size(11.5).color(MUTED),
+        };
+        egui::ComboBox::from_id_salt(("funcao_do_evento", evento))
+            .width((ui.available_width() - 76.0).max(90.0))
+            .truncate()
+            .selected_text(texto)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                if pela_escrita {
+                    ui.label(
+                        RichText::new("ligada pelo nome do componente")
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                } else if ui.selectable_label(atual.is_none(), "(nenhuma)").clicked() {
+                    escolha = Some(None);
+                }
+                for funcao in contexto.funcoes {
+                    if ui
+                        .selectable_label(
+                            atual.as_deref() == Some(funcao.as_str()),
+                            RichText::new(funcao).monospace().size(11.5),
+                        )
+                        .clicked()
+                    {
+                        escolha = Some(Some(funcao.clone()));
+                    }
+                }
+                ui.separator();
+                let id = egui::Id::new(("funcao_nova", draft.id.0, evento));
+                let mut nova: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                let campo = ui.add(
+                    egui::TextEdit::singleline(&mut nova)
+                        .hint_text("outro nome + Enter")
+                        .desired_width(f32::INFINITY),
+                );
+                if campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let nome = nome_de_funcao(&nova);
+                    if !nome.is_empty() {
+                        digitada = Some(nome);
+                        nova.clear();
+                    }
+                }
+                ui.data_mut(|d| d.insert_temp(id, nova));
+                if escolha.is_some() || digitada.is_some() {
+                    ui.memory_mut(|m| m.close_popup());
+                }
+            });
+        let (texto, dica) = if atual.is_some() {
+            ("Código", "Abre a função no editor")
+        } else {
+            ("Criar", "Cria a função deste evento e abre o editor")
+        };
+        pedido.abrir |= ui.button(texto).on_hover_text(dica).clicked();
+    });
+
+    if let Some(nome) = digitada {
+        atribuir(draft, evento, &nome);
+        pedido.mudou = true;
+        pedido.abrir = true;
+    } else if let Some(escolha) = escolha {
+        match escolha {
+            Some(nome) => {
+                atribuir(draft, evento, &nome);
+                pedido.mudou = true;
+            }
+            None => pedido.mudou = unbind_event(draft, evento),
+        }
+    }
+
+    if draft
+        .events
+        .iter()
+        .any(|b| b.event_name == evento && matches!(b.handler, EventHandler::RustCode(_)))
+    {
+        ui.label(
+            RichText::new("código solto do modelo antigo: não roda. Escolha ou crie uma função.")
+                .size(10.5)
+                .color(panel::BAD),
+        );
+    }
+
+    // O que o evento faz além da função: trocar de tela e mover o cursor de uma fonte.
+    let binding = draft.events.iter().find(|b| b.event_name == evento);
+    let mut nav = binding.and_then(|b| b.nav.clone());
+    let mut cursor = binding.and_then(|b| b.cursor.clone());
+    let antes = (nav.clone(), cursor.clone());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("e também").size(10.5).color(MUTED));
+        nav_button(ui, &mut nav, contexto.telas);
+        cursor_button(ui, &mut cursor, &contexto.fontes);
+    });
+    if antes != (nav.clone(), cursor.clone()) {
+        // Navegar sem código ainda precisa de um vínculo: a função nasce vazia.
+        if !draft.events.iter().any(|b| b.event_name == evento)
+            && let Some(quem) = quem
+        {
+            atribuir(draft, evento, &quem.funcao);
+        }
+        if let Some(binding) = draft.events.iter_mut().find(|b| b.event_name == evento) {
+            binding.nav = nav;
+            binding.cursor = cursor;
+            pedido.mudou = true;
+        }
+    }
+    ui.add_space(8.0);
+    pedido
 }
 
 /// Remove o vínculo de um evento do rascunho; `true` quando algo mudou.
@@ -1753,6 +1856,27 @@ mod tests {
     }
 
     #[test]
+    fn nome_digitado_vira_identificador_rust() {
+        assert_eq!(nome_de_funcao("  Salvar Pedido! "), "salvar_pedido");
+        assert_eq!(nome_de_funcao("Ação_já"), "acao_ja");
+        assert_eq!(nome_de_funcao("2 vias"), "n_2_vias");
+        assert_eq!(nome_de_funcao("?!"), "");
+    }
+
+    #[test]
+    fn atribuir_cria_o_vinculo_e_troca_sem_duplicar() {
+        let mut node = ComponentNode::new(ComponentType::Button);
+        assert_eq!(funcao_do_evento(&node, None, "onClick"), None);
+        atribuir(&mut node, "onClick", "salvar");
+        atribuir(&mut node, "onClick", "gravar");
+        assert_eq!(node.events.len(), 1);
+        assert_eq!(
+            funcao_do_evento(&node, None, "onClick").as_deref(),
+            Some("gravar")
+        );
+    }
+
+    #[test]
     fn unbind_event_removes_only_the_target_binding() {
         let mut node = ComponentNode::new(ComponentType::Button);
         node.events.push(EventBinding {
@@ -1773,15 +1897,6 @@ mod tests {
         assert_eq!(node.events.len(), 1);
         assert_eq!(node.events[0].event_name, "onLongPress");
         assert!(!unbind_event(&mut node, "onClick"));
-        assert_eq!(handler_name(&EventHandler::CallFunction("f".into())), "f");
-        assert_eq!(
-            handler_name(&EventHandler::SetProperty(
-                ComponentId(7),
-                "text".into(),
-                PropertyValue::String("x".into())
-            )),
-            "#7/text"
-        );
     }
 
     #[test]
@@ -2816,6 +2931,7 @@ mod tests {
                 funcao: "salvar_on_click".into(),
                 batizada: false,
                 mudo: false,
+                herdada: false,
             }],
             ..Default::default()
         };
@@ -2858,6 +2974,7 @@ mod tests {
                 funcao: "enfeite_on_click".into(),
                 batizada: false,
                 mudo: true,
+                herdada: false,
             }],
             ..Default::default()
         };

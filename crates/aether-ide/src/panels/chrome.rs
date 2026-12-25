@@ -361,6 +361,10 @@ impl AetherIde {
                                     ui.close_menu();
                                 }
                                 ui.separator();
+                                if ui.button("Mostrar a saída").clicked() {
+                                    self.saida.visivel = true;
+                                    ui.close_menu();
+                                }
                                 if ui.button("Gerar projeto  Ctrl+G").clicked() {
                                     self.generate_project();
                                     ui.close_menu();
@@ -406,164 +410,172 @@ impl AetherIde {
     /// A barra de ferramentas: uma âncora escrita (Rodar) e o resto em glifos.
     pub(crate) fn draw_toolbar(&mut self, ctx: &egui::Context, panel_frame: egui::Frame) {
         egui::TopBottomPanel::top("toolbar")
-                .frame(panel_frame.stroke(egui::Stroke::new(1.0, BORDER)))
-                .show(ctx, |ui| {
-                    // A barra tem uma âncora escrita só — Rodar — e o resto é glifo
-                    // com nome no hover. Os comandos por extenso continuam no menu.
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+            .frame(panel_frame.stroke(egui::Stroke::new(1.0, BORDER)))
+            .show(ctx, |ui| {
+                // A barra tem uma âncora escrita só — Rodar — e o resto é glifo
+                // com nome no hover. Os comandos por extenso continuam no menu.
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    panel::tool_group(ui, |ui| {
+                        if design::action(ui, Icon::New, "Novo", true, false)
+                            .on_hover_text("Novo projeto · descarta o que não foi salvo")
+                            .clicked()
+                        {
+                            self.request_new();
+                        }
+                        if design::action(ui, Icon::Open, "Abrir", true, false)
+                            .on_hover_text("Abrir .aether ou .aetherproj")
+                            .clicked()
+                        {
+                            self.request_file(FileAction::Open);
+                        }
+                        if design::action(ui, Icon::Save, "Salvar", self.pendente(), false)
+                            .on_hover_text("Salvar tudo · Ctrl+S")
+                            .clicked()
+                        {
+                            self.save_shortcut();
+                        }
+                        let (icone, nome) = if self.code_window {
+                            (Icon::Pointer, "Design")
+                        } else {
+                            (Icon::Code, "Código")
+                        };
+                        if design::action(ui, icone, nome, true, false)
+                            .on_hover_text("Alternar entre a prancheta e o código · F12")
+                            .clicked()
+                        {
+                            self.toggle_code();
+                        }
+                    });
+                    panel::tool_group(ui, |ui| {
+                        if design::action(ui, Icon::Undo, "", self.history.can_undo(), false)
+                            .on_hover_text("Desfazer · Ctrl+Z")
+                            .clicked()
+                        {
+                            self.flush_inspector();
+                            self.undo_step();
+                        }
+                        if design::action(ui, Icon::Redo, "", self.history.can_redo(), false)
+                            .on_hover_text("Refazer · Ctrl+Y")
+                            .clicked()
+                        {
+                            self.redo_step();
+                        }
+                    });
+                    // Alinhar só existe quando há o que alinhar: oito botões apagados
+                    // empurravam o resto da barra para fora e não diziam nada.
+                    if self.selection.count() >= 2 && !self.code_window {
                         panel::tool_group(ui, |ui| {
-                            if design::action(ui, Icon::New, "", true, false)
-                                .on_hover_text("Novo projeto · descarta o que não foi salvo")
-                                .clicked()
-                            {
-                                self.request_new();
-                            }
-                            if design::action(ui, Icon::Open, "", true, false)
-                                .on_hover_text("Abrir .aether ou .aetherproj")
-                                .clicked()
-                            {
-                                self.request_file(FileAction::Open);
-                            }
-                            if design::action(ui, Icon::Save, "", self.is_dirty(), false)
-                                .on_hover_text("Salvar tudo · Ctrl+S")
-                                .clicked()
-                            {
-                                self.save_shortcut();
-                            }
-                            if design::action(ui, Icon::Code, "", true, false)
-                                .on_hover_text("Ver o código da tela · F12 · Ctrl+G gera o projeto")
-                                .clicked()
-                            {
-                                self.toggle_code();
-                            }
-                        });
-                        panel::tool_group(ui, |ui| {
-                            if design::action(ui, Icon::Undo, "", self.history.can_undo(), false)
-                                .on_hover_text("Desfazer · Ctrl+Z")
-                                .clicked()
-                            {
-                                self.flush_inspector();
-                                self.undo_step();
-                            }
-                            if design::action(ui, Icon::Redo, "", self.history.can_redo(), false)
-                                .on_hover_text("Refazer · Ctrl+Y")
-                                .clicked()
-                            {
-                                self.redo_step();
-                            }
-                        });
-                        panel::tool_group(ui, |ui| {
-                            let multi = self.selection.count() >= 2;
-                            ui.add_enabled_ui(multi, |ui| {
-                                for op in [
-                                    AlignOp::Left,
-                                    AlignOp::Right,
-                                    AlignOp::Top,
-                                    AlignOp::Bottom,
-                                    AlignOp::CenterH,
-                                    AlignOp::CenterV,
-                                    AlignOp::DistributeH,
-                                    AlignOp::DistributeV,
-                                ] {
-                                    if design::action(ui, design::align_icon(&op), "", true, false)
-                                        .on_hover_text(format!(
-                                            "{} · alinhamento pede 2+ selecionados (Ctrl+clique), há {}",
-                                            op.label(),
-                                            self.selection.count()
-                                        ))
-                                        .clicked()
-                                    {
-                                        self.align_selection(op);
-                                    }
-                                }
-                            });
-                        });
-                        panel::tool_group(ui, |ui| {
-                            let rodando = self.run_child.is_some();
-                            let icone = if rodando { Icon::Stop } else { Icon::Play };
-                            if design::action(ui, icone, if rodando { "Parar" } else { "" }, true, !rodando)
-                                .on_hover_text(if rodando {
-                                    "O app está aberto · Ctrl+F5 fecha"
-                                } else {
-                                    "Gerar e abrir o app no runtime nativo · F5"
-                                })
-                                .clicked()
-                            {
-                                if rodando {
-                                    self.stop_project();
-                                } else {
-                                    self.run_project();
+                            for op in [
+                                AlignOp::Left,
+                                AlignOp::Right,
+                                AlignOp::Top,
+                                AlignOp::Bottom,
+                                AlignOp::CenterH,
+                                AlignOp::CenterV,
+                                AlignOp::DistributeH,
+                                AlignOp::DistributeV,
+                            ] {
+                                if design::action(ui, design::align_icon(&op), "", true, false)
+                                    .on_hover_text(op.label())
+                                    .clicked()
+                                {
+                                    self.align_selection(op);
                                 }
                             }
-                            let achados = self.relatorio.achados.len();
-                            if design::action(ui, Icon::Validate, "", true, false)
-                                .on_hover_text("Validar o app na sonda · F6")
-                                .clicked()
-                            {
-                                self.validar_app();
-                            }
-                            if achados > 0 {
-                                panel::chip(ui, &achados.to_string(), panel::Tone::Bad);
-                            }
                         });
-                        panel::tool_group(ui, |ui| {
-                            if design::action(ui, Icon::Data, "", true, false)
-                                .on_hover_text(format!(
-                                    "Fontes de dados · {} no projeto",
-                                    self.project.sources.len()
-                                ))
-                                .clicked()
-                            {
-                                self.data_window = true;
-                                self.data_refresh = 0;
+                    }
+                    panel::tool_group(ui, |ui| {
+                        let rodando = self.run_child.is_some();
+                        let icone = if rodando { Icon::Stop } else { Icon::Play };
+                        if design::action(
+                            ui,
+                            icone,
+                            if rodando { "Parar" } else { "Rodar" },
+                            true,
+                            !rodando,
+                        )
+                        .on_hover_text(if rodando {
+                            "O app está aberto · Ctrl+F5 fecha"
+                        } else {
+                            "Gerar e abrir o app no runtime nativo · F5"
+                        })
+                        .clicked()
+                        {
+                            if rodando {
+                                self.stop_project();
+                            } else {
+                                self.run_project();
                             }
-                            if design::action(ui, Icon::Route, "", true, false)
-                                .on_hover_text("Navegação do app · para onde cada ação vai")
-                                .clicked()
-                            {
-                                self.nav_window = true;
-                                self.nav_refresh = 0;
-                            }
-                            if design::action(ui, Icon::Button, "", true, false)
-                                .on_hover_text(
-                                    "Ações do app · que função cada botão chama e onde ela está",
-                                )
-                                .clicked()
-                            {
-                                self.acoes_window = true;
-                                self.acoes_refresh = 0;
-                            }
-                            if design::action(ui, Icon::Theme, "", true, false)
-                                .on_hover_text("Tema · tokens de cor, raio, fonte e sombra")
-                                .clicked()
-                            {
-                                self.theme_window = true;
-                            }
-                            if design::action(ui, Icon::Layers, "", true, false)
-                                .on_hover_text("Biblioteca de estilos · classes nomeadas")
-                                .clicked()
-                            {
-                                self.styles_window = true;
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{}%", (self.canvas.zoom * 100.0).round()))
-                                    .monospace()
-                                    .color(MUTED),
-                            );
-                            ui.scope(|ui| {
-                                ui.spacing_mut().slider_width = 96.0;
-                                ui.add(
-                                    egui::Slider::new(&mut self.canvas.zoom, 0.4..=1.4)
-                                        .show_value(false),
-                                )
-                                .on_hover_text("Zoom da prancheta");
-                            });
+                        }
+                        let achados = self.relatorio.achados.len();
+                        if design::action(ui, Icon::Validate, "", true, false)
+                            .on_hover_text("Validar o app na sonda · F6")
+                            .clicked()
+                        {
+                            self.validar_app();
+                        }
+                        if achados > 0 {
+                            panel::chip(ui, &achados.to_string(), panel::Tone::Bad);
+                        }
+                    });
+                    panel::tool_group(ui, |ui| {
+                        if design::action(ui, Icon::Data, "", true, false)
+                            .on_hover_text(format!(
+                                "Fontes de dados · {} no projeto",
+                                self.project.sources.len()
+                            ))
+                            .clicked()
+                        {
+                            self.data_window = true;
+                            self.data_refresh = 0;
+                        }
+                        if design::action(ui, Icon::Route, "", true, false)
+                            .on_hover_text("Navegação do app · para onde cada ação vai")
+                            .clicked()
+                        {
+                            self.nav_window = true;
+                            self.nav_refresh = 0;
+                        }
+                        if design::action(ui, Icon::Button, "", true, false)
+                            .on_hover_text(
+                                "Ações do app · que função cada botão chama e onde ela está",
+                            )
+                            .clicked()
+                        {
+                            self.acoes_window = true;
+                            self.acoes_refresh = 0;
+                        }
+                        if design::action(ui, Icon::Theme, "", true, false)
+                            .on_hover_text("Tema · tokens de cor, raio, fonte e sombra")
+                            .clicked()
+                        {
+                            self.theme_window = true;
+                        }
+                        if design::action(ui, Icon::Layers, "", true, false)
+                            .on_hover_text("Biblioteca de estilos · classes nomeadas")
+                            .clicked()
+                        {
+                            self.styles_window = true;
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{}%", (self.canvas.zoom * 100.0).round()))
+                                .monospace()
+                                .color(MUTED),
+                        );
+                        ui.scope(|ui| {
+                            ui.spacing_mut().slider_width = 96.0;
+                            ui.add(
+                                egui::Slider::new(&mut self.canvas.zoom, 0.4..=1.4)
+                                    .show_value(false),
+                            )
+                            .on_hover_text("Zoom da prancheta");
                         });
                     });
                 });
+            });
     }
 
     /// A barra de estado: a mensagem do último gesto e os contadores do projeto.
@@ -587,7 +599,7 @@ impl AetherIde {
                     .on_hover_text(&self.message);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let sujo = self.is_dirty();
+                        let sujo = self.pendente();
                         panel::chip(
                             ui,
                             if sujo { "não salvo" } else { "salvo" },
@@ -616,6 +628,12 @@ impl AetherIde {
             .max_width(300.0)
             .frame(egui::Frame::new().fill(SURFACE))
             .show(ctx, |ui| {
+                if self.code_window {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
+                        .show_inside(ui, |ui| self.draw_function_list(ui));
+                    return;
+                }
                 egui::TopBottomPanel::bottom("structure_panel")
                     .default_height((ui.available_height() - 400.0).clamp(160.0, 280.0))
                     .min_height(160.0)
@@ -641,6 +659,10 @@ impl AetherIde {
 
     /// A coluna da direita: o inspetor do selecionado e o cabeçalho do documento.
     pub(crate) fn draw_inspector(&mut self, ctx: &egui::Context) {
+        // Escrevendo código a largura vale mais que as propriedades.
+        if self.code_window {
+            return;
+        }
         egui::SidePanel::right("inspector")
             .default_width(300.0)
             .min_width(280.0)
@@ -680,7 +702,11 @@ impl AetherIde {
                     .id_salt(egui::Id::new("inspector_scroll"))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        let is_root = self.selection.primary() == Some(self.doc.root.id);
+                        // Sem seleção, o que há para ajustar é a própria tela.
+                        let is_root = self
+                            .selection
+                            .primary()
+                            .is_none_or(|id| id == self.doc.root.id);
                         if is_root {
                             let mut name = self.doc.name.clone();
                             panel::group(
@@ -726,6 +752,12 @@ impl AetherIde {
                             });
                             ui.add_space(6.0);
                         }
+                        // O arquivo é lido uma vez e relido só quando muda no disco.
+                        if self.handlers_buffer.is_none() {
+                            self.load_handlers();
+                        } else {
+                            self.vigiar_handlers();
+                        }
                         let node = self
                             .selection
                             .primary()
@@ -736,7 +768,16 @@ impl AetherIde {
                                 self.inspector.fontes = self.project.sources.clone();
                                 self.fontes_dirty = false;
                             }
-                            self.inspector.nomes = panels::acoes::nomes_para_inspetor(&self.doc);
+                            let fonte = self.handlers_buffer.as_deref().unwrap_or_default();
+                            self.inspector.funcoes = aether_codegen::funcoes_do_arquivo(fonte)
+                                .into_iter()
+                                .filter(|f| f.alcanca())
+                                .map(|f| f.nome)
+                                .collect();
+                            self.inspector.nomes = panels::acoes::nomes_para_inspetor(
+                                &self.doc,
+                                &aether_codegen::funcoes_escritas(fonte),
+                            );
                             let hints = aether_inspector::StyleHints::new(&self.doc);
                             self.inspector.draw(ui, node, is_root, &hints)
                         };
@@ -807,6 +848,10 @@ impl AetherIde {
                             );
                         });
                     });
+                if self.code_window {
+                    self.draw_code_view(ui);
+                    return;
+                }
                 egui::ScrollArea::both().show(ui, |ui| {
                     let options = self.canvas_options();
                     // A prancheta pinta a conta do app, não uma cópia da regra: o retrato é o
@@ -846,7 +891,7 @@ impl AetherIde {
     /// Os atalhos de teclado que não passam pela barra de menu.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context, text_editing: bool) {
         if self.file_dialog.is_none() && !self.confirm_new && self.confirm_gravar.is_none() {
-            if !text_editing {
+            if !text_editing && !self.code_window {
                 if ctx.input(|i| {
                     i.modifiers.ctrl
                         && (i.key_pressed(egui::Key::Y)

@@ -27,6 +27,46 @@ impl AetherIde {
         }
     }
 
+    /// Fechar com alterações pergunta antes: a janela não leva o trabalho junto.
+    pub(crate) fn draw_confirm_sair(&mut self, ctx: &egui::Context) {
+        if !self.confirm_sair {
+            return;
+        }
+        egui::Window::new("Sair sem salvar?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Há alterações não salvas nas telas ou no código.")
+                        .size(12.5)
+                        .color(TEXT),
+                );
+                panel::footer(ui, |ui| {
+                    if ui.button("Salvar e sair").clicked() {
+                        self.confirm_sair = false;
+                        if self.sem_lugar()
+                            || (self.project.screens.len() > 1 && self.project_path.is_empty())
+                        {
+                            self.salvar_antes(Depois::Sair);
+                        } else {
+                            self.save_shortcut();
+                            if !self.pendente() {
+                                self.fechar_janela();
+                            }
+                        }
+                    }
+                    if ui.button("Sair sem salvar").clicked() {
+                        self.confirm_sair = false;
+                        self.fechar_janela();
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        self.confirm_sair = false;
+                    }
+                });
+            });
+    }
+
     /// O pedido de confirmação antes de gravar na tabela. Só aparece quando o ensaio
     /// achou linha para remover: atualizar e inserir não perde nada, remover apaga.
     pub(crate) fn draw_confirm_gravar(&mut self, ctx: &egui::Context) {

@@ -10,11 +10,11 @@ pub mod generator;
 pub use acoes::{
     Acao, Achado, EventoNominado, Funcao, Indice, Prosa, busca_no_corpo, chamadas_no_arquivo,
     congelar_nomes, congelar_nomes_do_projeto, eventos_nominados, funcao_nova, funcoes_do_arquivo,
-    indice, indice_do_projeto, renomear_no_arquivo, sugestao,
+    funcoes_escritas, indice, indice_do_projeto, nome_no_projeto, renomear_no_arquivo, sugestao,
 };
 pub use generator::{
-    CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_project,
-    handler_for_event, handler_stubs, handlers_source, merge_handlers, merge_handlers_project,
-    project_handler_stubs, project_handlers_source, screen_module, snake_case, theme_source,
-    ui_source,
+    CodegenConfig, GeneratedFile, ProjectScreen, default_event_handler, generate, generate_com,
+    generate_project, generate_project_com, handler_for_event, handler_stubs, handlers_source,
+    merge_handlers, merge_handlers_project, project_handler_stubs, project_handlers_source,
+    screen_module, snake_case, theme_source, ui_source, ui_source_com,
 };

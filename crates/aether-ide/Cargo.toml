@@ -15,6 +15,8 @@ egui = { workspace = true }
 eframe = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+# A janela de abrir e salvar do sistema.
+rfd = "0.16"
 
 [dev-dependencies]
 # Só para os testes montarem um banco de fixture: as mesmas features do aether-data,

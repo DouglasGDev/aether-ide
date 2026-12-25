@@ -1,7 +1,7 @@
 use aether_core::{
     AlignItems, AppProject, ComponentId, ComponentNode, ComponentType, DesignDocument, Dimension,
-    Edges, EventHandler, FlexDirection, JustifyContent, NavMode, PropertyValue, RUNTIME_EVENTS,
-    supported_events_for,
+    Edges, EventBinding, EventHandler, FlexDirection, JustifyContent, NavMode, PropertyValue,
+    RUNTIME_EVENTS, supported_events_for,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,9 +23,19 @@ pub fn generate(
     doc: &DesignDocument,
     config: &CodegenConfig,
 ) -> Result<Vec<GeneratedFile>, String> {
+    generate_com(doc, config, &HashSet::new())
+}
+
+/// Como [`generate`], sabendo quais funções o autor já escreveu no `handlers.rs`: elas
+/// continuam ligadas pelo nome mesmo sem vínculo no desenho.
+pub fn generate_com(
+    doc: &DesignDocument,
+    config: &CodegenConfig,
+    escritas: &HashSet<String>,
+) -> Result<Vec<GeneratedFile>, String> {
     doc.validate().map_err(|error| error.to_string())?;
     let stubs = handler_stubs(doc);
-    let ui = build_ui_source(doc);
+    let ui = build_ui_source(doc, escritas);
     let files = vec![
         GeneratedFile {
             path: "Cargo.toml".into(),
@@ -53,10 +63,15 @@ pub fn generate(
 
 /// Fonte de `ui.rs` para o preview "Ver código" do IDE.
 pub fn ui_source(doc: &DesignDocument) -> String {
-    build_ui_source(doc)
+    build_ui_source(doc, &HashSet::new())
 }
 
-fn build_ui_source(doc: &DesignDocument) -> String {
+/// O `ui.rs` com as funções que o autor já escreveu — ver [`generate_com`].
+pub fn ui_source_com(doc: &DesignDocument, escritas: &HashSet<String>) -> String {
+    build_ui_source(doc, escritas)
+}
+
+fn build_ui_source(doc: &DesignDocument, escritas: &HashSet<String>) -> String {
     let mut out = String::new();
     out.push_str("// Gerado pelo Aether IDE a partir do design — não edite este arquivo.\n");
     out.push_str("// A lógica do app vive em src/handlers.rs.\n");
@@ -67,15 +82,19 @@ fn build_ui_source(doc: &DesignDocument) -> String {
         doc.name, doc.metadata.target_width as i64, doc.metadata.target_height as i64
     ));
     out.push_str("pub fn build() -> Widget {\n");
-    out.push_str(&build_body(doc, &prefix_map(doc)));
+    out.push_str(&build_body(doc, &prefix_map(doc), escritas));
     out.push_str("}\n");
     out
 }
 
 /// Corpo de `fn build()`: a árvore de widgets com retângulos, estilo e eventos.
-fn build_body(doc: &DesignDocument, prefixes: &std::collections::BTreeMap<u64, String>) -> String {
+fn build_body(
+    doc: &DesignDocument,
+    prefixes: &std::collections::BTreeMap<u64, String>,
+    escritas: &HashSet<String>,
+) -> String {
     let mut out = String::new();
-    write_widget(&doc.root, 1, doc, prefixes, false, &mut out);
+    write_widget(&doc.root, 1, doc, (prefixes, escritas), false, &mut out);
     out
 }
 
@@ -83,7 +102,7 @@ fn write_widget(
     node: &ComponentNode,
     depth: usize,
     doc: &DesignDocument,
-    prefixes: &std::collections::BTreeMap<u64, String>,
+    nomes: (&std::collections::BTreeMap<u64, String>, &HashSet<String>),
     item: bool,
     out: &mut String,
 ) {
@@ -137,11 +156,11 @@ fn write_widget(
             rust_string(&bind.campo)
         ));
     }
-    write_events(node, prefixes, &inner, out);
+    write_events(node, nomes, &inner, out);
     if !node.children.is_empty() {
         out.push_str(&format!("{inner}.children(vec![\n"));
         for child in &node.children {
-            write_widget(child, depth + 2, doc, prefixes, node.layout.flex, out);
+            write_widget(child, depth + 2, doc, nomes, node.layout.flex, out);
             out.truncate(out.len() - 1);
             out.push_str(",\n");
         }
@@ -356,9 +375,23 @@ fn color_expr(color: &aether_core::Color) -> String {
     }
 }
 
+/// O vínculo que o autor declarou e a geração executa. Como no Delphi, evento que ninguém
+/// atribuiu não chama nada — e não ganha função no `handlers.rs`.
+pub(crate) fn vinculo_que_roda<'a>(
+    node: &'a ComponentNode,
+    event: &str,
+) -> Option<&'a EventBinding> {
+    node.events.iter().find(|binding| {
+        binding.event_name == event
+            && (!matches!(binding.handler, EventHandler::SetProperty(..))
+                || binding.nav.is_some()
+                || binding.cursor.is_some())
+    })
+}
+
 fn write_events(
     node: &ComponentNode,
-    prefixes: &std::collections::BTreeMap<u64, String>,
+    (prefixes, escritas): (&std::collections::BTreeMap<u64, String>, &HashSet<String>),
     inner: &str,
     out: &mut String,
 ) {
@@ -370,13 +403,12 @@ fn write_events(
         if !RUNTIME_EVENTS.contains(event) {
             continue;
         }
-        let bound = node.events.iter().find(|binding| {
-            binding.event_name == *event
-                && (matches!(binding.handler, EventHandler::CallFunction(_))
-                    || binding.nav.is_some()
-                    || binding.cursor.is_some())
-        });
+        let bound = vinculo_que_roda(node, event);
         let handler = crate::acoes::nome_do_evento(node, event, &prefix).0;
+        // Sem vínculo, só a função já escrita com o nome do componente continua ligada.
+        if bound.is_none() && !escritas.contains(&handler) {
+            continue;
+        }
         let method = event_method(event);
         let goto = bound
             .and_then(|binding| binding.nav.as_ref())
@@ -510,7 +542,7 @@ fn collect_stubs(
         .unwrap_or_else(|| "widget".into());
     let mut names = Vec::new();
     for event in supported_events_for(&type_key(&node.component_type)) {
-        if !RUNTIME_EVENTS.contains(event) {
+        if !RUNTIME_EVENTS.contains(event) || vinculo_que_roda(node, event).is_none() {
             continue;
         }
         names.push(crate::acoes::nome_do_evento(node, event, &prefix).0);
@@ -673,7 +705,7 @@ fn cargo_toml(config: &CodegenConfig, com_conector: bool) -> String {
         String::new()
     };
     format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\naether-runtime = {{ path = \"{}\" }}\n{dados}\n# O handlers.rs é do autor e nasce incompleto: função ainda não usada não é defeito.\n[lints.rust]\ndead_code = \"allow\"\nunused_imports = \"allow\"\nunused_variables = \"allow\"\n\n# Tabela vazia declara raiz de workspace: sem isso o `cargo run` do projeto\n# gerado é absorvido pelo workspace em que a pasta foi salva.\n[workspace]\n",
         config.project_name, config.runtime_path
     )
 }
@@ -825,6 +857,16 @@ pub fn generate_project(
     screens: &[ProjectScreen<'_>],
     config: &CodegenConfig,
 ) -> Result<Vec<GeneratedFile>, String> {
+    generate_project_com(project, screens, config, &HashSet::new())
+}
+
+/// Como [`generate_project`], com as funções já escritas — ver [`generate_com`].
+pub fn generate_project_com(
+    project: &AppProject,
+    screens: &[ProjectScreen<'_>],
+    config: &CodegenConfig,
+    escritas: &HashSet<String>,
+) -> Result<Vec<GeneratedFile>, String> {
     project.validate().map_err(|error| error.to_string())?;
     if screens.is_empty() {
         return Err("o projeto não tem telas para gerar".into());
@@ -851,7 +893,7 @@ pub fn generate_project(
             "pub fn screen() -> (Widget, StyleContext) {\n    (build(), context())\n}\n\n",
         );
         corpo.push_str("fn build() -> Widget {\n");
-        corpo.push_str(&build_body(doc, prefixes));
+        corpo.push_str(&build_body(doc, prefixes, escritas));
         corpo.push_str("}\n\n");
         corpo.push_str(&theme_fn(doc));
         files.push(GeneratedFile {
@@ -1289,15 +1331,9 @@ mod tests {
         let mut project = AppProject::new("loja");
         project.add_screen("Cadastro");
         let mut primeira = DesignDocument::new("TelaPrincipal");
-        primeira
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        primeira.root.children.push(clicavel("Entrar"));
         let mut segunda = DesignDocument::new("Cadastro");
-        segunda
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        segunda.root.children.push(clicavel("Entrar"));
         let telas = [("TelaPrincipal", &primeira), ("Cadastro", &segunda)];
         let existing =
             "pub fn entrar_on_click(app: &mut App) {\n    app.message(\"meu código\");\n}\n";
@@ -1317,15 +1353,9 @@ mod tests {
         let mut project = AppProject::new("loja");
         project.add_screen("Cadastro");
         let mut primeira = DesignDocument::new("TelaPrincipal");
-        primeira
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        primeira.root.children.push(clicavel("Entrar"));
         let mut segunda = DesignDocument::new("Cadastro");
-        segunda
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        segunda.root.children.push(clicavel("Entrar"));
         let telas = [("TelaPrincipal", &primeira), ("Cadastro", &segunda)];
         let fonte = project_handlers_source(&telas);
         assert!(fonte.contains("pub fn entrar_on_click(app: &mut App)"));
@@ -1419,10 +1449,7 @@ mod tests {
         });
         primeira.root.children.push(botao);
         let mut segunda = DesignDocument::new("Cadastro");
-        segunda
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Button).with_name("Entrar"));
+        segunda.root.children.push(clicavel("Entrar"));
         let files = generate_project(
             &project,
             &[("TelaPrincipal", &primeira), ("Cadastro", &segunda)],
@@ -2210,7 +2237,53 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             .set("text", PropertyValue::String("oi".into()));
         doc.root.children.push(button);
         doc.root.children.push(edit);
+        programar_tudo(&mut doc);
         doc
+    }
+
+    /// Como se o autor tivesse criado a função de cada evento ainda sem vínculo.
+    fn programar_tudo(doc: &mut DesignDocument) {
+        fn atribuir(node: &mut ComponentNode, nomes: &[crate::acoes::EventoNominado]) {
+            for nome in nomes.iter().filter(|nome| nome.id == node.id) {
+                if !node.events.iter().any(|b| b.event_name == nome.evento) {
+                    node.events.push(EventBinding::new(
+                        node.id,
+                        &nome.evento,
+                        EventHandler::CallFunction(nome.funcao.clone()),
+                    ));
+                }
+            }
+            for child in &mut node.children {
+                atribuir(child, nomes);
+            }
+        }
+        let nomes = crate::acoes::eventos_nominados(doc);
+        atribuir(&mut doc.root, &nomes);
+    }
+
+    /// Botão com o clique atribuído sem nome batizado: a geração usa o nome derivado.
+    fn clicavel(nome: &str) -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::Button).with_name(nome);
+        node.events.push(EventBinding::new(
+            node.id,
+            "onClick",
+            EventHandler::RustCode(String::new()),
+        ));
+        node
+    }
+
+    #[test]
+    fn evento_sem_atribuicao_nao_gera_funcao_nem_ligacao() {
+        let mut doc = DesignDocument::new("Tela");
+        doc.root
+            .children
+            .push(ComponentNode::new(ComponentType::Button).with_name("Salvar"));
+        assert!(!ui_source(&doc).contains("crate::handlers"));
+        assert!(!handlers_source(&doc).contains("pub fn"));
+        let escritas = std::iter::once("salvar_on_click".to_string()).collect();
+        assert!(
+            ui_source_com(&doc, &escritas).contains(".on_click(crate::handlers::salvar_on_click)")
+        );
     }
 
     #[test]
@@ -2337,6 +2410,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let b = ComponentNode::new(ComponentType::Button).with_name("Botão");
         doc.root.children.push(a);
         doc.root.children.push(b);
+        programar_tudo(&mut doc);
         let stubs = handler_stubs(&doc);
         let names: Vec<&str> = stubs
             .iter()
@@ -2353,6 +2427,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         view.layout.width = Dimension::Px(200.0);
         view.layout.height = Dimension::Px(120.0);
         doc.root.children.push(view);
+        programar_tudo(&mut doc);
         let ui = ui_source(&doc);
         assert!(ui.contains(".on_scroll(crate::handlers::painel_on_scroll)"));
         let stubs = handler_stubs(&doc);
@@ -2535,8 +2610,16 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
     fn merge_handlers_preserves_user_code_and_avoids_duplicates() {
         let doc = sample_doc();
         let initial = handlers_rs(&handler_stubs(&doc), &BTreeMap::new());
+        // O stub nasce com o corpo vazio e conta como não escrito.
+        let vazio = "pub fn botao_1_on_click(app: &mut App) {\n    \n}";
+        assert!(initial.contains(vazio), "{initial}");
+        assert!(
+            crate::acoes::funcoes_do_arquivo(&initial)
+                .iter()
+                .all(|f| f.stub)
+        );
         let user_edited = initial.replace(
-            "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"botao_1_on_click\");\n}",
+            vazio,
             "pub fn botao_1_on_click(app: &mut App) {\n    app.message(\"olá, usuário!\");\n}",
         );
         let merged = merge_handlers(&user_edited, &doc);
@@ -2544,6 +2627,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let mut grown = sample_doc();
         let check = ComponentNode::new(ComponentType::CheckBox).with_name("Aceite_9");
         grown.root.children.push(check);
+        programar_tudo(&mut grown);
         let merged = merge_handlers(&user_edited, &grown);
         assert!(merged.contains("olá, usuário!"));
         assert!(merged.contains("pub fn aceite_9_on_change(app: &mut App) {"));

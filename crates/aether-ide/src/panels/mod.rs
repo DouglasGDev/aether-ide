@@ -10,6 +10,8 @@ pub(crate) mod code;
 pub(crate) mod data;
 pub(crate) mod dialogs;
 pub(crate) mod navigation;
+pub(crate) mod realce;
+pub(crate) mod saida;
 pub(crate) mod screens;
 pub(crate) mod structure;
 pub(crate) mod styles;

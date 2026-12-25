@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 mod panels;
 
 use panels::acoes::{CriandoAcao, FiltroAcao};
+use panels::saida::Fase;
 
 #[derive(Clone, Copy)]
 enum FileAction {
@@ -325,6 +326,10 @@ struct AetherIde {
     /// A linha exata do `handlers.rs` pedida por um clique no eco da busca. Manda em `jump_fn`:
     /// quem sabe a linha não precisa procurar o nome.
     jump_linha: Option<usize>,
+    /// Onde o cursor do editor de código estava por último, em caracteres.
+    cursor_codigo: Option<usize>,
+    /// Cursor que o editor deve assumir no próximo quadro (depois de inserir um trecho).
+    cursor_pendente: Option<usize>,
     message: String,
     options: IdeOptions,
     options_window: bool,
@@ -351,7 +356,25 @@ struct AetherIde {
     acoes_renomeando: Option<String>,
     /// O `cargo run` do app gerado, enquanto a janela do console estiver viva.
     run_child: Option<std::process::Child>,
+    /// O que o `cargo run` disse, no painel de baixo.
+    saida: panels::saida::Saida,
+    /// A versão do `handlers.rs` em disco que o buffer conhece.
+    handlers_disco: Option<(PathBuf, Option<std::time::SystemTime>)>,
+    /// O gesto que espera o projeto ganhar um lugar no disco.
+    depois_de_salvar: Option<Depois>,
+    confirm_sair: bool,
+    /// O autor já respondeu sobre as alterações: o próximo pedido de fechar passa.
+    sair_liberado: bool,
+    /// O contexto da janela, para as threads de saída acordarem o laço.
+    ctx: egui::Context,
     quadro: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Depois {
+    Rodar,
+    Gerar,
+    Sair,
 }
 
 /// Camada do documento que um editor de estilo está tocando.
@@ -434,6 +457,8 @@ impl Default for AetherIde {
             handlers_dirty: false,
             jump_fn: None,
             jump_linha: None,
+            cursor_codigo: None,
+            cursor_pendente: None,
             message: "Designer de telas · layout absoluto · preview de design".into(),
             options: load_options(),
             options_window: false,
@@ -454,6 +479,12 @@ impl Default for AetherIde {
             acoes_criando: None,
             acoes_renomeando: None,
             run_child: None,
+            saida: Default::default(),
+            handlers_disco: None,
+            depois_de_salvar: None,
+            confirm_sair: false,
+            sair_liberado: false,
+            ctx: egui::Context::default(),
             quadro: 0,
         }
     }
@@ -850,7 +881,35 @@ impl AetherIde {
     }
 
     fn new_document(&mut self) {
+        if self.run_child.is_some() {
+            self.stop_project();
+        }
+        let ctx = self.ctx.clone();
         *self = Self::default();
+        self.ctx = ctx;
+    }
+
+    /// O projeto ainda não tem lugar no disco: gerar agora escreveria na pasta de onde
+    /// o IDE foi aberto, que o autor nem sabe qual é.
+    fn sem_lugar(&self) -> bool {
+        self.jamais_salvo && self.project_path.is_empty() && self.file_path == "tela.aether"
+    }
+
+    /// Há algo que se perderia ao fechar? Telas, abertas ou guardadas, e o código.
+    fn pendente(&self) -> bool {
+        self.is_dirty()
+            || self.handlers_dirty
+            || self
+                .stored
+                .iter()
+                .any(|(nome, tela)| tela.handlers_dirty || self.screen_is_dirty(nome))
+    }
+
+    /// Guarda o gesto e pede o lugar do projeto.
+    fn salvar_antes(&mut self, depois: Depois) {
+        self.depois_de_salvar = Some(depois);
+        self.request_file(FileAction::Save);
+        self.message = "Escolha onde salvar o projeto — em seguida o IDE continua.".into();
     }
 
     fn request_new(&mut self) {
@@ -863,9 +922,14 @@ impl AetherIde {
     }
 
     fn request_file(&mut self, action: FileAction) {
+        let path = if self.sem_lugar() {
+            caminho_sugerido()
+        } else {
+            self.file_path.clone()
+        };
         self.file_dialog = Some(FileDialog {
             action,
-            path: self.file_path.clone(),
+            path,
             overwrite: false,
         });
     }
@@ -876,6 +940,7 @@ impl AetherIde {
         };
         let mut keep = true;
         let mut open = true;
+        let mut agir = false;
         let title = match dialog.action {
             FileAction::Open => "Abrir projeto",
             FileAction::Save => "Salvar projeto",
@@ -884,6 +949,7 @@ impl AetherIde {
             .id(egui::Id::new("file_dialog"))
             .collapsible(false)
             .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
                 panel::section(
@@ -891,13 +957,23 @@ impl AetherIde {
                     "arquivo",
                     Some("use .aetherproj para o projeto inteiro, .aether para uma tela"),
                 );
-                if ui
-                    .add(egui::TextEdit::singleline(&mut dialog.path).desired_width(440.0))
-                    .changed()
-                {
-                    dialog.overwrite = false;
-                }
-                if matches!(dialog.action, FileAction::Open) && self.is_dirty() {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut dialog.path).desired_width(440.0))
+                        .changed()
+                    {
+                        dialog.overwrite = false;
+                    }
+                    if ui.button("Procurar…").clicked()
+                        && let Some(escolhido) = procurar(dialog.action, &dialog.path)
+                    {
+                        dialog.path = escolhido;
+                        // A janela do sistema já perguntou antes de substituir.
+                        dialog.overwrite = true;
+                        agir = true;
+                    }
+                });
+                if matches!(dialog.action, FileAction::Open) && self.pendente() {
                     ui.colored_label(
                         egui::Color32::DARK_RED,
                         "Abrir substituirá as alterações não salvas.",
@@ -916,49 +992,75 @@ impl AetherIde {
                         title
                     };
                     if ui.button(label).clicked() {
-                        if dialog.path.trim().is_empty() {
-                            self.message = "Informe um caminho de arquivo.".into();
-                            return;
-                        }
-                        match dialog.action {
-                            FileAction::Save => {
-                                if Path::new(&dialog.path).exists() && !dialog.overwrite {
-                                    dialog.overwrite = true;
-                                    return;
-                                }
-                                self.set_save_target(&dialog.path);
-                                match self.save_project() {
-                                    Ok(gravadas) => {
-                                        self.message = if self.project_path.is_empty() {
-                                            format!("Tela salva: {}", self.file_path)
-                                        } else {
-                                            format!(
-                                                "{gravadas} telas salvas em {} + manifesto",
-                                                self.project_folder().display()
-                                            )
-                                        };
-                                        keep = false;
-                                    }
-                                    Err(error) => {
-                                        self.message = format!("Não foi possível salvar: {error}")
-                                    }
-                                }
-                            }
-                            FileAction::Open => {
-                                if self.open_any(&dialog.path) {
-                                    keep = false;
-                                }
-                            }
-                        }
+                        agir = true;
                     }
                     if ui.button("Cancelar").clicked() {
                         keep = false;
                     }
                 });
             });
+        if agir && keep {
+            keep = !self.concluir_dialogo(&mut dialog);
+        }
         if keep && open {
             self.file_dialog = Some(dialog);
+        } else if !agir {
+            // Cancelado: o gesto que esperava o arquivo morre junto.
+            self.depois_de_salvar = None;
         }
+    }
+
+    /// Abre ou grava no caminho do diálogo. `true` quando o diálogo pode fechar.
+    fn concluir_dialogo(&mut self, dialog: &mut FileDialog) -> bool {
+        if dialog.path.trim().is_empty() {
+            self.message = "Informe um caminho de arquivo.".into();
+            return false;
+        }
+        match dialog.action {
+            FileAction::Open => self.open_any(&dialog.path),
+            FileAction::Save => {
+                if Path::new(&dialog.path).exists() && !dialog.overwrite {
+                    dialog.overwrite = true;
+                    return false;
+                }
+                if let Some(pasta) = Path::new(&dialog.path).parent()
+                    && !pasta.as_os_str().is_empty()
+                    && let Err(error) = std::fs::create_dir_all(pasta)
+                {
+                    self.message = format!("Não foi possível criar a pasta: {error}");
+                    return false;
+                }
+                self.set_save_target(&dialog.path);
+                match self.save_project() {
+                    Ok(gravadas) => {
+                        self.message = if self.project_path.is_empty() {
+                            format!("Tela salva: {}", self.file_path)
+                        } else {
+                            format!(
+                                "{gravadas} telas salvas em {} + manifesto",
+                                self.project_folder().display()
+                            )
+                        };
+                        match self.depois_de_salvar.take() {
+                            Some(Depois::Rodar) => self.run_project(),
+                            Some(Depois::Gerar) => self.generate_project(),
+                            Some(Depois::Sair) => self.fechar_janela(),
+                            None => {}
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        self.message = format!("Não foi possível salvar: {error}");
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn fechar_janela(&mut self) {
+        self.sair_liberado = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Para onde o "Salvar projeto…" aponta: um `.aetherproj` adota o manifesto e
@@ -1476,6 +1578,9 @@ impl AetherIde {
             std::fs::write(&self.project_path, manifesto).map_err(|error| error.to_string())?;
         }
         self.jamais_salvo = false;
+        if self.handlers_dirty {
+            self.gravar_handlers()?;
+        }
         Ok(gravadas)
     }
 
@@ -1525,18 +1630,60 @@ impl AetherIde {
 
     /// O app gerado pode ser fechado pelo usuário; aqui o IDE percebe e libera o "Parar".
     fn poll_run(&mut self) {
-        let vivo = self
-            .run_child
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if !vivo && self.run_child.is_some() {
-            self.run_child = None;
+        let antes = self.saida.fase;
+        let escrevendo = self.saida.drenar();
+        if antes == Fase::Compilando && self.saida.fase == Fase::Rodando {
+            self.message = "App rodando — Ctrl+F5 para parar.".into();
+        }
+        let Some(child) = self.run_child.as_mut() else {
+            return;
+        };
+        let status = match child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => Some(status),
+            Err(_) => None,
+        };
+        // Espera os canos esvaziarem: a última linha costuma ser a que explica a falha.
+        if escrevendo {
+            self.ctx.request_repaint();
+            return;
+        }
+        self.run_child = None;
+        if status.is_some_and(|s| s.success()) {
+            self.saida.fase = Fase::Encerrado;
             self.message = "App encerrado — F5 roda de novo.".into();
+            return;
+        }
+        let compilando = self.saida.fase == Fase::Compilando;
+        self.saida.fase = Fase::Falhou;
+        self.saida.visivel = true;
+        self.message = "O app encerrou com erro — veja a Saída.".into();
+        if !compilando {
+            return;
+        }
+        self.message = "O app não compilou — veja os erros na Saída.".into();
+        // Como no Delphi: o editor já abre na linha do primeiro erro do seu código.
+        let no_codigo = self
+            .saida
+            .diagnosticos()
+            .into_iter()
+            .find(|erro| erro.arquivo.replace('\\', "/").ends_with("src/handlers.rs"));
+        if let Some(erro) = no_codigo {
+            self.ir_ao_erro(&erro.arquivo, erro.linha);
+            self.message = format!("Não compilou, linha {}: {}", erro.linha, erro.mensagem);
         }
     }
 
-    /// Gera o projeto e abre o app no runtime nativo (F5).
+    /// Gera o projeto, compila e abre o app no runtime nativo (F5). A saída fica no IDE.
     fn run_project(&mut self) {
+        if self.sem_lugar() {
+            self.salvar_antes(Depois::Rodar);
+            return;
+        }
+        // O app aberto prende o executável: fecha antes de compilar o novo.
+        if self.run_child.is_some() {
+            self.stop_project();
+        }
         self.generate_project();
         if self.message.starts_with("Não foi possível gerar") {
             return;
@@ -1549,16 +1696,26 @@ impl AetherIde {
             );
             return;
         }
-        if self.run_child.is_some() {
-            self.stop_project();
+        let mut comando = run_command(&dir);
+        comando
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env("CARGO_TERM_COLOR", "never");
+        // Um target só para todos os apps: o runtime compila uma vez, não uma por projeto.
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            comando.env("CARGO_TARGET_DIR", target_dos_apps());
         }
-        match run_command(&dir).spawn() {
-            Ok(child) => {
+        match comando.spawn() {
+            Ok(mut child) => {
+                self.saida.acompanhar(&mut child, self.ctx.clone());
                 self.run_child = Some(child);
-                self.message = format!("Rodando {} — Ctrl+F5 para parar.", dir.display());
+                self.message = format!("Compilando {} — Ctrl+F5 para parar.", dir.display());
             }
             Err(error) => {
-                self.message = format!("Não foi possível abrir o console do cargo run: {error}");
+                self.message = format!(
+                    "Não foi possível rodar o cargo: {error}. O Rust está instalado (rustup.rs)?"
+                );
             }
         }
     }
@@ -1582,13 +1739,23 @@ impl AetherIde {
         }
         let _ = child.wait();
         self.run_child = None;
+        self.saida.fase = Fase::Encerrado;
         self.message = format!("Parado (pid {pid}).");
     }
 
     fn generate_project(&mut self) {
+        if self.sem_lugar() {
+            self.salvar_antes(Depois::Gerar);
+            return;
+        }
         self.flush_inspector();
         self.flush_style_gesture();
-        let override_handlers = self.handlers_buffer.clone();
+        // Só o que o autor digitou aqui manda no disco: um buffer apenas lido está velho
+        // se outro editor mexeu no arquivo.
+        let override_handlers = self
+            .handlers_dirty
+            .then(|| self.handlers_buffer.clone())
+            .flatten();
         let dir = self.app_dir();
         let docs = self.project_docs();
         let telas: Vec<aether_codegen::ProjectScreen<'_>> = docs
@@ -1627,10 +1794,13 @@ impl AetherIde {
                     self.data_window = true;
                     self.data_refresh = 0;
                 }
-                if let Some(handlers) = merged_handlers {
-                    self.handlers_buffer = Some(handlers);
-                    self.handlers_dirty = false;
+                match merged_handlers {
+                    Some(handlers) => self.handlers_buffer = Some(handlers),
+                    // Arquivo recém-criado: o editor relê o que acabou de nascer.
+                    None => self.handlers_buffer = None,
                 }
+                self.handlers_dirty = false;
+                self.marcar_disco();
             }
             Err(error) => self.message = format!("Não foi possível gerar o projeto: {error}"),
         }
@@ -1657,30 +1827,52 @@ impl AetherIde {
             Ok(text) => text,
             Err(_) => self.project_handlers_source(),
         });
+        self.marcar_disco();
     }
 
     /// Delphi-like: abre `handlers.rs` na função do evento, criando o vínculo
     /// explícito quando o componente ainda não tem handler para o evento.
     fn open_handler_for(&mut self, id: ComponentId, event: &str) {
-        let Some(name) = aether_codegen::handler_for_event(&self.doc, id, event) else {
+        let Some(mut name) = aether_codegen::handler_for_event(&self.doc, id, event) else {
             self.message = "Este evento ainda não é disparado pelo runtime desktop.".into();
             return;
         };
+        let atribuido = self
+            .doc
+            .root
+            .find(id)
+            .is_some_and(|node| node.events.iter().any(|b| b.event_name == event));
+        // Num projeto, o `Entrar` de cada tela tem a sua função, como em cada form.
+        if !atribuido && let Some(do_projeto) = self.nome_do_evento_no_projeto(id, event) {
+            name = do_projeto;
+        }
         self.bind_event(id, event, &name);
         self.code_tab = CodeTab::Handlers;
         self.load_handlers();
         if let Some(buffer) = self.handlers_buffer.take() {
             let needle = format!("fn {name}(");
-            let merged = if buffer.contains(&needle) {
-                buffer
+            if buffer.contains(&needle) {
+                self.handlers_buffer = Some(buffer);
             } else {
-                aether_codegen::merge_handlers(&buffer, &self.doc)
-            };
-            self.handlers_buffer = Some(merged);
+                self.handlers_buffer = Some(self.merge_handlers_buffer(&buffer));
+                self.handlers_dirty = true;
+            }
         }
         self.jump_fn = Some(name);
         self.jump_linha = None;
         self.code_window = true;
+    }
+
+    fn nome_do_evento_no_projeto(&self, id: ComponentId, event: &str) -> Option<String> {
+        if !self.shared_project() {
+            return None;
+        }
+        let docs = self.project_docs();
+        let telas: Vec<aether_codegen::ProjectScreen<'_>> = docs
+            .iter()
+            .map(|(nome, doc)| (nome.as_str(), doc))
+            .collect();
+        aether_codegen::nome_no_projeto(&telas, &self.screen_active, id, event)
     }
 
     fn open_default_handler(&mut self, id: ComponentId) {
@@ -1717,25 +1909,33 @@ impl AetherIde {
     }
 
     fn save_handlers(&mut self) {
-        let Some(buffer) = self.handlers_buffer.clone() else {
-            return;
-        };
-        let dir = self.app_dir();
-        if !dir.join("src").exists() {
-            self.message = "Gere o projeto antes (Ctrl+G) para salvar handlers.rs.".into();
+        if self.sem_lugar() {
+            self.request_file(FileAction::Save);
             return;
         }
-        let merged = self.merge_handlers_buffer(&buffer);
-        match std::fs::write(dir.join("src").join("handlers.rs"), &merged) {
+        match self.gravar_handlers() {
             Ok(()) => {
-                self.handlers_buffer = Some(merged);
-                self.handlers_dirty = false;
-                self.message = format!("handlers.rs salvo em {}", dir.display());
+                self.message = format!("handlers.rs salvo em {}", self.app_dir().display());
             }
             Err(error) => {
                 self.message = format!("Não foi possível salvar handlers.rs: {error}");
             }
         }
+    }
+
+    /// Escreve o buffer no projeto do app, criando a pasta se ainda não foi gerado.
+    fn gravar_handlers(&mut self) -> Result<(), String> {
+        let Some(buffer) = self.handlers_buffer.clone() else {
+            return Ok(());
+        };
+        let src = self.app_dir().join("src");
+        std::fs::create_dir_all(&src).map_err(|error| error.to_string())?;
+        let merged = self.merge_handlers_buffer(&buffer);
+        std::fs::write(src.join("handlers.rs"), &merged).map_err(|error| error.to_string())?;
+        self.handlers_buffer = Some(merged);
+        self.handlers_dirty = false;
+        self.marcar_disco();
+        Ok(())
     }
 
     /// Undo/redo passam pelo mesmo candado: um gesto de tema em aberto vira passo
@@ -1814,10 +2014,60 @@ fn run_command(dir: &Path) -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd.creation_flags(CREATE_NEW_CONSOLE);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+fn target_dos_apps() -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    dir.pop();
+    dir.pop();
+    dir.join("target").join("apps")
+}
+
+/// Onde um projeto novo nasce quando o autor só aperta "Salvar": uma pasta própria,
+/// para as telas, o manifesto e o app gerado ficarem juntos.
+fn caminho_sugerido() -> String {
+    let casa = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let base = casa.join("Documents").join("Aether");
+    let nome = (1..)
+        .map(|i| {
+            if i == 1 {
+                "meu_app".to_string()
+            } else {
+                format!("meu_app_{i}")
+            }
+        })
+        .find(|nome| !base.join(nome).exists())
+        .unwrap_or_else(|| "meu_app".into());
+    base.join(&nome)
+        .join(format!("{nome}.aetherproj"))
+        .display()
+        .to_string()
+}
+
+/// A janela de arquivos do sistema.
+fn procurar(acao: FileAction, atual: &str) -> Option<String> {
+    let mut janela = rfd::FileDialog::new().add_filter("Projeto Aether", &["aetherproj", "aether"]);
+    let atual = Path::new(atual);
+    if let Some(pasta) = atual.parent().filter(|p| p.is_dir()) {
+        janela = janela.set_directory(pasta);
+    }
+    let escolhido = match acao {
+        FileAction::Open => janela.pick_file(),
+        FileAction::Save => {
+            if let Some(nome) = atual.file_name() {
+                janela = janela.set_file_name(nome.to_string_lossy());
+            }
+            janela.save_file()
+        }
+    };
+    escolhido.map(|p| p.display().to_string())
 }
 
 fn project_dir(file_path: &str) -> PathBuf {
@@ -1855,7 +2105,8 @@ fn write_project(
         project_name: aether_codegen::snake_case(&doc.name),
         runtime_path: runtime_path(),
     };
-    let files = aether_codegen::generate(doc, &config)?;
+    let base = base_dos_handlers(dir, handlers_override)?;
+    let files = aether_codegen::generate_com(doc, &config, &escritas_em(&base))?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let mut handlers_merged = false;
     let mut handlers_out: Option<String> = None;
@@ -1865,17 +2116,10 @@ fn write_project(
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let content = if file.path == "src/handlers.rs" {
-            let base = match handlers_override {
-                Some(text) => Some(text.to_string()),
-                None if path.exists() => {
-                    Some(std::fs::read_to_string(&path).map_err(|error| error.to_string())?)
-                }
-                None => None,
-            };
-            match base {
+            match &base {
                 Some(existing) => {
-                    let merged = aether_codegen::merge_handlers(&existing, doc);
-                    handlers_merged = merged != existing;
+                    let merged = aether_codegen::merge_handlers(existing, doc);
+                    handlers_merged = merged != *existing;
                     handlers_out = Some(merged.clone());
                     merged
                 }
@@ -1899,6 +2143,26 @@ fn write_project(
         ),
         handlers_out,
     ))
+}
+
+/// De onde a mesclagem parte: o buffer do editor quando há um, senão o arquivo no disco.
+fn base_dos_handlers(dir: &Path, do_editor: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(texto) = do_editor {
+        return Ok(Some(texto.to_string()));
+    }
+    let path = dir.join("src").join("handlers.rs");
+    if !path.exists() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+fn escritas_em(base: &Option<String>) -> std::collections::HashSet<String> {
+    base.as_deref()
+        .map(aether_codegen::funcoes_escritas)
+        .unwrap_or_default()
 }
 
 /// Pasta do app gerado a partir do nome do projeto e da pasta onde ele mora.
@@ -1926,7 +2190,9 @@ fn write_project_app(
         project_name: aether_codegen::snake_case(&project.name),
         runtime_path: runtime_path(),
     };
-    let files = aether_codegen::generate_project(project, screens, &config)?;
+    let base = base_dos_handlers(dir, handlers_override)?;
+    let files =
+        aether_codegen::generate_project_com(project, screens, &config, &escritas_em(&base))?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let mut handlers_merged = false;
     let mut handlers_out: Option<String> = None;
@@ -1936,17 +2202,10 @@ fn write_project_app(
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let content = if file.path == "src/handlers.rs" {
-            let base = match handlers_override {
-                Some(text) => Some(text.to_string()),
-                None if path.exists() => {
-                    Some(std::fs::read_to_string(&path).map_err(|error| error.to_string())?)
-                }
-                None => None,
-            };
-            match base {
+            match &base {
                 Some(existing) => {
-                    let merged = aether_codegen::merge_handlers_project(&existing, screens);
-                    handlers_merged = merged != existing;
+                    let merged = aether_codegen::merge_handlers_project(existing, screens);
+                    handlers_merged = merged != *existing;
                     handlers_out = Some(merged.clone());
                     merged
                 }
@@ -2025,6 +2284,11 @@ fn generate_manifesto(path: &str) -> Cli {
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quadro += 1;
+        self.ctx = ctx.clone();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.sair_liberado && self.pendente() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_sair = true;
+        }
         self.poll_run();
         self.poll_fontes();
         self.regar_vencidas();
@@ -2037,6 +2301,7 @@ impl eframe::App for AetherIde {
         self.draw_menu_bar(ctx, panel_frame);
         self.draw_toolbar(ctx, panel_frame);
         self.draw_status_bar(ctx);
+        self.draw_output(ctx);
         self.draw_toolbox(ctx);
         self.draw_inspector(ctx);
         self.draw_central(ctx);
@@ -2055,8 +2320,8 @@ impl eframe::App for AetherIde {
         self.show_acoes_window(ctx);
         self.show_data_window(ctx);
         self.show_validar_window(ctx);
-        self.draw_code_window(ctx);
         self.draw_confirm_new(ctx);
+        self.draw_confirm_sair(ctx);
         self.draw_confirm_gravar(ctx);
         self.draw_confirm_escrita(ctx);
         self.draw_options(ctx);
@@ -2661,8 +2926,12 @@ mod tests {
             .spawn()
             .expect("processo de teste");
         app.run_child = Some(filho);
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        app.poll_run();
+        // O `cmd` leva de 100 ms a quase 1 s para subir numa máquina ocupada.
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.run_child.is_some() && std::time::Instant::now() < limite {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            app.poll_run();
+        }
         assert!(app.run_child.is_none());
         assert!(app.message.contains("App encerrado"), "msg {}", app.message);
     }
@@ -2974,11 +3243,7 @@ mod tests {
             "pub fn minha_ajuda() {}\n\npub fn entrar_on_click(app: &mut App) {",
         );
         std::fs::write(dir.join("src/handlers.rs"), &editado).unwrap();
-        docs[0]
-            .1
-            .root
-            .children
-            .push(ComponentNode::new(ComponentType::Switch).with_name("Alertas"));
+        docs[0].1.root.children.push(interruptor_atribuido());
         let novas: Vec<(&str, &DesignDocument)> = docs
             .iter()
             .map(|(nome, doc)| (nome.as_str(), doc))
@@ -3135,6 +3400,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn interruptor_atribuido() -> ComponentNode {
+        let mut node = ComponentNode::new(ComponentType::Switch).with_name("Alertas");
+        node.events.push(EventBinding::new(
+            node.id,
+            "onChange",
+            EventHandler::CallFunction("alertas_on_change".into()),
+        ));
+        node
+    }
+
     #[test]
     fn write_project_generates_files_and_preserves_user_handlers() {
         let mut doc = DesignDocument::new("Tela Teste");
@@ -3160,17 +3435,18 @@ mod tests {
         let main = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
         assert!(main.contains("mod theme;"));
         let handlers = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
-        assert!(handlers.contains("pub fn container_on_click(app: &mut App)"));
+        assert!(
+            !handlers.contains("container_on_click"),
+            "evento sem atribuição não ganha função"
+        );
         assert!(handlers.contains("pub fn custom_click(app: &mut App)"));
         assert!(!handlers.contains("pub fn botao_1_on_click("));
         let user_code = handlers.replace(
-            "pub fn container_on_click(app: &mut App) {",
-            "pub fn minha_ajuda() {}\n\npub fn container_on_click(app: &mut App) {",
+            "pub fn custom_click(app: &mut App) {",
+            "pub fn minha_ajuda() {}\n\npub fn custom_click(app: &mut App) {",
         );
         std::fs::write(dir.join("src/handlers.rs"), &user_code).unwrap();
-        doc.root
-            .children
-            .push(ComponentNode::new(ComponentType::Switch).with_name("Alertas"));
+        doc.root.children.push(interruptor_atribuido());
         let (message, merged_out) = write_project(&doc, &dir, None).unwrap();
         assert!(message.contains("handlers.rs mesclado"));
         let merged = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
@@ -3182,7 +3458,8 @@ mod tests {
 
     #[test]
     fn write_project_prefers_editor_buffer_over_disk() {
-        let doc = DesignDocument::new("Tela Buffer");
+        let mut doc = DesignDocument::new("Tela Buffer");
+        doc.root.children.push(interruptor_atribuido());
         let dir = std::env::temp_dir().join(format!("aether-ide-buf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         write_project(&doc, &dir, None).unwrap();
@@ -3195,7 +3472,7 @@ mod tests {
         let (_, merged_out) = write_project(&doc, &dir, Some(&buffer)).unwrap();
         let on_disk = std::fs::read_to_string(dir.join("src/handlers.rs")).unwrap();
         assert!(on_disk.contains("pub fn do_buffer(app: &mut App)"));
-        assert!(on_disk.contains("pub fn container_on_click(app: &mut App)"));
+        assert!(on_disk.contains("pub fn alertas_on_change(app: &mut App)"));
         assert!(!on_disk.contains("pub fn do_disco("));
         assert_eq!(merged_out.as_deref(), Some(on_disk.as_str()));
         std::fs::remove_dir_all(&dir).unwrap();

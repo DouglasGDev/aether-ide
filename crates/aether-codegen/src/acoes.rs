@@ -22,7 +22,7 @@ use aether_core::{
 
 use crate::generator::{
     ProjectScreen, display_name, handler_name, prefix_map_with, project_names, snake_case,
-    type_key, unique_snake,
+    type_key, unique_snake, vinculo_que_roda,
 };
 
 /// Uma ação declarada no desenho: quem dispara, que função chama e o que mais o evento faz
@@ -223,7 +223,7 @@ pub struct Funcao {
     pub linha: usize,
     /// Linha da chave que fecha o corpo; `linha..=fim` é o domínio do corpo no arquivo.
     pub fim: usize,
-    /// Corpo que ainda é só o placeholder do IDE (`app.message("nome")`).
+    /// Corpo que o autor ainda não escreveu (vazio, ou o molde antigo do IDE).
     pub stub: bool,
     /// A declaração é `pub` — sem isto o `ui.rs` gerado não alcança a função.
     pub publica: bool,
@@ -376,7 +376,7 @@ pub fn funcoes_do_arquivo(fonte: &str) -> Vec<Funcao> {
         .map(|(nome, linha, fim, corpo, publica, metodo)| {
             let prosa = prosa_do_corpo(&corpo, &nome, &nomes);
             Funcao {
-                stub: corpo_e_placeholder(&corpo),
+                stub: corpo_e_placeholder(&corpo, &nome),
                 nome,
                 linha,
                 fim,
@@ -660,15 +660,13 @@ fn saldo_de_chaves(linha: &str) -> (i32, Option<&str>) {
     (saldo, primeiro)
 }
 
-/// Placeholder do IDE: corpo vazio, ou só `app.message(…)` e comentários.
-fn corpo_e_placeholder(corpo: &str) -> bool {
+/// Placeholder do IDE: corpo vazio ou só comentários — ou o aviso com o próprio nome que as
+/// versões anteriores geravam. Um `app.message("Salvo!")` já é código do autor.
+fn corpo_e_placeholder(corpo: &str, nome: &str) -> bool {
+    let molde = format!("app.message(\"{nome}\");");
     for linha in corpo.lines() {
         let limpa = linha.trim();
-        if limpa.is_empty()
-            || limpa.starts_with("//")
-            || limpa.starts_with("app.message(")
-            || limpa == "}"
-        {
+        if limpa.is_empty() || limpa.starts_with("//") || limpa == molde || limpa == "}" {
             continue;
         }
         return false;
@@ -814,7 +812,45 @@ fn cruzar(acoes: Vec<Acao>, fonte: &str) -> Indice {
 /// caminho. Devolve `(componente, evento, função)` na ordem da árvore; o IDE aplica como
 /// `CallFunction` e a lista vira estável a partir daí.
 pub fn congelar_nomes(doc: &DesignDocument, fonte: &str) -> Vec<(ComponentId, String, String)> {
-    congelar(acoes(doc), fonte)
+    let mut out = congelar(acoes(doc), fonte);
+    let prefixes = prefix_map_with(doc, &mut HashSet::new());
+    ligadas_pelo_nome(&doc.root, &prefixes, &funcoes_escritas(fonte), &mut out);
+    out
+}
+
+/// Os nomes das funções que o autor já escreveu — é o que continua ligado sem vínculo.
+pub fn funcoes_escritas(fonte: &str) -> HashSet<String> {
+    funcoes_do_arquivo(fonte)
+        .into_iter()
+        .filter(|f| f.alcanca() && !f.stub)
+        .map(|f| f.nome)
+        .collect()
+}
+
+/// Eventos sem vínculo que a geração liga só porque existe uma função escrita com o nome do
+/// componente.
+fn ligadas_pelo_nome(
+    node: &ComponentNode,
+    prefixes: &BTreeMap<u64, String>,
+    escritas: &HashSet<String>,
+    out: &mut Vec<(ComponentId, String, String)>,
+) {
+    let prefix = prefixes
+        .get(&node.id.0)
+        .cloned()
+        .unwrap_or_else(|| "widget".into());
+    for event in supported_events_for(&type_key(&node.component_type)) {
+        if !RUNTIME_EVENTS.contains(event) || vinculo_que_roda(node, event).is_some() {
+            continue;
+        }
+        let nome = handler_name(&prefix, event);
+        if escritas.contains(&nome) {
+            out.push((node.id, event.to_string(), nome));
+        }
+    }
+    for child in &node.children {
+        ligadas_pelo_nome(child, prefixes, escritas, out);
+    }
 }
 
 /// As mesmas contas de [`congelar_nomes`] para um app multi-tela, com o nome que a geração
@@ -823,7 +859,30 @@ pub fn congelar_nomes_do_projeto(
     screens: &[ProjectScreen<'_>],
     fonte: &str,
 ) -> Vec<(ComponentId, String, String)> {
-    congelar(acoes_do_projeto(screens), fonte)
+    let mut out = congelar(acoes_do_projeto(screens), fonte);
+    let escritas = funcoes_escritas(fonte);
+    for ((_, doc), (_, prefixes)) in screens.iter().zip(project_names(screens)) {
+        ligadas_pelo_nome(&doc.root, &prefixes, &escritas, &mut out);
+    }
+    out
+}
+
+/// O nome que a função de um evento ganha no projeto inteiro — duas telas com um botão
+/// "Entrar" têm cada uma a sua, como cada form do Delphi.
+pub fn nome_no_projeto(
+    screens: &[ProjectScreen<'_>],
+    tela: &str,
+    id: ComponentId,
+    evento: &str,
+) -> Option<String> {
+    let (_, prefixes) = screens
+        .iter()
+        .zip(project_names(screens))
+        .find(|((nome, _), _)| *nome == tela)?
+        .1;
+    let (_, doc) = screens.iter().find(|(nome, _)| *nome == tela)?;
+    let node = doc.root.find(id)?;
+    Some(nome_do_evento(node, evento, prefixes.get(&id.0)?).0)
 }
 
 fn congelar(acoes: Vec<Acao>, fonte: &str) -> Vec<(ComponentId, String, String)> {
@@ -993,10 +1052,9 @@ pub fn funcao_nova(nome: &str, quem: &[String]) -> String {
     out
 }
 
-/// Mesma forma do stub da geração: `app.message("nome")` como corpo de origem.
+/// Mesma forma do stub da geração. Como no Delphi, o corpo nasce vazio, com o recuo pronto.
 pub fn stub_fn_de(nome: &str) -> String {
-    let escapado = nome.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("pub fn {nome}(app: &mut App) {{\n    app.message(\"{escapado}\");\n}}\n")
+    format!("pub fn {nome}(app: &mut App) {{\n    \n}}\n")
 }
 
 #[cfg(test)]
@@ -1097,7 +1155,7 @@ mod testes {
                 .iter()
                 .map(|f| (f.nome.as_str(), f.linha, f.stub))
                 .collect::<Vec<_>>(),
-            vec![("abra", 1, true), ("feche", 6, true)]
+            vec![("abra", 1, false), ("feche", 6, true)]
         );
     }
 
@@ -1229,7 +1287,7 @@ mod testes {
         let texto = funcao_nova("confirmar", &["Pedido · Salvar [onClick]".to_string()]);
         assert_eq!(
             texto,
-            "\n/// chamado por: Pedido · Salvar [onClick]\npub fn confirmar(app: &mut App) {\n    app.message(\"confirmar\");\n}\n"
+            "\n/// chamado por: Pedido · Salvar [onClick]\npub fn confirmar(app: &mut App) {\n    \n}\n"
         );
         let dentro = format!("use aether_runtime::prelude::*;\n{texto}");
         let funcoes = funcoes_do_arquivo(&dentro);
@@ -1663,10 +1721,31 @@ pub fn confirmar_on_click(app: &mut App) {
                 nomes.iter().any(|n| n.funcao == nome),
                 "o toque longo ficou sem nome: {nomes:?}"
             );
-            assert!(
-                ui.contains(&format!("crate::handlers::{nome}")),
-                "o índice promete {nome} mas o ui.rs não liga o gesto"
-            );
+            // Sem atribuição o gesto não é ligado; com a função já escrita, é.
+            let chamada = format!("crate::handlers::{nome}");
+            assert!(!ui.contains(&chamada), "{ui}");
+            let escritas = std::iter::once(nome.to_string()).collect();
+            let com = crate::generator::ui_source_com(&doc, &escritas);
+            assert!(com.contains(&chamada), "{com}");
         }
+    }
+
+    #[test]
+    fn so_o_corpo_do_autor_conta_como_funcao_escrita() {
+        let fonte = "pub fn vazia(app: &mut App) {\n    \n}\n\npub fn antiga(app: &mut App) {\n    app.message(\"antiga\");\n}\n\npub fn aviso(app: &mut App) {\n    app.message(\"Salvo!\");\n}\n\nfn ajuda(app: &mut App) {\n    app.grava();\n}\n";
+        let escritas = funcoes_escritas(fonte);
+        assert_eq!(escritas.len(), 1, "{escritas:?}");
+        assert!(escritas.contains("aviso"));
+    }
+
+    #[test]
+    fn congelar_tambem_fixa_a_funcao_escrita_sem_vinculo() {
+        let btn = ComponentNode::new(ComponentType::Button).with_name("Salvar");
+        let id = btn.id;
+        let fonte = "pub fn salvar_on_click(app: &mut App) {\n    app.grava();\n}\n";
+        assert_eq!(
+            congelar_nomes(&documento(vec![btn]), fonte),
+            vec![(id, "onClick".to_string(), "salvar_on_click".to_string())]
+        );
     }
 }
