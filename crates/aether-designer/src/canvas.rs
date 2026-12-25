@@ -1325,6 +1325,28 @@ impl Look {
         }
     }
 
+    /// O texto em várias linhas, quando a caixa tem altura para duas e ele não cabe numa —
+    /// a mesma regra com que o app quebra. `false` quando é texto de uma linha.
+    fn paragrafo(&self, painter: &egui::Painter, caixa: Rect, texto: &str) -> bool {
+        if caixa.height() < self.font.size * aether_core::ENTRELINHA * 2.0 {
+            return false;
+        }
+        let galley = painter.layout(
+            texto.to_string(),
+            self.font.clone(),
+            self.ink,
+            caixa.width(),
+        );
+        if galley.rows.len() < 2 {
+            return false;
+        }
+        if self.bold {
+            painter.galley(caixa.min + Vec2::new(0.35, 0.35), galley.clone(), self.ink);
+        }
+        painter.galley(caixa.min, galley, self.ink);
+        true
+    }
+
     fn text(&self, painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str) {
         self.text_with(painter, pos, align, text, self.ink);
     }
@@ -1404,12 +1426,15 @@ fn draw_widget(
         ComponentType::Container => look.paint(&painter),
         ComponentType::Text => {
             look.paint(&painter);
-            look.text(
-                &painter,
-                content.left_center(),
-                egui::Align2::LEFT_CENTER,
-                &legenda(node),
-            );
+            let texto = legenda(node);
+            if !look.paragrafo(&painter, content, &texto) {
+                look.text(
+                    &painter,
+                    content.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &texto,
+                );
+            }
         }
         ComponentType::Button => {
             look.paint(&painter);

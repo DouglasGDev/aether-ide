@@ -65,6 +65,9 @@ pub struct TextSpec {
     pub highlight: [f32; 4],
     pub center: bool,
     pub wrap: bool,
+    /// Começa no alto da caixa mesmo cabendo numa linha só, como o `Memo`. Sem isto, uma
+    /// linha sozinha fica centrada na altura.
+    pub topo: bool,
     pub caret: Option<usize>,
 }
 
@@ -188,6 +191,7 @@ fn text_of(
         highlight: faint(ink(style.accent, 1.0), TINT),
         center,
         wrap,
+        topo: false,
         caret,
     }
 }
@@ -288,21 +292,17 @@ fn build_scene(
             }
         }
         WidgetKind::Text => {
+            let area = content(rect, pad);
+            // Como o `WordWrap` do `TLabel`: a caixa com altura para duas linhas quebra o
+            // texto; a de uma linha só continua numa linha.
+            let quebra = area.height >= style.font_size * aether_core::ENTRELINHA * 2.0;
             scene.texts.push(text_of(
-                widget,
-                "label",
-                content(rect, pad),
-                label_text,
-                style,
-                foreground,
-                false,
-                false,
-                None,
+                widget, "label", area, label_text, style, foreground, false, quebra, None,
             ));
         }
         WidgetKind::Memo => {
             scene.quads.push(frame(rect, style));
-            scene.texts.push(text_of(
+            let mut spec = text_of(
                 widget,
                 "memo",
                 content(rect, pad),
@@ -312,7 +312,9 @@ fn build_scene(
                 false,
                 true,
                 None,
-            ));
+            );
+            spec.topo = true;
+            scene.texts.push(spec);
         }
         WidgetKind::Button => {
             scene.quads.push(frame(rect, style));
@@ -774,6 +776,7 @@ pub fn build(
             highlight: faint(ink(style.accent, 1.0), TINT),
             center: false,
             wrap: false,
+            topo: false,
             caret: None,
         });
         scene.text_clips.push(None);
@@ -804,6 +807,36 @@ mod tests {
         assert_eq!(scene.texts.len(), 1);
         assert_eq!(scene.texts[0].text, "digite");
         assert!(scene.texts[0].color[3] < 1.0);
+    }
+
+    #[test]
+    fn o_texto_quebra_quando_a_caixa_tem_altura_para_duas_linhas() {
+        let pintar = |widget: Widget, altura: f32| {
+            let mut app = App::new(std::collections::HashMap::new());
+            crate::app::seed_state(&widget, &mut app.state);
+            let mut scene = Scene::default();
+            build_scene(
+                &mut scene,
+                &widget,
+                0,
+                RectF::new(0.0, 0.0, 120.0, altura),
+                &app,
+                &Interaction::default(),
+            );
+            (scene.texts[0].wrap, scene.texts[0].topo)
+        };
+        let rotulo = || Widget::text("Aviso").text_value("um aviso comprido demais");
+        assert_eq!(pintar(rotulo(), 24.0), (false, false), "uma linha só");
+        assert_eq!(
+            pintar(rotulo(), 64.0),
+            (true, false),
+            "quebra, e uma linha fica centrada"
+        );
+        assert_eq!(
+            pintar(Widget::memo("Nota"), 64.0),
+            (true, true),
+            "o memo começa no alto"
+        );
     }
 
     fn clientes() -> crate::data::Dataset {

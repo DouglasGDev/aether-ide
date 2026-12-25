@@ -68,6 +68,9 @@ impl FontWeight {
     }
 }
 
+/// A altura de uma linha de texto em relação ao tamanho da letra, no app e na prancheta.
+pub const ENTRELINHA: f32 = 1.35;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Shadow {
     pub offset_x: f32,

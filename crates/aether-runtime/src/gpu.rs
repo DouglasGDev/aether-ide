@@ -391,7 +391,7 @@ fn pintar_quads(
 }
 
 struct TextCache {
-    signature: (String, f32, bool, u16, u32),
+    signature: (String, f32, bool, u16, u32, (u32, u32)),
     buffer: Buffer,
 }
 
@@ -934,7 +934,7 @@ impl Runner {
             let key = text_key(spec);
             let alpha = (spec.color[3] * 255.0).clamp(0.0, 255.0) as u8;
             let entry = self.buffers.entry(key).or_insert_with(|| TextCache {
-                signature: (String::new(), 0.0, false, 400, 0),
+                signature: (String::new(), 0.0, false, 400, 0, (0, 0)),
                 buffer: Buffer::new(
                     &mut gpu.font_system,
                     Metrics::new(spec.size, spec.size * 1.35),
@@ -946,6 +946,12 @@ impl Runner {
                 spec.wrap,
                 spec.weight,
                 alpha as u32,
+                // A quebra de linha depende da caixa: redimensionar a janela refaz as linhas.
+                if spec.wrap {
+                    (spec.rect.width as u32, spec.rect.height as u32)
+                } else {
+                    (0, 0)
+                },
             );
             if entry.signature != signature {
                 entry.buffer.set_size(
@@ -986,7 +992,8 @@ impl Runner {
             } else {
                 spec.rect.x
             };
-            let top = if spec.wrap {
+            let varias = spec.wrap && entry.buffer.layout_runs().nth(1).is_some();
+            let top = if spec.topo || varias {
                 spec.rect.y
             } else {
                 spec.rect.y + (spec.rect.height - spec.size * 1.35) / 2.0
