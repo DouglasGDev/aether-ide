@@ -104,6 +104,8 @@ pub enum Icon {
     Switch,
     Slider,
     Progress,
+    Tabs,
+    TabSheet,
 }
 
 /// O glifo de cada operação de alinhamento: a barra de ferramentas não escreve
@@ -138,6 +140,8 @@ pub fn component_icon(kind: &ComponentType) -> Icon {
         ComponentType::Switch => Icon::Switch,
         ComponentType::Slider => Icon::Slider,
         ComponentType::ProgressBar => Icon::Progress,
+        ComponentType::PageControl => Icon::Tabs,
+        ComponentType::TabPage => Icon::TabSheet,
         _ => Icon::Container,
     }
 }
@@ -434,6 +438,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(point(0.08, 0.5), point(0.92, 0.5));
             painter.circle_filled(point(0.62, 0.5), rect.width() * 0.17, color);
         }
+        Icon::Tabs => {
+            outline(point(0.05, 0.3), point(0.95, 0.9), 2.0);
+            outline(point(0.05, 0.12), point(0.42, 0.3), 1.5);
+            outline(point(0.48, 0.12), point(0.86, 0.3), 1.5);
+        }
+        Icon::TabSheet => {
+            outline(point(0.12, 0.24), point(0.92, 0.9), 2.0);
+            outline(point(0.12, 0.08), point(0.5, 0.24), 1.5);
+        }
         Icon::Progress => {
             outline(point(0.05, 0.34), point(0.95, 0.66), 2.0);
             painter.rect_filled(
@@ -658,6 +671,8 @@ mod tests {
             Icon::Switch,
             Icon::Slider,
             Icon::Progress,
+            Icon::Tabs,
+            Icon::TabSheet,
         ]
     }
 
