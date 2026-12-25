@@ -1,4 +1,4 @@
-# A linguagem: Rust para quem vem do Delphi
+# A linguagem: o Rust que você vai usar
 
 O código dos eventos é Rust. Para fazer um app de tela você usa uma parte pequena da linguagem, que é a mostrada aqui.
 
@@ -50,7 +50,7 @@ if idade >= 18 && app.checked("Aceito").unwrap_or_default() {
 
 ## Escolher entre vários casos
 
-`match` é o `case of` do Delphi. O `_` é o `else`.
+`match` escolhe um caminho conforme o valor. O `_` vale para todos os outros.
 
 ```rust
 let opcao = app.selected("Forma").unwrap_or_default();

@@ -9,11 +9,11 @@
 
 ## O nome do componente
 
-O nome é como o `Name` do Delphi: único na tela e usado no código, entre aspas. Renomeie antes de escrever o código, ou troque o nome também dentro das funções.
+O nome é único na tela e é usado no código, entre aspas. Renomeie antes de escrever o código, ou troque o nome também dentro das funções.
 
 ## Página de abas
 
-É o `TPageControl` do Delphi. Arraste **Página de abas** para a tela: ela vem com duas abas.
+Arraste **Página de abas** para a tela: ela vem com duas abas.
 
 - **Nova aba:** clique com o botão direito no controle e escolha **Nova aba**.
 - **Ver outra aba no desenho:** clique no título dela.

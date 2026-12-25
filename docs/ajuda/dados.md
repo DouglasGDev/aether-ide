@@ -1,6 +1,6 @@
 # Dados
 
-Uma **fonte de dados** é uma tabela do app, como o `TDataSet` do Delphi: tem colunas, linhas e um cursor que aponta o registro atual.
+Uma **fonte de dados** é uma tabela do app,: tem colunas, linhas e um cursor que aponta o registro atual.
 
 ## Criar
 

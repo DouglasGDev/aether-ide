@@ -1,6 +1,6 @@
 # Primeiros passos
 
-O Aether funciona como o Delphi: você desenha a tela, dá ações aos componentes e aperta F5 para rodar. O programa gerado é um app nativo escrito em Rust.
+No Aether você desenha a tela, dá ações aos componentes e aperta F5 para rodar. O programa gerado é um app nativo escrito em Rust.
 
 ## Antes de tudo
 
