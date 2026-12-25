@@ -316,6 +316,22 @@ impl Probe {
         self.soltar(widget)
     }
 
+    /// Mantém o dedo em cima por `segundos` sem esperar de verdade: envelhece a pressão
+    /// registrada, então o `soltar` encontra um toque longo.
+    pub fn segurar(&mut self, segundos: f64) -> &mut Self {
+        self.inter.envelhecer_pressao(segundos);
+        self
+    }
+
+    /// Toque longo: aperta, passa do limite e solta no mesmo ponto. É o gesto que dispara o
+    /// `onLongPress` em vez do `onClick`.
+    pub fn pressionar_longo(&mut self, widget: &str) -> &mut Self {
+        self.passear(widget);
+        self.pressionar(widget);
+        self.segurar(interact::PRESSAO_LONGA + 0.1);
+        self.soltar(widget)
+    }
+
     /// As linhas que uma lista mostra na tela, na ordem de pintura — é o que prova que
     /// o `ListView` está lendo a coluna da fonte, não os itens do desenho.
     pub fn linhas(&self, widget: &str) -> Vec<String> {

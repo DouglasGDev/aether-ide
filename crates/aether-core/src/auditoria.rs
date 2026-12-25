@@ -1258,8 +1258,10 @@ mod tests {
         );
     }
 
+    /// O toque longo é disparado pela janela desde que o botão passou a medir o tempo do dedo:
+    /// amarrar uma função nele não pode mais ser um aviso de "não roda".
     #[test]
-    fn toque_longo_ainda_so_avisa() {
+    fn toque_longo_roda() {
         let mut docs = docs_inteiros();
         let botao = com_evento(
             componente(ComponentType::Button, "Segura"),
@@ -1270,8 +1272,11 @@ mod tests {
         );
         docs[0].1.root.children.push(botao);
         let rel = auditar_projeto(&projeto(), &docs);
-        let achado = codigo(&rel, "evento-fora-do-runtime").expect("avisa o evento parado");
-        assert_eq!(achado.gravidade, Gravidade::Aviso);
+        assert!(
+            codigo(&rel, "evento-fora-do-runtime").is_none(),
+            "a auditoria ainda acusa o gesto que o desktop dispara: {:?}",
+            rel.achados.iter().map(|a| a.codigo).collect::<Vec<_>>()
+        );
         assert!(rel.pode_gerar());
     }
 

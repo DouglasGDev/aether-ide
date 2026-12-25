@@ -331,6 +331,11 @@ impl Widget {
         self.handlers.push((aether_core::EVENT_ON_CLICK, handler));
         self
     }
+    pub fn on_long_press(mut self, handler: Handler) -> Self {
+        self.handlers
+            .push((aether_core::EVENT_ON_LONG_PRESS, handler));
+        self
+    }
     pub fn on_change(mut self, handler: Handler) -> Self {
         self.handlers.push((aether_core::EVENT_ON_CHANGE, handler));
         self

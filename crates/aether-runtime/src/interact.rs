@@ -2,9 +2,10 @@
 //! eventos disparados pelos componentes. A janela só repassa input cru.
 
 use aether_core::{
-    EVENT_ON_BLUR, EVENT_ON_CHANGE, EVENT_ON_CLICK, EVENT_ON_FOCUS, EVENT_ON_SCROLL,
-    EVENT_ON_SUBMIT,
+    EVENT_ON_BLUR, EVENT_ON_CHANGE, EVENT_ON_CLICK, EVENT_ON_FOCUS, EVENT_ON_LONG_PRESS,
+    EVENT_ON_SCROLL, EVENT_ON_SUBMIT,
 };
+use std::time::{Duration, Instant};
 
 use crate::{
     app::App,
@@ -27,6 +28,10 @@ pub struct Interaction {
     pub selection: Option<(usize, usize)>,
     pub hovered: Option<usize>,
     pub pressed: Option<usize>,
+    /// O instante em que o dedo encostou no componente pressionado. É por ele que a soltura
+    /// distingue o toque da pressão longa. A sonda envelhece esta marca (`envelhecer_pressao`)
+    /// em vez de dormir, para o teste rodar em milissegundos.
+    pub pressed_at: Option<Instant>,
     pub slider_drag: Option<usize>,
     /// Âncora da seleção por arrasto (posição do clique).
     pub anchor: usize,
@@ -48,6 +53,11 @@ pub const POPUP_ROW: f32 = 28.0;
 /// tela. O que passa do teto é alcançado pela rolagem, não por uma caixa de 140.000 px.
 pub const POPUP_TETO_LINHAS: usize = 10;
 
+/// O dedo em cima do botão por pelo menos meio segundo é pressão longa, e não toque: o
+/// `onClick` fica de fora para o autor não ter de escrever dois handlers que se pisam.
+/// Meio segundo é o tempo que o Android e o Windows usam para o mesmo gesto.
+pub const PRESSAO_LONGA: f64 = 0.5;
+
 impl Interaction {
     /// Quanto este componente já rolou, em pixels verticais.
     pub fn rolagem(&self, index: usize) -> f32 {
@@ -65,6 +75,16 @@ impl Interaction {
         {
             Some(entry) => entry.1 = valor,
             None => self.scrolls.push((index, valor)),
+        }
+    }
+
+    /// Envelhece a pressão em `segundos`, como se o dedo tivesse ficado em cima. É o caminho
+    /// da sonda: o teste de pressão longa precisa do tempo sem esperar o tempo de verdade.
+    pub fn envelhecer_pressao(&mut self, segundos: f64) {
+        if let Some(at) = self.pressed_at
+            && let Some(mais_velho) = at.checked_sub(Duration::from_secs_f64(segundos))
+        {
+            self.pressed_at = Some(mais_velho);
         }
     }
 }
@@ -239,6 +259,7 @@ pub fn pointer_down(
             return fired;
         }
         inter.pressed = Some(index);
+        inter.pressed_at = Some(Instant::now());
         if widget.kind == WidgetKind::Slider {
             inter.slider_drag = Some(index);
         }
@@ -260,6 +281,8 @@ pub fn pointer_up(
 ) -> Vec<Fired> {
     let mut fired = Vec::new();
     let released = inter.pressed.take();
+    let dedos = inter.pressed_at.map(|at| at.elapsed().as_secs_f64());
+    inter.pressed_at = None;
     inter.slider_drag = None;
     inter.text_drag = None;
     let Some(index) = released else { return fired };
@@ -268,7 +291,17 @@ pub fn pointer_up(
     }
     let widget = widgets[index];
     match widget.kind {
-        WidgetKind::Button => fire(widget, EVENT_ON_CLICK, &mut fired, index),
+        // O dedo que ficou meio segundo em cima não quer um clique, quer a pressão longa.
+        // Disparar as duas no mesmo aperto obrigaria o autor a escrever um handler que se
+        // pisa com o outro.
+        WidgetKind::Button => {
+            let evento = if dedos.is_some_and(|segundos| segundos >= PRESSAO_LONGA) {
+                EVENT_ON_LONG_PRESS
+            } else {
+                EVENT_ON_CLICK
+            };
+            fire(widget, evento, &mut fired, index);
+        }
         WidgetKind::CheckBox | WidgetKind::Switch => {
             let state = app.state.entry(widget.name.clone()).or_default();
             state.checked = !state.checked;
@@ -706,6 +739,72 @@ mod tests {
         );
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].event, EVENT_ON_CLICK);
+    }
+
+    /// Apertar e soltar na hora é clique. O dedo que fica meio segundo em cima é pressão longa,
+    /// e só ela: disparar as duas no mesmo aperto obrigaria o autor a escrever um handler que se
+    /// pisa com o vizinho.
+    #[test]
+    fn o_dedo_que_fica_dispara_pressao_longa_no_lugar_do_clique() {
+        let button = Widget::button("Ok")
+            .rect(0.0, 0.0, 80.0, 30.0)
+            .on_click(noop_handler)
+            .on_long_press(noop_handler);
+        let widgets = [&button];
+        let rects = vec![RectF::new(0.0, 0.0, 80.0, 30.0)];
+        let mut app = App::new(HashMap::new());
+
+        let mut inter = Interaction::default();
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        assert!(inter.pressed_at.is_some(), "o aperto não registrou a hora");
+        let fired = pointer_up(
+            &mut inter,
+            &widgets,
+            &rects,
+            &[usize::MAX],
+            &mut app,
+            (10.0, 10.0),
+        );
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_CLICK, "toque rápido virou longo");
+        assert!(
+            inter.pressed_at.is_none(),
+            "a soltura esqueceu o instante da pressão"
+        );
+
+        let mut inter = Interaction::default();
+        pointer_down(&mut inter, &widgets, &rects, &mut app, (10.0, 10.0));
+        inter.envelhecer_pressao(PRESSAO_LONGA + 0.1);
+        let fired = pointer_up(
+            &mut inter,
+            &widgets,
+            &rects,
+            &[usize::MAX],
+            &mut app,
+            (10.0, 10.0),
+        );
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].event, EVENT_ON_LONG_PRESS);
+
+        // O gesto longo não inventa clique em quem só tem pressão longa.
+        let mut so_longo = Interaction::default();
+        let button_sem_clique = Widget::button("Só")
+            .rect(0.0, 0.0, 80.0, 30.0)
+            .on_long_press(noop_handler);
+        let sem_clique = [&button_sem_clique];
+        pointer_down(&mut so_longo, &sem_clique, &rects, &mut app, (10.0, 10.0));
+        let fired = pointer_up(
+            &mut so_longo,
+            &sem_clique,
+            &rects,
+            &[usize::MAX],
+            &mut app,
+            (10.0, 10.0),
+        );
+        assert!(
+            fired.is_empty(),
+            "toque rápido disparou o gesto longo de quem só segura"
+        );
     }
 
     #[test]

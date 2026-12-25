@@ -1353,9 +1353,20 @@ mod testes {
             change.mudo,
             "evento sem vínculo é o botão que ninguém programou"
         );
+        let longo = nomes
+            .iter()
+            .find(|nome| nome.id == btn_id && nome.evento == "onLongPress")
+            .expect("o botão segura, então o toque longo também tem nome antes de alguém vincular");
+        assert_eq!(longo.funcao, "salvar_on_long_press");
         assert!(
-            !nomes.iter().any(|nome| nome.evento == "onLongPress"),
-            "o que o runtime desktop não dispara não entra na lista"
+            longo.mudo,
+            "toque longo que ninguém amarrou é o botão que ninguém programou"
+        );
+        assert!(
+            !nomes
+                .iter()
+                .any(|nome| nome.id == caixa_id && nome.evento == "onLongPress"),
+            "campo de texto não tem gesto de pressão longa: {nomes:?}"
         );
     }
 
@@ -1643,8 +1654,19 @@ pub fn confirmar_on_click(app: &mut App) {
         }
         assert_eq!(
             nomes.len(),
-            3,
-            "um nome por evento vivível — a raiz também tem onClick: {nomes:?}"
+            5,
+            "um nome por evento vivível — a raiz também tem onClick e cada botão tem os dois \
+             gestos do dedo: {nomes:?}"
         );
+        for nome in ["salvar_on_long_press", "cancelar_on_long_press"] {
+            assert!(
+                nomes.iter().any(|n| n.funcao == nome),
+                "o toque longo ficou sem nome: {nomes:?}"
+            );
+            assert!(
+                ui.contains(&format!("crate::handlers::{nome}")),
+                "o índice promete {nome} mas o ui.rs não liga o gesto"
+            );
+        }
     }
 }

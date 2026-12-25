@@ -24,6 +24,7 @@ use crate::widget::Widget;
 fn evento_runtime(nome: &str) -> Option<&'static str> {
     [
         aether_core::EVENT_ON_CLICK,
+        aether_core::EVENT_ON_LONG_PRESS,
         aether_core::EVENT_ON_CHANGE,
         aether_core::EVENT_ON_SUBMIT,
         aether_core::EVENT_ON_FOCUS,
@@ -382,6 +383,32 @@ mod tests {
         probe.clicar("Volta");
         assert_eq!(probe.tela_atual(), "Pedido");
         assert!(probe.historico().is_empty());
+    }
+
+    /// A pressão longa declarada no desenho abre a tela na prévia: o runtime desktop mede o tempo
+    /// do dedo, então o vínculo deixa de aviso e vira caminho andado — e o toque rápido no mesmo
+    /// botão não leva a lugar nenhum.
+    #[test]
+    fn a_pressao_longa_declarada_no_desenho_abre_a_tela() {
+        let mut segura = ComponentNode::new(ComponentType::Button).with_name("Segura");
+        segura.events.push(EventBinding {
+            source: segura.id,
+            event_name: aether_core::EVENT_ON_LONG_PRESS.to_string(),
+            handler: EventHandler::CallFunction("abrir_cardapio_on_long_press".into()),
+            nav: Some(NavTarget::to("Cardapio", NavMode::Push)),
+            cursor: None,
+        });
+        let pedido = tela_de("Pedido", vec![segura]);
+        let cardapio = tela_de("Cardapio", vec![rotulo("Menu", 20.0, 20.0)]);
+        let mut probe = sonda(&[("Pedido", pedido), ("Cardapio", cardapio)]);
+        probe.clicar("Segura");
+        assert_eq!(
+            probe.tela_atual(),
+            "Pedido",
+            "o toque curto roubou o gesto longo"
+        );
+        probe.pressionar_longo("Segura");
+        assert_eq!(probe.tela_atual(), "Cardapio");
     }
 
     #[test]

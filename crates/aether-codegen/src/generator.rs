@@ -594,6 +594,7 @@ pub(crate) fn handler_name(prefix: &str, event: &str) -> String {
 fn event_method(event: &str) -> &'static str {
     match event {
         "onClick" => "on_click",
+        "onLongPress" => "on_long_press",
         "onChange" => "on_change",
         "onSubmit" => "on_submit",
         "onFocus" => "on_focus",
@@ -2222,7 +2223,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(first.contains(".rect(20.0, 40.0, 120.0, 44.0)"));
         assert!(first.contains(".label(\"Entrar\")"));
         assert!(first.contains(".on_click(crate::handlers::botao_1_on_click)"));
-        assert!(!first.contains("on_long_press"));
+        assert!(first.contains(".on_long_press(crate::handlers::botao_1_on_long_press)"));
         assert!(first.contains("Widget::text_input(\"Campo_2\")"));
         // Percent(50) do target 360 => 180.0
         assert!(first.contains(".rect(20.0, 100.0, 180.0, 44.0)"));
@@ -2559,7 +2560,10 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
             handler_for_event(&doc, button.id, "onClick").as_deref(),
             Some("botao_1_on_click")
         );
-        assert_eq!(handler_for_event(&doc, button.id, "onLongPress"), None);
+        assert_eq!(
+            handler_for_event(&doc, button.id, "onLongPress").as_deref(),
+            Some("botao_1_on_long_press")
+        );
         assert_eq!(
             default_event_handler(&doc, button.id)
                 .as_ref()
