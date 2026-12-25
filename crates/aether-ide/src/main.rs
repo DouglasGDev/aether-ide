@@ -1052,21 +1052,8 @@ impl AetherIde {
                     self.message = format!("Não foi possível criar a pasta: {error}");
                     return false;
                 }
-                // De um projeto já salvo, o código e o ícone vão junto para o nome novo.
-                let antes = (!self.project_path.is_empty())
-                    .then(|| (self.app_dir(), self.project_folder()));
-                self.set_save_target(&dialog.path);
-                match self.save_project() {
+                match self.salvar_como(&dialog.path) {
                     Ok(gravadas) => {
-                        if let Some((app, pasta)) = antes
-                            && let Err(error) = levar_para_o_nome_novo(
-                                (&app, &pasta),
-                                (&self.app_dir(), &self.project_folder()),
-                            )
-                        {
-                            self.message = format!("Não foi possível copiar o código: {error}");
-                            return false;
-                        }
                         self.message = if self.project_path.is_empty() {
                             format!("Tela salva: {}", self.file_path)
                         } else {
@@ -1097,6 +1084,20 @@ impl AetherIde {
     fn fechar_janela(&mut self) {
         self.sair_liberado = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// "Salvar projeto como…": grava no caminho novo. De um projeto já salvo, o código
+    /// e o ícone vão junto para o nome novo.
+    fn salvar_como(&mut self, path: &str) -> Result<usize, String> {
+        let antes =
+            (!self.project_path.is_empty()).then(|| (self.app_dir(), self.project_folder()));
+        self.set_save_target(path);
+        let gravadas = self.save_project()?;
+        if let Some((app, pasta)) = antes {
+            levar_para_o_nome_novo((&app, &pasta), (&self.app_dir(), &self.project_folder()))
+                .map_err(|error| format!("o código não foi copiado: {error}"))?;
+        }
+        Ok(gravadas)
     }
 
     /// Para onde o "Salvar projeto…" aponta: um `.aetherproj` adota o manifesto e
@@ -3506,6 +3507,34 @@ mod tests {
             "// outro\n",
             "o que já existe no destino fica"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O caminho inteiro de quem copia o modelo: abrir, salvar com outro nome e rodar.
+    #[test]
+    fn o_modelo_salvo_com_outro_nome_continua_com_o_codigo() {
+        let base = std::env::temp_dir().join(format!("aether-modelo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let exemplo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cafe");
+        for arquivo in std::fs::read_dir(&exemplo).unwrap().flatten() {
+            if arquivo.path().is_file() {
+                std::fs::copy(arquivo.path(), base.join(arquivo.file_name())).unwrap();
+            }
+        }
+        let mut app = AetherIde::default();
+        assert!(app.open_any(&base.join("cafe.aetherproj").display().to_string()));
+
+        let novo = base.join("Padaria Sol.aetherproj");
+        app.salvar_como(&novo.display().to_string()).unwrap();
+
+        assert_eq!(app.project.name, "Padaria Sol");
+        assert_eq!(app.app_dir(), base.join("padaria_sol_app"));
+        app.handlers_dirty = false;
+        app.load_handlers();
+        let codigo = app.handlers_buffer.as_deref().unwrap_or_default();
+        assert!(codigo.contains("static PEDIDO"), "o código do modelo sumiu");
+        assert!(base.join("icone.png").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
