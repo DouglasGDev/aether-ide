@@ -2793,8 +2793,8 @@ três botões, e o botão voltar do usuário sai da tela inteira em vez de volta
   `app`, `inter`, `na_tela`) viraram `Caminhada<'a>` — a assinatura caiu de oito para cinco e o
   `clip`, que muda a cada nó, ficou solto.
 - **Um `mutable` e um argumento morto**: o `controle` do teste novo nunca era mutado, e
-  `virar_pagina_ao_lado(reverse = true)` ainda não tem tecla — o parâmetro fica porque o Ctrl+Tab da
-  lista de pendências é ele, e está escrito em «O que isto não é».
+  `virar_pagina_ao_lado(reverse = true)` não tinha tecla nesta fase — o parâmetro ficou porque o
+  Ctrl+Tab da lista de pendências é ele, e a Fase 48 passou `true` de verdade.
 - **A colisão não era de texto, era de contrato.** Enquanto a fase abria, a `main` recebeu outra
   linha de trabalho (ícones por componente e os painéis de código da IDE). O rebase passou limpo —
   nenhum conflito — e mesmo assim o workspace quebrou: `component_icon` tem um `_ => Icon::Container`
@@ -2821,9 +2821,9 @@ superfícies. `aether-valida` fecha com 0 achados nos dois exemplos e
 injetada no sistema operacional e a tela não foi capturada — os gestos novos são `egui::RawInput` e
 sonda em processo.
 
-**O que isto não é.** Não há tecla para **voltar** a aba: `virar_pagina_ao_lado` aceita `reverse` e
-ninguém passa `true` — Ctrl+Tab continua na lista. A tira não reordena as folhas por arrasto na
-prancheta (no Delphi se arrasta a aba; aqui se arrasta a peça *para* ela), não há aba com ícone, nem
+**O que isto não é.** Na época: não havia tecla para **voltar** a aba (`virar_pagina_ao_lado`
+aceitava `reverse` e ninguém passava `true`), e a tira não reordenava as folhas por arrasto na
+prancheta — as duas coisas chegaram na Fase 48. Continua sem aba com ícone, nem
 `TabWidth` fixa, nem abas que caibam em várias linhas quando o controle é estreito — a largura
 excedente é cortada, como no Delphi antigo. E a prancheta pinta a tira para o autor saber onde
 clicar; o desenho da folha continua sendo o retângulo que o app devolve, não uma segunda janela.
@@ -2839,12 +2839,93 @@ documento sem abas sai byte-idêntico. A conferência na janela nativa continua 
 47 — a tira desenhada, o clique na aba e o NVDA/讲述人 lendo «conjunto de abas / aba» são os três
 itens novos dessa dívida.
 
-**Fica para a Fase 48:** Ctrl+Tab e Shift+Ctrl+Tab virando aba para trás, a reordenação das folhas
-por arrasto na tira, o ícone e a largura fixa de aba, e o que já estava carregado: o helper ODBC de
+**Fica para a Fase 48:** Ctrl+Tab e Shift+Ctrl+Tab virando aba para trás e a reordenação das folhas
+por arrasto na tira — **os dois saíram na Fase 48**; o ícone e a largura fixa de aba desceram para a
+49, e o que já estava carregado: o helper ODBC de
 32 bits, o `DELETE` guiado, o empacotamento mobile, o comentário de bloco no `saldo_de_chaves`,
 «criar ajuda» quando a palavra só aparece em comentário, o clique do eco também na aba de ações,
 disparar a pressão longa com o dedo ainda em cima, o selo visual do padding no canvas e o campo do
 `style.padding` na aba de estilo.
+
+### Fase 48 — A tira se percorre e se reordena: Ctrl+Tab no app, a folha arrastada na prancheta
+
+A Fase 47 deixou a página de abas com duas mãos faltando: sem tecla para voltar a folha, e sem como
+trocar a ordem delas desenhando. As duas saem aqui, cada uma no lado onde o Delphi as tem — o
+Ctrl+Tab é do app, o arrasto da tira é do autor.
+
+1. `aether-runtime/src/interact.rs`: **um lugar só decide a tecla**, `tecla_tab(inter, root, app,
+   ctrl, shift)`, porque ela tem dois donos. Com Ctrl e o controle de abas focado é da tira
+   (`virar_pagina_ao_lado` com o `reverse`); em qualquer outro caso é do foco (`tab_focus`). A
+   decisão única existe para a janela e a sonda não divergirem — duas bocas decidindo por conta
+   própria é como um `Ctrl+Tab` engole um `Tab` normal.
+2. `gpu.rs` chama `tecla_tab` com o `self.ctrl` que a janela já media, e `probe.rs` ganha
+   `ctrl_tab(reverso)` com o `tab(reverso)` passando a chamar a mesma função por dentro: o caminho
+   testado é o caminho executado.
+3. A fixture do teste novo tem **três** folhas. Com duas, virar para trás e para a frente dão o
+   mesmo número, e a mutação «`shift` perdido» sobreviveu verde — filtro que não discrimina dois
+   candidatos não prova escolha nenhuma.
+4. `aether-designer/src/canvas.rs`: `AbaArrastada { casa, folha }` mora **fora** do `Gesture` — este
+   escreve retângulo no arquivo e nada tem com a sequência das folhas. O `drag_started` da tira é
+   decidido antes do da geometria e o bloqueia (`self.aba_arrastada.is_none()`), então um aperto faz
+   uma coisa só.
+5. A casa **pegada** vem do `press_origin`, não do ponteiro do quadro: o egui só entrega
+   `drag_started` depois que a mão andou, e contar a posição atual acusaria a folha errada — ou
+   nenhuma. A casa de **destino** é a da soltura; soltar fora da tira não tem destino, não reordena
+   e não empurra histórico.
+6. A ordem nova sai por `CompositeCommand("Reordenar aba")` com `MoveComponentCommand(folha,
+   Some(casa), destino)` e, se a folha arrastada era a aberta, `ChangePropertyCommand(casa,
+   "selected", destino)` atrás: a frente é contada por casa, então ela acompanha a folha. Um arrasto
+   é **um** `Ctrl+Z`, que devolve a ordem e a página aberta juntas.
+7. `caixas_da_tira(rotulos, rect, escala)` e `rótulos_do_controle(node)` são o dono único das caixas
+   da tira — a contagem do aperta, a do arrasto e a pintura percorrem o mesmo mapa, no zoom da
+   prancheta. O feedback do arrasto é pintado em `draw`, não em `draw_widget`: aquele vê o estado do
+   autor, este é puro e compartilhado com a prévia e os testes de pintura.
+
+**O que doeu.**
+
+- **A mutação que não doeu é o teste que não prova.** `virar_pagina_ao_lado(..., shift)` trocado por
+  `false` deixou a suíte verde com duas folhas; a terceira folha (e o `Some(2)` esperado no wrap para
+  trás) é o que deu dente ao pino.
+- **`drag_started` chega tarde.** O primeiro rascunho contava a casa pelo ponteiro atual: três testes
+  vermelhos de uma vez, e dois sintomas da mesma causa — a ordem não mudava *e* o arrasto empurrava
+  um passo de geometria no histórico, porque sem o estado da tira a geometria agarrava o controle no
+  mesmo aperto. Uma linha (`press_origin` + o guard no bloco de geometria) fechou os dois.
+- **Zoom que re-centra.** O teste em `zoom 2.0` falhava mudo porque a moldura não fica onde o zoom 1
+  a pôs: com 720 px de form o `form.min.x` cai de 420 para 240, e os pontos do rascunho caíam fora do
+  controle. Escolher ponto que cai em casa *diferente* nas duas contas é o que faz o teste pegar a
+  escala, não o acaso.
+- **Clippy é gate, não enfeite.** O `tecla_tab` tinha um `if` dentro de `if let`; `cargo test` verde,
+  `cargo clippy --all-targets -- -D warnings` vermelho (`collapsible_if`). Deixou de ser let-chain
+  aninhada na hora.
+
+**As suítes.** runtime 163 (+2), designer 35 (+9) — **664 passes**, 0 falhas (eram 653), os quatro
+gates verdes. Dez mutações sobre as linhas novas, nove pegas: o `selected` companheiro, o destino
+trocado pela origem, a escala em cada um dos dois lados do arrasto, o guard da geometria, a seleção
+ao pegar a folha, o `cancel_gesture`, o gate `de != para` e a escrita em prévia. A que sobreviveu é
+trocar `drag_stopped()` por `button_released(Primary)` — não faz diferença porque quem guarda o gesto
+é o `take()` do estado, e está escrito como fato, não como defeito. `aether-valida` fecha com 0
+achados nos dois exemplos, `examples/loja/dados/loja.db` continua
+`95105d97144513834a161f2ab34aed93`, nenhuma tecla foi injetada no sistema operacional e a tela não foi
+capturada — os gestos novos são `egui::RawInput` em processo.
+
+**O que isto não é.** Arrastar aba é gesto do autor na prancheta: o app em execução não reordena
+folhas, como no Delphi sem código. Não há ícone de aba, `TabWidth` fixa nem tira em várias linhas, não
+há menu de contexto na tira, e o feedback do arrasto é a caixa de destino traçada com a folha pega
+esmaecida — não um fantasma seguindo o apontador. O `Ctrl+Tab` funciona no app e na sonda; a
+conferência na janela nativa continua devendo das Fases 30 a 48.
+
+**Nível de risco: baixo-médio.** Sobe porque `tecla_tab` é ramo novo no caminho do Tab de todo app —
+o `Tab` puro continua saindo por `tab_focus`, pinado pelo teste de fora-da-tira —, e a prancheta
+ganhou um estado de arrasto que decide antes da geometria. Desce porque o formato do arquivo não
+muda: a ordem é a dos filhos, já serializada, o `selected` já existia, e um documento sem abas gera o
+mesmo `ui.rs` byte a byte. O caminho novo do runtime não toca a máscara `na_tela`.
+
+**Fica para a Fase 49:** o ícone e a largura fixa de aba (`TabWidth`), a tira em várias linhas quando
+o controle é estreito, o menu de contexto na tira (renomear, remover, mover), e o carrego antigo — o
+helper ODBC de 32 bits, o `DELETE` guiado, o empacotamento mobile, o comentário de bloco no
+`saldo_de_chaves`, «criar ajuda» quando a palavra só aparece em comentário, o clique do eco também na
+aba de ações, disparar a pressão longa com o dedo ainda em cima, o selo visual do padding no canvas, o
+campo do `style.padding` na aba de estilo, e a conferência na janela nativa das Fases 30 a 48.
 
 ## 6. Matriz de Risco e Realismo
 

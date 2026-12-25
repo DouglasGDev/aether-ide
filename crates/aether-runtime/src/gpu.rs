@@ -711,7 +711,8 @@ impl Runner {
         let flat = widgets_of(&self.root);
         // Tab/Shift+Tab funcionam mesmo sem foco anterior.
         if input.logical_key == Key::Named(NamedKey::Tab) {
-            let fired = interact::tab_focus(&mut self.inter, &self.root, &self.app, shift);
+            let fired =
+                interact::tecla_tab(&mut self.inter, &self.root, &mut self.app, self.ctrl, shift);
             self.dispatch(fired);
             return;
         }

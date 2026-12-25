@@ -566,7 +566,16 @@ impl Probe {
     }
 
     pub fn tab(&mut self, reverso: bool) -> &mut Self {
-        let fired = interact::tab_focus(&mut self.inter, &self.root, &self.app, reverso);
+        self.tecla_tab(false, reverso)
+    }
+
+    /// Ctrl+Tab (e com Shift, para trás) — a tecla que gira a tira do controle focado.
+    pub fn ctrl_tab(&mut self, reverso: bool) -> &mut Self {
+        self.tecla_tab(true, reverso)
+    }
+
+    fn tecla_tab(&mut self, ctrl: bool, reverso: bool) -> &mut Self {
+        let fired = interact::tecla_tab(&mut self.inter, &self.root, &mut self.app, ctrl, reverso);
         self.despachar(fired);
         self
     }
@@ -1586,6 +1595,82 @@ mod tests {
         );
         probe.clicar("SalvarDados");
         assert_eq!(probe.mensagem(), Some("dados"));
+    }
+
+    /// Ctrl+Tab é a volta na tira. O controle de abas é **um** ponto de parada, então sem esta
+    /// tecla o teclado pulava para o próximo controle e a segunda folha nunca vinha por ele — e o
+    /// `onChange` roda, porque virar página é ação do app, não detalhe de pintura.
+    #[test]
+    fn o_ctrl_tab_gira_a_folha_e_o_shift_devolve() {
+        // Três folhas: com duas, virar para trás e para a frente dão o mesmo número, e o teste não
+        // distinguiria o `shift` de um `false` qualquer.
+        let (mut root, ctx) = tela_abas(0);
+        root.children[0]
+            .children
+            .push(Widget::tab_page("Anexos").caption("Anexos").children(vec![
+                    Widget::button("SalvarAnexos")
+                        .rect(8.0, 120.0, 120.0, 32.0)
+                        .text_value("anexos"),
+                ]));
+        let mut probe = Probe::tela(root, &ctx);
+        probe.tab(false);
+        assert_eq!(probe.focado().as_deref(), Some("Painel"));
+        probe.ctrl_tab(false);
+        assert_eq!(
+            probe.aba_da_frente("Painel"),
+            Some(1),
+            "Ctrl+Tab vira a folha sem sair do controle"
+        );
+        assert_eq!(
+            probe.mensagem(),
+            Some("virei"),
+            "virar a página dispara o onChange"
+        );
+        assert_eq!(
+            probe.focado().as_deref(),
+            Some("Painel"),
+            "a tecla da tira não move o foco"
+        );
+        probe.ctrl_tab(true);
+        assert_eq!(
+            probe.aba_da_frente("Painel"),
+            Some(0),
+            "Ctrl+Shift+Tab devolve a folha"
+        );
+        // Wrap para trás: antes da primeira vem a última, número que o caminho da frente não dá.
+        probe.ctrl_tab(true);
+        assert_eq!(
+            probe.aba_da_frente("Painel"),
+            Some(2),
+            "a tira gira para trás, não para na beirada"
+        );
+    }
+
+    /// Fora da tira a mesma tecla continua sendo a volta do foco: dois donos, uma decisão — se o
+    /// `ctrl_tab` decidisse por conta própria em qualquer foco, o Ctrl+Tab engoliria o Tab.
+    #[test]
+    fn o_ctrl_tab_fora_da_tira_anda_o_foco() {
+        let (root, ctx) = tela_abas(0);
+        let mut probe = Probe::tela(root, &ctx);
+        probe.tab(false);
+        let na_folha = probe.tab(false).focado().clone();
+        assert_eq!(
+            na_folha.as_deref(),
+            Some("SalvarDados"),
+            "o Tab anda pela folha aberta — a de trás não tem parada"
+        );
+        assert_eq!(probe.aba_da_frente("Painel"), Some(0));
+        probe.ctrl_tab(false);
+        assert_eq!(
+            probe.aba_da_frente("Painel"),
+            Some(0),
+            "sem a tira em foco a tecla não vira página"
+        );
+        assert_eq!(
+            probe.focado().as_deref(),
+            Some("Nota"),
+            "e o foco anda pelo caminho de sempre"
+        );
     }
 
     /// Aperta a tira e a outra folha vem para a frente na mesma hora, pelo mesmo caminho do clique

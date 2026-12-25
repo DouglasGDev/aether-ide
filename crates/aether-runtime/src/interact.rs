@@ -793,6 +793,29 @@ pub fn enter(widgets: &[&Widget], app: &mut App, index: usize) -> Vec<Fired> {
     submit(widget, index)
 }
 
+/// O Tab com Ctrl é da tira, os demais casos são do foco. A tecla tem dois donos, então um lugar
+/// só decide qual deles atende: a janela, a sonda e qualquer outra boca chamam esta função.
+pub fn tecla_tab(
+    inter: &mut Interaction,
+    root: &Widget,
+    app: &mut App,
+    ctrl: bool,
+    shift: bool,
+) -> Vec<Fired> {
+    if ctrl {
+        let mut widgets = Vec::new();
+        crate::layout::flatten(root, &mut widgets);
+        if let Some(index) = inter.focused
+            && widgets
+                .get(index)
+                .is_some_and(|w| w.kind == WidgetKind::PageControl)
+        {
+            return virar_pagina_ao_lado(&widgets, app, index, shift);
+        }
+    }
+    tab_focus(inter, root, app, shift)
+}
+
 pub fn submit(widget: &Widget, index: usize) -> Vec<Fired> {
     let mut fired = Vec::new();
     fire(widget, EVENT_ON_SUBMIT, &mut fired, index);

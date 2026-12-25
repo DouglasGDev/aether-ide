@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use aether_core::{
-    AccessibleRole, AddComponentCommand, BoxF, ChangePropertyCommand, CommandHistory, ComponentId,
-    ComponentNode, ComponentType, DesignDocument, Dimension, PropertyValue, ResolvedStyle,
-    StyleResolver, UpdateComponentCommand, nomes_acessiveis, ordem_de_tab, papel_acessivel,
-    papel_da_plataforma,
+    AccessibleRole, AddComponentCommand, BoxF, ChangePropertyCommand, Command, CommandHistory,
+    ComponentId, ComponentNode, ComponentType, CompositeCommand, DesignDocument, Dimension,
+    MoveComponentCommand, PropertyValue, ResolvedStyle, StyleResolver, UpdateComponentCommand,
+    nomes_acessiveis, ordem_de_tab, papel_acessivel, papel_da_plataforma,
 };
 use aether_widgets::{
     all_widget_defs,
@@ -135,6 +135,42 @@ fn aba_no_ponto(rotulos: &[String], rect: Rect, escala: f32, pos: Pos2) -> Optio
     })
 }
 
+/// As caixas da tira em px de quadro, na ordem das folhas. Quem conta o aperto e quem pinta o
+/// arrasto percorrem o mesmo mapa: um desenho que não bate com a área de toque engana mais que
+/// nenhum, e duas contas iguais sempre se desviam em algum zoom.
+fn caixas_da_tira(rotulos: &[String], rect: Rect, escala: f32) -> Vec<Rect> {
+    let larguras = aether_core::larguras_das_abas(rotulos, rect.width() / escala);
+    let fundo = rect.top() + aether_core::ABA_ALTURA * escala;
+    let mut x = rect.left();
+    larguras
+        .into_iter()
+        .map(|largura| {
+            let caixa = Rect::from_min_max(
+                Pos2::new(x, rect.top()),
+                Pos2::new(x + largura * escala, fundo),
+            );
+            x = caixa.right();
+            caixa
+        })
+        .collect()
+}
+
+/// As legendas da tira, na ordem das folhas — o que a pintura escreve e o arrasto percorre.
+fn rótulos_do_controle(node: &ComponentNode) -> Vec<String> {
+    node.children
+        .iter()
+        .map(|aba| property_text(aba, "caption").to_string())
+        .collect()
+}
+
+/// Uma folha da tira em arrasto: o que o autor pegou e em que controle. A ordem nova nasce da
+/// casa onde a mão solta, e só a soltura decide — por isto mora aqui e não no `Gesture`, que escreve
+/// retângulo no arquivo e nada tem com a sequência das folhas.
+struct AbaArrastada {
+    casa: ComponentId,
+    folha: ComponentId,
+}
+
 pub struct DesignerCanvas {
     pub zoom: f32,
     gesture: Option<Gesture>,
@@ -142,6 +178,8 @@ pub struct DesignerCanvas {
     previa: Option<Vec2>,
     /// Arrasto em curso na alça do canto da tela: (ponto do aperta, tamanho de partida).
     grip: Option<(Pos2, Vec2)>,
+    /// Arrasto em curso numa folha da tira — a soltura troca a ordem das folhas do controle.
+    aba_arrastada: Option<AbaArrastada>,
     /// Componente atingido por duplo clique — o IDE abre o handler, como no Delphi.
     pub pending_open_code: Option<ComponentId>,
 }
@@ -153,6 +191,7 @@ impl Default for DesignerCanvas {
             gesture: None,
             previa: None,
             grip: None,
+            aba_arrastada: None,
             pending_open_code: None,
         }
     }
@@ -165,6 +204,7 @@ impl DesignerCanvas {
 
     pub fn cancel_gesture(&mut self) {
         self.gesture = None;
+        self.aba_arrastada = None;
     }
 
     /// O tamanho de janela que a prancheta desenha: a prévia arrastada no canto, ou o
@@ -501,6 +541,28 @@ impl DesignerCanvas {
             painter.galley(caixa.min + Vec2::new(6.0, 4.0), galley, Color32::WHITE);
         }
 
+        // O arrasto da tira se mostra durante o caminho: sem isto o autor reordena às cegas, e a
+        // casa marcada é a que a soltura vai contar — não uma terceira conta inventada aqui.
+        if let Some(aba) = self.aba_arrastada.as_ref()
+            && let Some(p) = pointer
+            && let Some(node) = doc.root.find(aba.casa)
+            && let Some(caixa) = placed.iter().find(|i| i.id == aba.casa)
+        {
+            let rótulos = rótulos_do_controle(node);
+            let caixas = caixas_da_tira(&rótulos, caixa.rect, self.zoom);
+            if let Some(origem) = node.children.iter().position(|f| f.id == aba.folha) {
+                painter.rect_filled(caixas[origem], 2.0, ACCENT.linear_multiply(0.15));
+            }
+            if let Some(destino) = aba_no_ponto(&rótulos, caixa.rect, self.zoom, p) {
+                painter.rect_stroke(
+                    caixas[destino],
+                    2.0,
+                    Stroke::new(2.0, ACCENT),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
         if let Some(payload) = response.dnd_hover_payload::<ComponentType>()
             && let Some(pos) = pointer.filter(|pos| form.contains(*pos))
             && let Some(parent) = drop_parent(doc, &placed, pos, &payload)
@@ -585,7 +647,31 @@ impl DesignerCanvas {
                 .and_then(|pos| hit_test(&placed, pos))
                 .map(|item| item.id);
         }
+        // Pegar a folha pela tira é arrasto de ordem; pegar o corpo é arrasto de geometria. O da
+        // tira é decidido primeiro para que o mesmo aperto não mova o controle de lugar. A casa
+        // pega é a de onde o botão desceu — no quadro em que o `drag_started` chega a mão já saiu
+        // dela, e contar a posição atual trocaria a folha errada (ou nenhuma).
         if response.drag_started()
+            && !previa
+            && self.gesture.is_none()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            && let Some(item) = hit_test(&placed, p)
+            && let Some(node) = doc.root.find(item.id)
+            && node.component_type.is_page_control()
+        {
+            let rótulos = rótulos_do_controle(node);
+            if let Some(casa) = aba_no_ponto(&rótulos, item.rect, self.zoom, p)
+                && let Some(folha) = node.children.get(casa)
+            {
+                selection.select(item.id);
+                self.aba_arrastada = Some(AbaArrastada {
+                    casa: item.id,
+                    folha: folha.id,
+                });
+            }
+        }
+        if response.drag_started()
+            && self.aba_arrastada.is_none()
             && !egui::DragAndDrop::has_any_payload(ui.ctx())
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
@@ -606,6 +692,39 @@ impl DesignerCanvas {
                     parent,
                     resize: alca_de_resize.is_some(),
                 });
+            }
+        }
+        if response.drag_stopped()
+            && let Some(aba) = self.aba_arrastada.take()
+            && let Some(node) = doc.root.find(aba.casa)
+            && let Some(caixa) = placed.iter().find(|i| i.id == aba.casa)
+            && let Some(p) = pointer
+        {
+            let rótulos = rótulos_do_controle(node);
+            let de = node.children.iter().position(|f| f.id == aba.folha);
+            let para = aba_no_ponto(&rótulos, caixa.rect, self.zoom, p);
+            if let (Some(de), Some(para)) = (de, para)
+                && de != para
+            {
+                let aberta = aba_do_desenho(node) == Some(de);
+                let mut partes: Vec<Box<dyn Command>> = vec![Box::new(MoveComponentCommand::new(
+                    aba.folha,
+                    Some(aba.casa),
+                    para,
+                ))];
+                if aberta {
+                    // A folha da frente é contada por casa: sem mover o `selected` junto, o arrasto
+                    // trocaria também a página que estava aberta.
+                    partes.push(Box::new(ChangePropertyCommand::new(
+                        aba.casa,
+                        "selected".into(),
+                        PropertyValue::Number(para as f64),
+                    )));
+                }
+                history.execute(
+                    Box::new(CompositeCommand::new("Reordenar aba", partes)),
+                    doc,
+                );
             }
         }
         if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
@@ -2071,6 +2190,15 @@ mod tests {
             self.quadro([solta(em)]);
         }
 
+        /// Arrasta a folha da casa `de` até a casa `para` da tira, em quatro quadros: o egui só vê
+        /// o arrasto quando o movimento cai em outro quadro que a pressão.
+        fn arrastar_aba(&mut self, de: Pos2, para: Pos2) {
+            self.quadro([mover(de)]);
+            self.quadro([aperta(de)]);
+            self.quadro([mover(para)]);
+            self.quadro([solta(para)]);
+        }
+
         /// Dois apertas seguidos no mesmo ponto — o caminho do "abrir o código" do Delphi.
         fn dupla(&mut self, em: Pos2) {
             self.tempo += 1.0;
@@ -2259,6 +2387,10 @@ mod tests {
 
     const TIRA_1: Pos2 = Pos2::new(470.0, 110.0);
     const TIRA_2: Pos2 = Pos2::new(530.0, 110.0);
+    /// Terceira casa (572..636) e um ponto dentro do form mas fora da tira — onde soltar não deve
+    /// reordenar nada.
+    const TIRA_3: Pos2 = Pos2::new(604.0, 110.0);
+    const FORA_DA_TIRA: Pos2 = Pos2::new(470.0, 400.0);
     const CORPO: Pos2 = Pos2::new(470.0, 200.0);
     /// A folha como o retângulo do app a desenha, em coordenadas de design.
     const CAIXA_DA_FOLHA: (f32, f32, f32, f32) = (25.0, 61.0, 258.0, 150.0);
@@ -2296,6 +2428,37 @@ mod tests {
         doc.root.children.push(controle);
         let casa = doc.root.children[0].id;
         (doc, casa, abas, botoes)
+    }
+
+    /// A terceira folha da tira. Com duas apenas, "inserir na casa do apontador" e "trocar as duas"
+    /// dão a mesma ordem — o teste não distinguiria um arrasto do outro.
+    fn terceira_folha(doc: &mut DesignDocument, casa: ComponentId, rótulo: &str) -> ComponentId {
+        let def = all_widget_defs()
+            .into_iter()
+            .find(|d| d.component_type == ComponentType::TabPage)
+            .expect("a paleta tem folha de aba");
+        let mut folha = def.create_node();
+        folha
+            .properties
+            .set("caption", PropertyValue::String(rótulo.to_string()));
+        let id = folha.id;
+        doc.root
+            .find_mut(casa)
+            .expect("o controle de abas existe")
+            .children
+            .push(folha);
+        id
+    }
+
+    /// A ordem das folhas gravada no arquivo.
+    fn ordem_das_folhas(doc: &DesignDocument, casa: ComponentId) -> Vec<ComponentId> {
+        doc.root
+            .find(casa)
+            .expect("o controle de abas existe")
+            .children
+            .iter()
+            .map(|f| f.id)
+            .collect()
     }
 
     /// Os retângulos que o app devolveria para as duas folhas — o mapa que a prancheta recebe na
@@ -2474,6 +2637,261 @@ mod tests {
             aba_do_desenho(p.doc.root.find(casa).unwrap()),
             Some(0),
             "o desfazer devolve a página anterior"
+        );
+    }
+
+    /// Arrastar uma folha da tira até outra casa reordena as folhas do arquivo, num passo só de
+    /// desfazer. A casa contada é a onde a mão solta — a ordem nova é a antiga com a folha tirada
+    /// e recolocada ali.
+    #[test]
+    fn arrastar_a_folha_da_tira_grava_a_ordem_no_arquivo() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]]
+        );
+        p.arrastar_aba(TIRA_1, TIRA_3);
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[1], abas[2], abas[0]],
+            "a primeira folha caiu na terceira casa, empurrando as outras para trás"
+        );
+        assert_eq!(
+            p.history.undo_count(),
+            1,
+            "um arrasto, um passo de desfazer"
+        );
+        assert_eq!(
+            p.selection.primary(),
+            Some(casa),
+            "segurar a folha seleciona o controle, não a folha"
+        );
+        assert!(p.history.undo(&mut p.doc), "o arrasto é desfazível");
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "o desfazer devolve a ordem inteira"
+        );
+    }
+
+    /// A folha aberta é contada por casa no `selected`, então arrastá-la tem de levar o número
+    /// junto: sem isto, reordenar trocaria também a página que o autor estava vendo.
+    #[test]
+    fn arrastar_a_folha_aberta_deixa_el_na_frente() {
+        let (mut doc, casa, mut abas, _) = doc_abas(1);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        assert_eq!(aba_do_desenho(p.doc.root.find(casa).unwrap()), Some(1));
+        p.arrastar_aba(TIRA_2, TIRA_1);
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[1], abas[0], abas[2]],
+            "a folha aberta foi para a primeira casa"
+        );
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(0),
+            "e continua sendo ela a da frente, não a que ocupava a casa zero"
+        );
+        assert!(p.history.undo(&mut p.doc));
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]]
+        );
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(1),
+            "o desfazer devolve a ordem e a frente juntas, num passo só"
+        );
+    }
+
+    /// O aperta da tira continua sendo virar página, e o arrasto continua não sendo: um só gesto
+    /// por ponto, decidido por quem andou.
+    #[test]
+    fn apertar_a_tira_vira_a_pagina_e_nao_reordena() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.clicar(TIRA_3);
+        assert_eq!(
+            aba_do_desenho(p.doc.root.find(casa).unwrap()),
+            Some(2),
+            "o aperta na terceira casa abre a terceira folha"
+        );
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "e não troca nada de lugar"
+        );
+        assert_eq!(
+            p.history.undo_count(),
+            1,
+            "um aperto, um passo — sem reorder embutida"
+        );
+    }
+
+    /// Soltar fora da tira não tem casa de destino, então não há ordem a gravar: o arrasto morre
+    /// ali, sem passo de desfazer fantasma.
+    #[test]
+    fn soltar_a_folha_fora_da_tira_nao_reordena() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.arrastar_aba(TIRA_1, FORA_DA_TIRA);
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "a ordem fica como estava"
+        );
+        assert_eq!(
+            p.history.undo_count(),
+            0,
+            "soltar sem casa de destino não empurra histórico"
+        );
+    }
+
+    /// A mesma casa no fim e no começo: o arrasto não muda nada e não pode deixar passo de
+    /// desfazer no histórico, senão o autor aperta Ctrl+Z e vê uma troca que não houve.
+    #[test]
+    fn arrastar_a_folha_para_a_casa_dela_nao_e_mudanca() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        // 444..508 é a primeira casa: os dois pontos abaixo andam dentro dela.
+        p.arrastar_aba(Pos2::new(450.0, 110.0), Pos2::new(500.0, 110.0));
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "a folha voltou para onde já estava"
+        );
+        assert_eq!(
+            p.history.undo_count(),
+            0,
+            "arrastar para a casa dela não empurra histórico"
+        );
+    }
+
+    /// Escapar no meio do arrasto abandona a folha: soltar depois não pode reordenar, porque o
+    /// autor já desistiu — é o que o `cancel_gesture` tem de alcançar.
+    #[test]
+    fn o_escape_solta_a_folha_sem_reordenar() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.quadro([mover(TIRA_1)]);
+        p.quadro([aperta(TIRA_1)]);
+        p.quadro([mover(TIRA_3)]);
+        p.quadro([egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        p.quadro([solta(TIRA_3)]);
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "depois do Escape a soltura não manda em nada"
+        );
+        assert_eq!(
+            p.history.undo_count(),
+            0,
+            "nem passo de desfazer fica para trás"
+        );
+    }
+
+    /// Em prévia o autor está olhando o app numa janela maior que a gravada, e nada ali pode
+    /// reescrever o arquivo — reordenar a tira na prévia é leitura virando escrita.
+    #[test]
+    fn na_previa_arrastar_a_folha_nao_reescreve_o_arquivo() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.canvas.previa = Some(Vec2::new(424.0, 704.0));
+        // Com a moldura de 424 o form começa em x 388: as casas ficam 412..476, 476..540, 540..628.
+        p.arrastar_aba(Pos2::new(420.0, 110.0), Pos2::new(560.0, 110.0));
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[1], abas[2]],
+            "a prévia não reordena o arquivo"
+        );
+        assert_eq!(p.history.undo_count(), 0, "e não empurra histórico");
+    }
+
+    /// A prancheta ampliada em zoom 2: cada casa da tira mede o dobro em px de quadro, e tanto a
+    /// casa pega quanto a de destino têm de ser contadas com essa escala — senão o arrasto entrega
+    /// a folha errada em qualquer tela ampliada, que é como o autor desenha em monitor grande.
+    #[test]
+    fn arrastar_a_folha_na_tira_ampliada_usa_o_zoom_da_prancheta() {
+        let (mut doc, casa, mut abas, _) = doc_abas(0);
+        abas.push(terceira_folha(&mut doc, casa, "Terceira"));
+        let mut p = Prancheta::nova();
+        *p.rects.borrow_mut() = rect_das_folhas(&abas);
+        p.doc = doc;
+        p.canvas.zoom = 2.0;
+        // A moldura fica em (240, 64) e o controle em (288, 128) com 520 × 360; a tira, de 56 de
+        // altura, tem casas 288..416, 416..544 e 544..720 — nenhum destes pontos cairia na casa
+        // certa se a conta usasse zoom 1, nem dentro da tira se a altura não ampliasse.
+        p.arrastar_aba(Pos2::new(470.0, 170.0), Pos2::new(640.0, 170.0));
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[0], abas[2], abas[1]],
+            "a folha do meio foi solta na terceira casa ampliada"
+        );
+        p.arrastar_aba(Pos2::new(600.0, 170.0), Pos2::new(300.0, 170.0));
+        assert_eq!(
+            ordem_das_folhas(&p.doc, casa),
+            vec![abas[1], abas[0], abas[2]],
+            "e a da frente voltou para a primeira casa"
+        );
+    }
+
+    /// A tira é contada no zoom da prancheta, não no de desenho: uma casa de "Aba n" mede 64 de
+    /// design e 128 de quadro quando a tela está ampliada duas vezes.
+    #[test]
+    fn a_contagem_da_tira_usa_o_zoom_da_prancheta() {
+        let rótulos = vec![
+            "Aba 1".to_string(),
+            "Aba 2".to_string(),
+            "Aba 3".to_string(),
+        ];
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(600.0, 300.0));
+        assert_eq!(
+            aba_no_ponto(&rótulos, rect, 1.0, Pos2::new(100.0, 10.0)),
+            Some(1),
+            "em zoom 1 a segunda casa começa em 64"
+        );
+        assert_eq!(
+            aba_no_ponto(&rótulos, rect, 2.0, Pos2::new(100.0, 10.0)),
+            Some(0),
+            "em zoom 2 a primeira vai até 128"
+        );
+        assert_eq!(
+            aba_no_ponto(&rótulos, rect, 1.0, Pos2::new(100.0, 40.0)),
+            None,
+            "a tira tem 28 de altura em design"
+        );
+        assert_eq!(
+            aba_no_ponto(&rótulos, rect, 2.0, Pos2::new(100.0, 40.0)),
+            Some(0),
+            "e 56 ampliada"
         );
     }
 
