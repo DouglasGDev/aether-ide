@@ -7,6 +7,7 @@
 pub(crate) mod acoes;
 pub(crate) mod ajuda;
 pub(crate) mod bibliotecas;
+pub(crate) mod celular;
 pub(crate) mod chrome;
 pub(crate) mod code;
 pub(crate) mod componentes;

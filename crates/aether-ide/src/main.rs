@@ -58,11 +58,17 @@ struct StyleRow {
 
 /// Preferências do IDE persistidas entre sessões (Tools → Options do Delphi).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct IdeOptions {
     show_grid: bool,
     snap: bool,
     snap_px: f32,
     show_tab_order: bool,
+    /// O espelho no celular liga junto com a IDE.
+    espelho: bool,
+    espelho_porta: u16,
+    /// A chave do endereço: guardada, o celular reconecta sem ler o QR de novo.
+    espelho_chave: String,
 }
 
 impl Default for IdeOptions {
@@ -72,6 +78,9 @@ impl Default for IdeOptions {
             snap: true,
             snap_px: 8.0,
             show_tab_order: false,
+            espelho: false,
+            espelho_porta: 47800,
+            espelho_chave: String::new(),
         }
     }
 }
@@ -335,6 +344,7 @@ struct AetherIde {
     cursor_pendente: Option<usize>,
     message: String,
     options: IdeOptions,
+    celular: panels::celular::Celular,
     options_window: bool,
     theme_window: bool,
     theme_tab: ThemeTab,
@@ -467,6 +477,7 @@ impl Default for AetherIde {
             cursor_pendente: None,
             message: "Designer de telas · layout absoluto · preview de design".into(),
             options: load_options(),
+            celular: Default::default(),
             options_window: false,
             theme_window: false,
             theme_tab: ThemeTab::Colors,
@@ -2298,6 +2309,7 @@ impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quadro += 1;
         self.ctx = ctx.clone();
+        self.sincronizar_celular(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.sair_liberado && self.pendente() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_sair = true;
@@ -2328,6 +2340,7 @@ impl eframe::App for AetherIde {
         self.show_file_dialog(ctx);
         self.show_screen_windows(ctx);
         self.show_theme_window(ctx);
+        self.show_celular_window(ctx);
         self.show_styles_window(ctx);
         self.show_nav_window(ctx);
         self.show_acoes_window(ctx);
@@ -2385,6 +2398,9 @@ fn main() -> eframe::Result<()> {
             let mut app = AetherIde::default();
             if let Some(path) = startup {
                 app.open_any(&path);
+            }
+            if app.options.espelho {
+                app.ligar_celular();
             }
             Ok(Box::new(app))
         }),
@@ -3535,6 +3551,7 @@ mod tests {
             snap: false,
             snap_px: 16.0,
             show_tab_order: true,
+            ..IdeOptions::default()
         };
         save_options_to(&path, &options).unwrap();
         assert_eq!(load_options_from(&path).snap_px, 16.0);

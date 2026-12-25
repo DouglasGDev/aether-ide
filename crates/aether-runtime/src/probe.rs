@@ -256,7 +256,6 @@ impl Probe {
         )
     }
 
-    /// O mesmo caminho do `Runner`: handler, refresh das ligações e navegação.
     // ---------- Quem dirige o app de fora, por ponto: o espelho no celular ----------
 
     /// O dedo encostou.
@@ -370,6 +369,7 @@ impl Probe {
         self
     }
 
+    /// O mesmo caminho do `Runner`: handler, refresh das ligações e navegação.
     fn despachar(&mut self, fired: Vec<Fired>) {
         let flat = achatados(&self.root);
         for ev in fired {

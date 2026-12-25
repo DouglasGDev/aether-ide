@@ -85,6 +85,7 @@ pub enum Icon {
     Route,
     Theme,
     Layers,
+    Phone,
     AlignLeft,
     AlignRight,
     AlignTop,
@@ -305,6 +306,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 ],
                 Stroke::new(1.5, color),
             ));
+        }
+        Icon::Phone => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(point(0.27, 0.06), point(0.73, 0.94)),
+                2.5,
+                Stroke::new(1.5, color),
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment(
+                [point(0.43, 0.8), point(0.57, 0.8)],
+                Stroke::new(1.5, color),
+            );
         }
         Icon::Theme => {
             painter.add(egui::Shape::ellipse_stroke(

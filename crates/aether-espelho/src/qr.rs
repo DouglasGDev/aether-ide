@@ -188,16 +188,17 @@ impl Grade {
                     }
                     let dado = i < palavras.len() * 8 && palavras[i / 8] >> (7 - i % 8) & 1 == 1;
                     i += 1;
-                    let inverte = match mascara {
-                        0 => (x + y) % 2 == 0,
-                        1 => y % 2 == 0,
-                        2 => x % 3 == 0,
-                        3 => (x + y) % 3 == 0,
-                        4 => (x / 3 + y / 2) % 2 == 0,
-                        5 => x * y % 2 + x * y % 3 == 0,
-                        6 => (x * y % 2 + x * y % 3) % 2 == 0,
-                        _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+                    let soma = match mascara {
+                        0 => (x + y) % 2,
+                        1 => y % 2,
+                        2 => x % 3,
+                        3 => (x + y) % 3,
+                        4 => (x / 3 + y / 2) % 2,
+                        5 => x * y % 2 + x * y % 3,
+                        6 => (x * y % 2 + x * y % 3) % 2,
+                        _ => ((x + y) % 2 + x * y % 3) % 2,
                     };
+                    let inverte = soma == 0;
                     self.escuro[y][x] = dado ^ inverte;
                 }
             }

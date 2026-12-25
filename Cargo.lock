@@ -175,6 +175,7 @@ dependencies = [
  "aether-core",
  "aether-data",
  "aether-designer",
+ "aether-espelho",
  "aether-inspector",
  "aether-runtime",
  "aether-widgets",

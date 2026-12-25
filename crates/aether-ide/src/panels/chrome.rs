@@ -399,6 +399,16 @@ impl AetherIde {
                                     ui.close_menu();
                                 }
                                 ui.separator();
+                                if ui
+                                    .button("Ver no celular (QR)…")
+                                    .on_hover_text(
+                                        "O celular acompanha o que você desenha, sem compilar.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.abrir_celular();
+                                    ui.close_menu();
+                                }
                                 if ui.button("Mostrar a saída").clicked() {
                                     self.saida.visivel = true;
                                     ui.close_menu();
@@ -547,6 +557,12 @@ impl AetherIde {
                             }
                         }
                         let achados = self.relatorio.achados.len();
+                        if design::action(ui, Icon::Phone, "Celular", true, false)
+                            .on_hover_text("Ver no celular · leia o QR code")
+                            .clicked()
+                        {
+                            self.abrir_celular();
+                        }
                         if design::action(ui, Icon::Validate, "", true, false)
                             .on_hover_text("Validar o app na sonda · F6")
                             .clicked()

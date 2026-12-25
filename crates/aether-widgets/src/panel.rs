@@ -444,6 +444,37 @@ pub fn compacta(texto: &str, largura: usize) -> String {
         + "…"
 }
 
+/// Um QR code pronto para a câmera: preto no branco, com a margem que o leitor pede.
+/// `modulos` é a matriz sem margem, `true` = escuro.
+pub fn qr(ui: &mut Ui, modulos: &[Vec<bool>], tamanho: f32) -> Response {
+    const MARGEM: usize = 4;
+    let casas = modulos.len() + 2 * MARGEM;
+    // Módulos de um número inteiro de pixels: sem isso sobram riscos entre eles.
+    let densidade = ui.ctx().pixels_per_point();
+    let modulo = (tamanho * densidade / casas as f32).floor().max(1.0) / densidade;
+    let lado = modulo * casas as f32;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(lado, lado), egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "QR code do endereço")
+    });
+    let pintor = ui.painter();
+    pintor.rect_filled(rect, 0.0, Color32::WHITE);
+    for (y, linha) in modulos.iter().enumerate() {
+        for (x, escuro) in linha.iter().enumerate() {
+            if *escuro {
+                let canto =
+                    rect.min + egui::vec2((x + MARGEM) as f32, (y + MARGEM) as f32) * modulo;
+                pintor.rect_filled(
+                    egui::Rect::from_min_size(canto, egui::vec2(modulo, modulo)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+    response
+}
+
 /// Amostra clicável de um tema: o fundo dele, um botão na cor de destaque e o nome.
 pub fn amostra_de_tema(
     ui: &mut Ui,
