@@ -172,3 +172,80 @@ fn sem_a_chave_nada_sai_e_a_chave_guardada_continua_valendo() {
     let segundo = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_920, &chave).unwrap();
     assert_eq!(segundo.chave(), chave);
 }
+
+/// No dedo, arrastar uma lista rola; arrastar o controle mexe o controle. Nenhum dos dois
+/// pode apertar o que estava debaixo.
+#[test]
+fn arrastar_rola_sem_apertar_e_move_o_controle() {
+    let mut doc = DesignDocument::new("Inicio");
+    let mut rolagem = peca(ComponentType::ScrollView, "Lista", 0.0, 200.0);
+    let mut botoes: Vec<ComponentNode> = (0..10)
+        .map(|i| {
+            let mut botao = peca(
+                ComponentType::Button,
+                &format!("Item{i}"),
+                i as f32 * 60.0,
+                44.0,
+            );
+            let texto = PropertyValue::String(format!("item {i}"));
+            botao.properties.set("text", texto);
+            botao.events.push(
+                EventBinding::new(
+                    botao.id,
+                    "onClick",
+                    EventHandler::CallFunction("abrir".into()),
+                )
+                .going_to(NavTarget::to("Depois", NavMode::Push)),
+            );
+            botao
+        })
+        .collect();
+    rolagem.children.append(&mut botoes);
+    let volume = peca(ComponentType::Slider, "Volume", 300.0, 30.0);
+    doc.root.children = vec![rolagem, volume];
+
+    let espelho = Espelho::ligar_em(Ipv4Addr::LOCALHOST, 47_930, "").unwrap();
+    espelho.atualizar(Desenho {
+        inicial: "Inicio".into(),
+        atual: "Inicio".into(),
+        telas: vec![
+            ("Inicio".into(), doc),
+            ("Depois".into(), tela("Depois", "x")),
+        ],
+        fontes: Vec::new(),
+    });
+    let mut celular = Celular {
+        porta: espelho.porta(),
+        chave: espelho.chave().to_string(),
+        versao: 0,
+    };
+    let altura_de = |quadro: &Value, texto: &str| {
+        quadro["textos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["t"] == texto)
+            .and_then(|t| t["r"][1].as_f64())
+            .unwrap()
+    };
+    let antes = altura_de(&celular.quadro(), "item 1");
+
+    celular.gesto(r#"{"tipo":"baixo","x":100,"y":80}"#);
+    celular.gesto(r#"{"tipo":"mover","x":100,"y":40}"#);
+    celular.gesto(r#"{"tipo":"mover","x":100,"y":20}"#);
+    let quadro = celular.gesto(r#"{"tipo":"cima","x":100,"y":20}"#);
+    assert_eq!(quadro["tela"], "Inicio", "rolar não é tocar");
+    assert!(altura_de(&quadro, "item 1") < antes - 30.0, "{quadro}");
+
+    // O controle segue o dedo, inclusive para fora da própria altura.
+    celular.gesto(r#"{"tipo":"baixo","x":20,"y":315}"#);
+    let esquerda = celular.gesto(r#"{"tipo":"mover","x":40,"y":315}"#);
+    let direita = celular.gesto(r#"{"tipo":"mover","x":190,"y":360}"#);
+    celular.gesto(r#"{"tipo":"cima","x":190,"y":360}"#);
+    assert_ne!(esquerda["quads"], direita["quads"]);
+    assert_eq!(direita["tela"], "Inicio");
+
+    // Um toque sem arrastar continua apertando.
+    let quadro = celular.tocar(100.0, 20.0);
+    assert_eq!(quadro["tela"], "Depois");
+}

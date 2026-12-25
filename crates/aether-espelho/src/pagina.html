@@ -10,8 +10,8 @@
   #palco { position: absolute; transform-origin: 0 0; touch-action: none; }
   canvas { display: block; touch-action: none; -webkit-user-select: none; user-select: none; }
   #palco input, #palco textarea {
-    position: absolute; border: 0; margin: 0; padding: 0; background: transparent;
-    color: transparent; caret-color: #6b7cff; font-size: 16px; outline: none; resize: none;
+    position: absolute; box-sizing: border-box; border: 0; margin: 0; padding: 0; background: transparent;
+    color: transparent; caret-color: #6b7cff; outline: none; resize: none; overflow: hidden;
   }
   #aviso {
     position: fixed; left: 12px; right: 12px; bottom: 16px; padding: 12px 14px; border-radius: 10px;
@@ -26,6 +26,7 @@
 const chave = new URLSearchParams(location.search).get('k') || '';
 const palco = document.getElementById('palco');
 const tela = document.getElementById('tela');
+const FONTE = '"Open Sans", "Segoe UI", system-ui, sans-serif';
 const ctx = tela.getContext('2d');
 let versao = 0, quadro = null, escala = 1;
 
@@ -120,7 +121,7 @@ function pintarTexto(t) {
   ctx.save();
   recortar(t.c);
   recortar(t.r);
-  ctx.font = `${t.peso} ${t.tam}px "Open Sans", "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `${t.peso} ${t.tam}px ${FONTE}`;
   ctx.textBaseline = 'middle';
   ctx.fillStyle = cor(t.f);
   const linhas = t.quebra ? quebrar(t.t, l) : t.t.split('\n');
@@ -185,10 +186,31 @@ function ajustarCampos() {
       left: `${x * escala}px`, top: `${y * escala}px`,
       width: `${l * escala}px`, height: `${a * escala}px`,
     });
+    alinhar(el, campo);
     if (document.activeElement !== el) el.value = campo.texto;
   }
   for (const [nome, el] of campos) {
     if (!vivos.has(nome)) { el.remove(); campos.delete(nome); }
+  }
+}
+
+// O texto visível é o do canvas: o campo por cima usa a mesma fonte e o mesmo recuo, para
+// o cursor do celular cair entre as letras certas.
+function alinhar(el, campo) {
+  const [x, y, l, a] = campo.r;
+  const texto = quadro.textos.find(t => {
+    const meioX = t.r[0] + t.r[2] / 2, meioY = t.r[1] + t.r[3] / 2;
+    return meioX >= x && meioX <= x + l && meioY >= y && meioY <= y + a;
+  });
+  const tam = texto ? texto.tam : 16;
+  const esquerda = texto ? texto.r[0] - x : 10;
+  const direita = texto ? x + l - (texto.r[0] + texto.r[2]) : 10;
+  el.style.font = `${texto ? texto.peso : 400} ${tam * escala}px ${FONTE}`;
+  el.style.paddingLeft = `${Math.max(0, esquerda) * escala}px`;
+  el.style.paddingRight = `${Math.max(0, direita) * escala}px`;
+  if (campo.varias) {
+    el.style.paddingTop = `${Math.max(0, texto ? texto.r[1] - y : 6) * escala}px`;
+    el.style.lineHeight = `${tam * 1.35 * escala}px`;
   }
 }
 

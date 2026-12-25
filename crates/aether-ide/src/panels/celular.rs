@@ -153,7 +153,7 @@ impl AetherIde {
             }
         });
         ui.add_space(6.0);
-        ui.label("1. Celular na mesma Wi-Fi deste computador.");
+        ui.label("1. Celular no Wi-Fi da mesma rede deste computador (ele pode estar no cabo).");
         ui.label("2. Se o Windows perguntar se o Aether pode usar a rede, clique em Permitir.");
         ui.label("3. Aponte a câmera do celular para o QR code.");
         ui.add_space(4.0);
