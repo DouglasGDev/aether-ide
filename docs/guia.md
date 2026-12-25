@@ -242,8 +242,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 Mudanças visuais também precisam ser testadas no binário nativo. Testes automatizados não substituem interação real com a janela.
 
-## Roadmap e processo
+## Plano
 
-O [plano completo](RPA-IDE-Visual-Mobile-Rust.md) descreve as fases (desktop ✅ → Android → iOS → mais componentes → código vinculado) e o que foi entregue em cada uma — o estado atual também fica registrado em [AGENTS.md](../AGENTS.md). Propostas futuras no plano não são funcionalidades disponíveis nem prazos garantidos.
+O [plano](plano.md) mostra o que já funciona e o que ainda falta. As regras de trabalho estão em
+[AGENTS.md](../AGENTS.md).
 
 Contribuições e ideias são bem-vindas: veja [CONTRIBUTING.md](../CONTRIBUTING.md).

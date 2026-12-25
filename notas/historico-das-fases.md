@@ -5,6 +5,8 @@
 **Data:** 2026-12-18
 **Status:** Documento de design-alvo; não é um inventário de funcionalidades entregues.
 
+> Documento histórico, mantido como registro. O estado atual está em [docs/plano.md](../docs/plano.md).
+
 ## Estado da implementação
 
 A etapa desktop está implementada: designer com egui/eframe, codegen do projeto Rust e runtime
@@ -690,7 +692,7 @@ painel **Fontes de dados** foi redesenhado na Fase 26.
 
 O pedido do autor: "tá muito poluído, separa bonitinho em componentes, acha uma padronização". A resposta não
 foi gosto, foi regra: **uma peça diz cada coisa, e a explicação só aparece quando pedem.** Ela mora em
-[`docs/design-system.md`](design-system.md), com a tabela do que não se desenha mais.
+[`docs/design-system.md`](../docs/design-system.md), com a tabela do que não se desenha mais.
 
 1. **`crates/aether-widgets/src/panel.rs`** é o vocabulário: `panel_header`, `chip`, `info`, `section`,
    `group`, `card`, `row`, `key_value`, `empty_state`, `tool_group`, `footer`, `plural`, `compacta` e os quatro
@@ -814,7 +816,7 @@ olho acusava como «estranho» sem nomear: a janela crescia sozinha a cada quadr
    provados por mutação: trocar `panel::rail` de volta por `ui.separator()` faz o teste de geometria cair no
    quadro 2 (`930×683.7` contra `930×773.7`), e comentar o `data_feed = None` de `escolher_fonte` faz o teste de
    estado cair na frase que nomeia o defeito.
-9. **Documentado como proibição**: a tabela «Não se faz» de [`docs/design-system.md`](design-system.md) ganhou
+9. **Documentado como proibição**: a tabela «Não se faz» de [`docs/design-system.md`](../docs/design-system.md) ganhou
    o separador em linha horizontal, o `auto_shrink([false, false])`, a lista feita de `selectable_label` e a
    célula de largura própria; a anatomia de painel lista + inspetor e as seis peças novas entraram nas tabelas,
    com o parágrafo de como se mede geometria no que foi pintado.

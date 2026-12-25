@@ -49,7 +49,8 @@
 ### Documentação
 - Atualize o README se a mudança afetar a estrutura do projeto.
 - Comente código apenas quando o PORQUÊ não for óbvio.
-- O plano completo está em `docs/RPA-IDE-Visual-Mobile-Rust.md`.
+- O que foi feito e o que falta está em `docs/plano.md`; o histórico detalhado das fases,
+  em `notas/historico-das-fases.md`.
 - **Interface:** qualquer peça visual nova segue `docs/design-system.md` — o
   vocabulário de `aether_widgets::panel` (cabeçalho, pílula, selo, grupo, linha,
   estado vazio, rodapé). Nada de título, legenda permanente ou comando duplicado
