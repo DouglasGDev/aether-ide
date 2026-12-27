@@ -1873,6 +1873,13 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         assert!(!main.contains("run_project_vivo"), "{main}");
     }
 
+    /// Os apps que os testes compilam dividem um `target`, dentro do da IDE: o runtime é
+    /// compilado uma vez, não uma por teste, e o `cargo clean` leva junto.
+    fn alvo_dos_gerados() -> std::path::PathBuf {
+        let raiz = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        raiz.join("../../target/gerados")
+    }
+
     /// O app com fonte viva compila contra o runtime de verdade: `run_project_vivo`,
     /// `data::vivas()` e `data::recarregar` têm que bater de tipos — não basta
     /// aparecerem no texto gerado.
@@ -1902,10 +1909,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let status = Command::new("cargo")
             .args(["check", "--offline", "--quiet"])
             .current_dir(&out_dir)
-            .env(
-                "CARGO_TARGET_DIR",
-                std::env::temp_dir().join("aether-codegen-vivo-target"),
-            )
+            .env("CARGO_TARGET_DIR", alvo_dos_gerados())
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "o app com fonte viva não compila");
@@ -2068,10 +2072,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let status = Command::new("cargo")
             .args(["check", "--offline", "--quiet"])
             .current_dir(&out_dir)
-            .env(
-                "CARGO_TARGET_DIR",
-                std::env::temp_dir().join("aether-codegen-escrita-target"),
-            )
+            .env("CARGO_TARGET_DIR", alvo_dos_gerados())
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "o app com escrita não compila");
@@ -2280,10 +2281,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let status = Command::new("cargo")
             .args(["check", "--offline", "--quiet"])
             .current_dir(&out_dir)
-            .env(
-                "CARGO_TARGET_DIR",
-                std::env::temp_dir().join("aether-codegen-projeto-target"),
-            )
+            .env("CARGO_TARGET_DIR", alvo_dos_gerados())
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "o app multi-tela gerado não compila");
@@ -2768,10 +2766,7 @@ pub fn fontes() -> Vec<(&'static str, Dataset)> {
         let status = Command::new("cargo")
             .args(["check", "--offline", "--quiet"])
             .current_dir(&out_dir)
-            .env(
-                "CARGO_TARGET_DIR",
-                std::env::temp_dir().join("aether-codegen-check-target"),
-            )
+            .env("CARGO_TARGET_DIR", alvo_dos_gerados())
             .status()
             .expect("cargo disponível");
         assert!(status.success(), "projeto gerado não compila");
