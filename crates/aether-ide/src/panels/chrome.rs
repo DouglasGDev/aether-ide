@@ -3,6 +3,9 @@
 
 use crate::*;
 
+/// Componentes, prancheta e propriedades lado a lado pedem isto.
+const LARGURA_DOS_DOIS_PAINEIS: f32 = 880.0;
+
 impl AetherIde {
     /// A barra de menu: os comandos por extenso, com o estado nos chips.
     pub(crate) fn draw_menu_bar(&mut self, ctx: &egui::Context, panel_frame: egui::Frame) {
@@ -10,6 +13,8 @@ impl AetherIde {
                 .frame(panel_frame)
                 .show(ctx, |ui| {
                     ui.horizontal_centered(|ui| {
+                        // Encaixada, a marca é a de quem hospeda.
+                        if !self.encaixada() {
                         let (mark, _) =
                             ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
                         ui.painter().rect_filled(mark, 5.0, ACCENT);
@@ -22,17 +27,20 @@ impl AetherIde {
                         );
                         ui.label(egui::RichText::new("Aether").size(14.5).strong());
                         ui.add_space(10.0);
+                        }
                         egui::menu::bar(ui, |ui| {
                             ui.menu_button("Arquivo", |ui| {
-                                if ui.button("Novo projeto").clicked() {
+                                // Encaixada, o projeto é o de quem hospeda.
+                                let livre = !self.encaixada();
+                                if livre && ui.button("Novo projeto").clicked() {
                                     self.request_new();
                                     ui.close_menu();
                                 }
-                                if ui.button("Abrir projeto…").clicked() {
+                                if livre && ui.button("Abrir projeto…").clicked() {
                                     self.request_file(FileAction::Open);
                                     ui.close_menu();
                                 }
-                                if ui
+                                if livre && ui
                                     .button("Abrir o projeto de teste")
                                     .on_hover_text("A cópia do exemplo que fica em workspace/")
                                     .clicked()
@@ -53,7 +61,7 @@ impl AetherIde {
                                     self.save_shortcut();
                                     ui.close_menu();
                                 }
-                                if ui.button("Salvar projeto como…").clicked() {
+                                if livre && ui.button("Salvar projeto como…").clicked() {
                                     self.request_file(FileAction::Save);
                                     ui.close_menu();
                                 }
@@ -504,15 +512,17 @@ impl AetherIde {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     panel::tool_group(ui, |ui| {
-                        if design::action(ui, Icon::New, "Novo", true, false)
-                            .on_hover_text("Novo projeto · descarta o que não foi salvo")
-                            .clicked()
+                        if !self.encaixada()
+                            && design::action(ui, Icon::New, "Novo", true, false)
+                                .on_hover_text("Novo projeto · descarta o que não foi salvo")
+                                .clicked()
                         {
                             self.request_new();
                         }
-                        if design::action(ui, Icon::Open, "Abrir", true, false)
-                            .on_hover_text("Abrir .aether ou .aetherproj")
-                            .clicked()
+                        if !self.encaixada()
+                            && design::action(ui, Icon::Open, "Abrir", true, false)
+                                .on_hover_text("Abrir .aether ou .aetherproj")
+                                .clicked()
                         {
                             self.request_file(FileAction::Open);
                         }
@@ -714,41 +724,51 @@ impl AetherIde {
     }
 
     /// A coluna da esquerda: a paleta em cima, a Estrutura embaixo.
+    /// Sem largura para os dois painéis e a prancheta. Só acontece encaixada.
+    fn estreita(ctx: &egui::Context) -> bool {
+        ctx.screen_rect().width() < LARGURA_DOS_DOIS_PAINEIS
+    }
+
     pub(crate) fn draw_toolbox(&mut self, ctx: &egui::Context) {
+        if Self::estreita(ctx) && !self.code_window {
+            return;
+        }
         egui::SidePanel::left("toolbox")
             .default_width(224.0)
             .min_width(204.0)
             .max_width(300.0)
             .frame(egui::Frame::new().fill(SURFACE))
-            .show(ctx, |ui| {
-                if self.code_window {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
-                        .show_inside(ui, |ui| self.draw_function_list(ui));
-                    return;
-                }
-                egui::TopBottomPanel::bottom("structure_panel")
-                    .default_height((ui.available_height() - 400.0).clamp(160.0, 280.0))
-                    .min_height(160.0)
-                    .resizable(true)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(SURFACE)
-                            .inner_margin(12)
-                            .stroke(egui::Stroke::new(1.0, BORDER)),
-                    )
-                    .show_inside(ui, |ui| {
-                        self.draw_structure(ui);
-                    });
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
-                    .show_inside(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("palette_scroll")
-                            .show(ui, |ui| {
-                                self.draw_meus_componentes(ui);
-                                self.paleta.draw(ui);
-                            });
+            .show(ctx, |ui| self.toolbox(ui));
+    }
+
+    fn toolbox(&mut self, ui: &mut egui::Ui) {
+        if self.code_window {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
+                .show_inside(ui, |ui| self.draw_function_list(ui));
+            return;
+        }
+        egui::TopBottomPanel::bottom("structure_panel")
+            .default_height((ui.available_height() - 400.0).clamp(160.0, 280.0))
+            .min_height(160.0)
+            .resizable(true)
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(12)
+                    .stroke(egui::Stroke::new(1.0, BORDER)),
+            )
+            .show_inside(ui, |ui| {
+                self.draw_structure(ui);
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(12))
+            .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("palette_scroll")
+                    .show(ui, |ui| {
+                        self.draw_meus_componentes(ui);
+                        self.paleta.draw(ui);
                     });
             });
     }
@@ -757,6 +777,18 @@ impl AetherIde {
     pub(crate) fn draw_inspector(&mut self, ctx: &egui::Context) {
         // Escrevendo código a largura vale mais que as propriedades.
         if self.code_window {
+            return;
+        }
+        // Um de cada vez, e do mesmo lado: a prancheta não anda debaixo do clique que seleciona.
+        if Self::estreita(ctx) && self.selection.count() == 0 {
+            egui::SidePanel::right("toolbox_estreita")
+                .exact_width(280.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(SURFACE)
+                        .stroke(egui::Stroke::new(1.0, BORDER)),
+                )
+                .show(ctx, |ui| self.toolbox(ui));
             return;
         }
         egui::SidePanel::right("inspector")

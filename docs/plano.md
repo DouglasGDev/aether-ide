@@ -26,6 +26,13 @@ O que já funciona e o que ainda falta. Situação em 25/12/2026, versão 0.1.2.
 - [x] Toque, gestos (rolagem com impulso, toque longo, deslizar) e teclado
 - [x] Câmera, galeria, localização, vibração, compartilhar e abrir link
 
+**Trabalhar com um assistente**
+- [x] `aether-ide --mcp`: um assistente cria o app, desenha as telas, confere e gera o código
+- [x] O assistente escreve a lógica (`handlers.rs`) uma função por vez
+- [x] A IDE encaixada na janela de outro programa, gravando sozinha e seguindo o assistente
+- [x] A tela aberta acompanha o arquivo quando outra mão o muda, sem perder o que está em edição
+- [x] Um arquivo de tela que não abre fica como está, em vez de virar uma tela em branco
+
 **Distribuição**
 - [x] [Versão para Windows](https://github.com/DouglasGDev/aether-ide/releases/latest), licença MIT ou Apache 2.0 e avisos de terceiros
 - [x] Modelo para baixar e customizar: [Aurora Café](modelos/aurora-cafe.zip)
@@ -40,6 +47,7 @@ O que já funciona e o que ainda falta. Situação em 25/12/2026, versão 0.1.2.
 - [ ] APK para publicar na Play Store (chave própria e formato AAB)
 
 **Depois**
+- [ ] Tema escuro na IDE, para combinar com o programa em que ela se encaixa
 - [ ] iOS (precisa de um Mac para compilar)
 - [ ] Controles que se desenham sozinhos, como gráficos
 - [ ] Áudio e vídeo

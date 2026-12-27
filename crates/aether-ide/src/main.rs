@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod agente;
+mod encaixe;
 mod pacote;
 mod panels;
 mod teste;
@@ -348,6 +350,9 @@ struct AetherIde {
     message: String,
     options: IdeOptions,
     celular: panels::celular::Celular,
+    disco: panels::disco::Disco,
+    /// Presente quando a janela mora dentro da de outro programa.
+    encaixe: Option<encaixe::Encaixe>,
     options_window: bool,
     theme_window: bool,
     theme_tab: ThemeTab,
@@ -466,6 +471,8 @@ impl Default for AetherIde {
             fonte_estampa: HashMap::new(),
             fonte_lida_em: HashMap::new(),
             fonte_recusada: HashSet::new(),
+            disco: Default::default(),
+            encaixe: None,
             auto_busca: true,
             jamais_salvo: true,
             file_dialog: None,
@@ -907,8 +914,10 @@ impl AetherIde {
             self.stop_project();
         }
         let ctx = self.ctx.clone();
+        let encaixe = self.encaixe.take();
         *self = Self::default();
         self.ctx = ctx;
+        self.encaixe = encaixe;
     }
 
     /// O projeto ainda não tem lugar no disco: gerar agora escreveria na pasta de onde
@@ -1092,6 +1101,7 @@ impl AetherIde {
         let antes =
             (!self.project_path.is_empty()).then(|| (self.app_dir(), self.project_folder()));
         self.set_save_target(path);
+        self.adotar_alvo();
         let gravadas = self.save_project()?;
         if let Some((app, pasta)) = antes {
             levar_para_o_nome_novo((&app, &pasta), (&self.app_dir(), &self.project_folder()))
@@ -1173,6 +1183,7 @@ impl AetherIde {
             name: nome.clone(),
             file,
         }];
+        self.esquecer_disco();
         self.project = project;
         self.semear_estampas();
         self.project_path = String::new();
@@ -1215,6 +1226,7 @@ impl AetherIde {
             }
         };
         let inicial = project.start.clone();
+        self.esquecer_disco();
         self.project = project;
         self.semear_estampas();
         self.fontes_dirty = true;
@@ -1403,15 +1415,22 @@ impl AetherIde {
             return;
         }
         let caminho = self.screen_path(nome);
-        let mut doc = load_document(Path::new(&caminho))
-            .ok()
-            .unwrap_or_else(|| DesignDocument::new(nome));
+        // Sem arquivo é uma tela nova. Com um arquivo que não abre, a prancheta vazia não é o
+        // desenho: gravá-la apagaria o trabalho que está no disco.
+        let mut ilegivel = None;
+        let mut doc = load_document(Path::new(&caminho)).unwrap_or_else(|erro| {
+            ilegivel = Path::new(&caminho).exists().then_some(erro);
+            DesignDocument::new(nome)
+        });
         doc.name = nome.to_string();
         self.doc = doc;
         self.saved_document = self.doc.to_ron().unwrap_or_default();
         self.file_path = caminho;
         self.history = CommandHistory::new();
         self.clear_handlers_buffer();
+        if let Some(erro) = ilegivel {
+            self.marcar_ilegivel(nome, &erro);
+        }
     }
 
     /// O que é por tela e não pode atravessar a troca: seleção, arrasto em curso,
@@ -1434,10 +1453,12 @@ impl AetherIde {
         self.stash_active();
         self.adopt_screen(nome);
         self.reset_screen_editors();
-        self.message = format!(
-            "Tela {nome} · {} telas no projeto",
-            self.project.screens.len()
-        );
+        if !self.tela_ilegivel(nome) {
+            self.message = format!(
+                "Tela {nome} · {} telas no projeto",
+                self.project.screens.len()
+            );
+        }
     }
 
     fn add_screen(&mut self, base: &str) -> String {
@@ -1449,6 +1470,7 @@ impl AetherIde {
         );
         let tela = self.project.add_screen(base);
         let nome = tela.name.clone();
+        self.desviar_do_disco(&nome);
         // O app tem uma aparência só: tema, modo e classes passam para a tela nova.
         let aparencia = (
             self.doc.theme.clone(),
@@ -1488,6 +1510,7 @@ impl AetherIde {
         };
         let tela = self.project.clone_screen(nome)?;
         let novo = tela.name.clone();
+        self.desviar_do_disco(&novo);
         doc.name = novo.clone();
         self.stash_active();
         self.screen_active = novo.clone();
@@ -1543,6 +1566,7 @@ impl AetherIde {
             self.message = format!("{old} já é o nome da tela.");
             return false;
         }
+        self.desviar_do_disco(&definido);
         if let Some(mut estado) = self.stored.remove(old) {
             estado.doc.name = definido.clone();
             estado.file_path = self.screen_path(&definido);
@@ -1574,6 +1598,9 @@ impl AetherIde {
     /// RON da tela quando ela está na memória desta sessão; `None` para a tela que
     /// nunca foi aberta — essa já está fiel no disco.
     fn owned_ron(&self, nome: &str) -> Option<Result<String, String>> {
+        if self.tela_ilegivel(nome) {
+            return None;
+        }
         let doc = if nome == self.screen_active {
             &self.doc
         } else {
@@ -1591,6 +1618,7 @@ impl AetherIde {
     fn save_project(&mut self) -> Result<usize, String> {
         self.flush_inspector();
         self.flush_style_gesture();
+        self.pode_gravar()?;
         self.project.validate().map_err(|error| error.to_string())?;
         let nomes: Vec<String> = self
             .project
@@ -1609,7 +1637,7 @@ impl AetherIde {
                 None => continue,
             };
             let caminho = self.screen_path(&nome);
-            std::fs::write(&caminho, &texto).map_err(|error| format!("{caminho}: {error}"))?;
+            agente::gravar_inteiro(Path::new(&caminho), &texto)?;
             gravadas += 1;
             if nome == self.screen_active {
                 self.saved_document = texto;
@@ -1619,7 +1647,7 @@ impl AetherIde {
         }
         if !self.project_path.is_empty() {
             let manifesto = self.project.to_ron().map_err(|error| error.to_string())?;
-            std::fs::write(&self.project_path, manifesto).map_err(|error| error.to_string())?;
+            agente::gravar_inteiro(Path::new(&self.project_path), &manifesto)?;
         }
         self.jamais_salvo = false;
         if self.handlers_dirty {
@@ -2378,42 +2406,7 @@ fn write_project_app(
 /// `aether-ide --gerar loja.aetherproj`: o app inteiro, com uma tela por módulo.
 /// As telas que não estão abertas no IDE vêm do arquivo indicado pelo manifesto.
 fn generate_manifesto(path: &str) -> Cli {
-    let texto = match std::fs::read_to_string(path) {
-        Ok(texto) => texto,
-        Err(error) => {
-            eprintln!("Não foi possível abrir {path}: {error}");
-            return Cli::Exit(1);
-        }
-    };
-    let project = match AppProject::from_ron(&texto) {
-        Ok(project) => project,
-        Err(error) => {
-            eprintln!("Projeto inválido: {error}");
-            return Cli::Exit(1);
-        }
-    };
-    let pasta = Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut docs = Vec::new();
-    for tela in &project.screens {
-        let caminho = pasta.join(&tela.file);
-        let mut doc = match load_document(&caminho) {
-            Ok(doc) => doc,
-            Err(error) => {
-                eprintln!("{}: {error}", caminho.display());
-                return Cli::Exit(1);
-            }
-        };
-        doc.name = tela.name.clone();
-        docs.push((tela.name.clone(), doc));
-    }
-    let screens: Vec<aether_codegen::ProjectScreen<'_>> = docs
-        .iter()
-        .map(|(nome, doc)| (nome.as_str(), doc))
-        .collect();
-    match write_project_app(&project, &screens, &app_dir_of(&project.name, pasta), None) {
+    match gerar_app(Path::new(path)) {
         Ok((message, _)) => {
             println!("{message}");
             Cli::Exit(0)
@@ -2425,10 +2418,45 @@ fn generate_manifesto(path: &str) -> Cli {
     }
 }
 
+/// Gera o app de um `.aetherproj` do disco. Devolve a mensagem e a pasta gerada.
+fn gerar_app(path: &Path) -> Result<(String, PathBuf), String> {
+    let texto =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let project = AppProject::from_ron(&texto).map_err(|error| error.to_string())?;
+    let pasta = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut docs = Vec::new();
+    for tela in &project.screens {
+        let caminho = pasta.join(&tela.file);
+        let mut doc =
+            load_document(&caminho).map_err(|error| format!("{}: {error}", caminho.display()))?;
+        doc.name = tela.name.clone();
+        docs.push((tela.name.clone(), doc));
+    }
+    let screens: Vec<aether_codegen::ProjectScreen<'_>> = docs
+        .iter()
+        .map(|(nome, doc)| (nome.as_str(), doc))
+        .collect();
+    let destino = app_dir_of(&project.name, pasta);
+    let (message, _) = write_project_app(&project, &screens, &destino, None)?;
+    Ok((message, destino))
+}
+
 impl eframe::App for AetherIde {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.desenhar_quadro(ctx);
+    }
+}
+
+impl AetherIde {
+    /// Um quadro, na janela do `eframe` ou na encaixada.
+    fn desenhar_quadro(&mut self, ctx: &egui::Context) {
         self.quadro += 1;
         self.ctx = ctx.clone();
+        self.atender_encaixe(ctx);
+        self.vigiar_disco(ctx);
         self.sincronizar_celular(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.sair_liberado && self.pendente() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2461,6 +2489,7 @@ impl eframe::App for AetherIde {
         self.show_screen_windows(ctx);
         self.show_theme_window(ctx);
         self.show_celular_window(ctx);
+        self.show_conflito_window(ctx);
         self.show_styles_window(ctx);
         self.show_nav_window(ctx);
         self.show_acoes_window(ctx);
@@ -2502,8 +2531,21 @@ fn load_document(path: &Path) -> Result<DesignDocument, String> {
 fn main() -> eframe::Result<()> {
     let startup = match parse_cli() {
         Cli::Window(file) => file,
+        Cli::Encaixada { pai, projeto } => {
+            let codigo = encaixe::abrir(pai, projeto).map_or_else(
+                |erro| {
+                    eprintln!("aether-ide --encaixada: {erro}");
+                    1
+                },
+                |()| 0,
+            );
+            std::process::exit(codigo);
+        }
         Cli::Exit(code) => std::process::exit(code),
     };
+    if let Some(pasta) = options_path().parent() {
+        agente::anunciar(pasta);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Aether IDE")
@@ -2535,6 +2577,8 @@ fn main() -> eframe::Result<()> {
 enum Cli {
     /// Abrir a janela, opcionalmente já com um documento carregado.
     Window(Option<String>),
+    /// A janela dentro da de outro programa (`encaixe`).
+    Encaixada { pai: isize, projeto: String },
     /// Modo sem janela: imprime o resultado e sai com este código.
     Exit(i32),
 }
@@ -2548,11 +2592,28 @@ fn parse_cli() -> Cli {
 /// e sai — é como `rodar.bat` atualiza o app de exemplo sem depender de clique.
 /// `aether-ide --validar arquivo.aetherproj` roda a sonda e imprime o relatório, saindo
 /// com código diferente de zero quando algo bloqueia: a mesma porta do `aether-valida`.
+/// `aether-ide --mcp [arquivo.aetherproj]` atende agentes pela entrada e saída padrão.
+/// `aether-ide --encaixada <janela> <arquivo.aetherproj>` abre dentro da janela de outro programa.
 fn cli_action(args: &[String]) -> Cli {
+    if let [primeiro, resto @ ..] = args
+        && primeiro == "--encaixada"
+    {
+        return match resto {
+            [pai, projeto] if pai.parse::<isize>().is_ok_and(|pai| pai != 0) => Cli::Encaixada {
+                pai: pai.parse().unwrap_or_default(),
+                projeto: projeto.clone(),
+            },
+            _ => {
+                eprintln!("Uso: aether-ide --encaixada <janela> <arquivo.aetherproj>");
+                Cli::Exit(2)
+            }
+        };
+    }
     let mut generate = false;
     let mut validate = false;
     let mut apk = false;
     let mut instalar = false;
+    let mut mcp = false;
     let mut file: Option<String> = None;
     for arg in args {
         if arg == "--apk" {
@@ -2564,15 +2625,20 @@ fn cli_action(args: &[String]) -> Cli {
             generate = true;
         } else if arg == "--validar" {
             validate = true;
+        } else if arg == "--mcp" {
+            mcp = true;
         } else if file.is_none() {
             file = Some(arg.clone());
         }
+    }
+    if mcp {
+        return Cli::Exit(agente::servir(file.map(PathBuf::from)));
     }
     let Some(path) = file else {
         if generate || validate || apk {
             eprintln!(
                 "Uso: aether-ide [--gerar|--validar|--apk|--instalar] \
-                 <arquivo.aether|arquivo.aetherproj>"
+                 <arquivo.aether|arquivo.aetherproj>\n     aether-ide --mcp [arquivo.aetherproj]"
             );
             return Cli::Exit(2);
         }

@@ -192,10 +192,16 @@ dependencies = [
  "aether-widgets",
  "eframe",
  "egui",
+ "egui_glow",
+ "glutin",
+ "glutin-winit",
  "rfd",
  "ron",
  "rusqlite",
  "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -1159,6 +1165,7 @@ dependencies = [
  "ahash",
  "bytemuck",
  "egui",
+ "egui-winit",
  "glow 0.16.0",
  "log",
  "memoffset",

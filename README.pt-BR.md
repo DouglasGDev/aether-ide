@@ -61,6 +61,7 @@ pub fn carimbar_on_click(app: &mut App) {
 | **Desenhar**<br>Arrastar e soltar, âncoras, layout flexível, abas, várias telas, temas e modo escuro. | **Programar**<br>Eventos em Rust num arquivo que é seu, bibliotecas do crates.io, ajuda dentro da IDE (F1). |
 | **Celular**<br>Prévia ao vivo por QR code, APK pela IDE, gestos, câmera, galeria e localização. | **Dados**<br>CSV, SQLite, ODBC (Windows) e REST ligados aos componentes. |
 | **Nativo**<br>wgpu, layout com Taffy e texto com glyphon. Sem WebView e sem CSS. | **Qualidade**<br>`F6` clica cada ação sem abrir o app; leitor de tela pelo AccessKit. |
+| **Assistente**<br>`aether-ide --mcp` deixa um assistente de IA desenhar nas mesmas telas que você tem abertas. | |
 
 ## Como começar
 

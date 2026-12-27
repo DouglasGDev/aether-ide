@@ -143,6 +143,34 @@ O manifesto do projeto é um arquivo RON simples (`name`, `start`, `screens[{nam
 
 Um projeto de exemplo está em [`examples/tela_demo.aether`](../examples/tela_demo.aether) — abra pelo botão **Abrir**.
 
+## Trabalhar com um assistente
+
+`aether-ide --mcp` abre a IDE sem janela, falando [MCP](https://modelcontextprotocol.io) pela entrada e pela saída. Qualquer assistente que fale MCP com um programa local passa a desenhar no mesmo projeto que você tem aberto:
+
+| Ferramenta | O que faz |
+|---|---|
+| `app_ver`, `app_catalogo` | mostra o app, uma tela, o código das funções e os componentes que existem |
+| `app_criar`, `app_tela` | cria o app; cria, renomeia ou remove telas |
+| `app_adicionar`, `app_alterar`, `app_apagar` | mexe nas peças de uma tela |
+| `app_codigo` | escreve uma função do `handlers.rs` e deixa o resto do arquivo como está |
+| `app_conferir` | a auditoria da IDE: o que impede de gerar e o que merece atenção |
+| `app_gerar` | escreve o projeto Rust ao lado, sem tocar no seu `handlers.rs` |
+| `app_previa` | abre a prévia ao vivo no computador e devolve o endereço |
+
+A janela da IDE acompanha: quando o arquivo de uma tela muda por fora, ela relê. Se você tem alterações não salvas naquela tela, a IDE pergunta qual versão fica.
+
+Cada vez que a janela abre, a IDE anota em `%APPDATA%\AetherIDE\instalada.json` onde está e como falar com ela. Um programa como o assistente [Aether](https://github.com/DouglasGDev/aether) lê esse arquivo e se conecta sozinho.
+
+### Dentro de outro programa
+
+No Windows, `aether-ide --encaixada <janela> <projeto.aetherproj>` abre a IDE como parte da janela de outro programa. É assim que o Aether a mostra no lugar do editor de texto dele. Encaixada, a IDE:
+
+- grava sozinha quando a mão para, e também ao fechar;
+- vai para a tela, a peça ou a função em que o assistente acabou de mexer, a não ser que você esteja mexendo naquele instante;
+- mostra um painel lateral de cada vez quando falta largura.
+
+A conversa é por linhas em JSON. Na entrada, ordens: `{"abrir":{"projeto":"…","arquivo":null}}`, `{"mostrar":{"projeto":"…","tela":"…"}}` e `{"recortar":{"furos":[[x,y,largura,altura]]}}`. Na saída, `{"janela":123}` diz qual janela posicionar, e `{"estado":{…}}`, a cada mudança, o que está na tela. Fechar a entrada é pedir para gravar e sair.
+
 ## Pacote para Windows
 
 ```powershell
@@ -169,6 +197,7 @@ Monta `dist\aether-ide-<versão>-windows-x64.zip` com a IDE, os três crates de 
 | Runtime desktop Taffy + wgpu: quads SDF instanciados, texto glyphon | ✅ |
 | Interações nativas: clique, hover, slider drag, checkbox/switch, dropdown do ComboBox, grupos de RadioButton, scroll com recorte (**com `onScroll` disparado**), **toque longo no botão (`onLongPress` aos 0,5 s, no lugar do clique; com o dedo, dispara ainda em cima)**, **deslizar para o lado (`onSwipeLeft`/`onSwipeRight`, e troca de aba)**, rolagem com impulso no toque, Tab/Shift+Tab, caret por clique, seleção por arrasto, Ctrl+A/C/X/V | ✅ |
 | Ver no celular por QR code, atualizando enquanto você edita (desenho e navegação, sem o código de `handlers.rs`) | ✅ |
+| Porta para assistentes (`--mcp`): criar o app, desenhar, conferir, gerar e abrir a prévia; a janela relê o que mudou por fora | ✅ |
 | APK Android: gerar e instalar pela IDE, ícone do app, toque, botão Voltar e teclado | 🧪 primeira versão: abre num aparelho real |
 | Runtime iOS | 🚧 planejado |
 | Âncoras no runtime (esq/cima/dir/baixo; a tela acompanha o redimensionamento da janela) | ✅ |

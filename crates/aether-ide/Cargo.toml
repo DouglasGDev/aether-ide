@@ -17,8 +17,23 @@ egui = { workspace = true }
 eframe = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+# A porta dos agentes (MCP) fala JSON.
+serde_json = "1"
 # A janela de abrir e salvar do sistema.
 rfd = "0.16"
+
+# A janela dentro da de outro programa (`encaixe`): as mesmas peças e versões do eframe.
+[target.'cfg(windows)'.dependencies]
+egui_glow = { version = "0.31", features = ["winit"] }
+glutin = "0.32"
+glutin-winit = "0.5"
+winit = "0.30"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 # Ligada ao montar o .zip: a IDE só procura os arquivos ao lado do executável, e o caminho

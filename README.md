@@ -61,6 +61,7 @@ pub fn carimbar_on_click(app: &mut App) {
 | **Design**<br>Drag and drop, anchors, flex layout, tabs, several screens, themes and dark mode. | **Code**<br>Rust events in a file that is yours, libraries from crates.io, help inside the IDE (F1). |
 | **Phone**<br>Live preview by QR code, APK from the IDE, gestures, camera, gallery and location. | **Data**<br>CSV, SQLite, ODBC (Windows) and REST bound to the components. |
 | **Native**<br>wgpu, Taffy layout and glyphon text. No WebView and no CSS. | **Quality**<br>`F6` clicks every action without opening the app; screen reader support through AccessKit. |
+| **Assistant**<br>`aether-ide --mcp` lets an AI assistant design the same screens you have open. | |
 
 ## Get started
 
